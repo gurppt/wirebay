@@ -1,0 +1,447 @@
+use super::*;
+use crate::{
+    document::Role,
+    editor::{Editor, EditorTab, BUTTON_H, CONNECTORS, LIST_Y, ROW_H},
+};
+
+impl Surface<'_> {
+    pub(super) fn catalog(&self, a: &App, cat: &crate::catalog::Catalog) -> Result<()> {
+        let split = (a.width * 56 / 100).clamp(420, a.width - 300);
+        let bottom = a.height - 70;
+        self.rect(0, 0, a.width, a.height, BG)?;
+        self.rect(0, 0, a.width, 38, DARK)?;
+        self.text(12, 24, TEAL, "BIBLIOTHEQUE HARDWARE")?;
+        self.text(
+            a.width - 180,
+            24,
+            MUTED,
+            &format!("{} MODELES", cat.entries.len()),
+        )?;
+        self.rect(a.width - 100, 7, 90, 24, PANEL)?;
+        self.text(a.width - 92, 23, WHITE, "Fermer / Esc")?;
+        self.rect(12, 52, split - 24, 28, DARK)?;
+        self.text(22, 71, MUTED, "Recherche : nom, fabricant...")?;
+        self.rect(12, 86, split - 24, 24, PANEL)?;
+        self.text(22, 102, WHITE, "MODELE")?;
+        self.text(split - 135, 102, WHITE, "SOURCE")?;
+        if cat.entries.is_empty() {
+            self.text(12, LIST_Y + 14, MUTED, "Aucune copie locale")?;
+        }
+        for (i, entry) in cat
+            .entries
+            .iter()
+            .skip(cat.offset)
+            .take(((bottom - LIST_Y) / ROW_H).max(1) as usize)
+            .enumerate()
+        {
+            let absolute = cat.offset + i;
+            let y = LIST_Y + i as i32 * ROW_H;
+            if cat.selected == Some(absolute) {
+                self.rect(6, y, split - 18, ROW_H, SELECTED)?;
+            }
+            self.text(
+                12,
+                y + 14,
+                if cat.selected == Some(absolute) {
+                    WHITE
+                } else {
+                    MUTED
+                },
+                &entry.definition.name,
+            )?;
+            self.text(
+                split - 135,
+                y + 14,
+                MUTED,
+                if entry.local { "LOCAL" } else { "EMBARQUE" },
+            )?;
+        }
+        self.rect(split, 38, a.width - split, bottom - 38, PANEL)?;
+        self.text(split + 16, 68, TEAL, "DETAIL DU MODELE")?;
+        if let Some(entry) = cat.selected.and_then(|index| cat.entries.get(index)) {
+            let def = &entry.definition;
+            self.text(split + 16, 98, AMBER, &def.name)?;
+            self.text(
+                split + 16,
+                122,
+                MUTED,
+                if entry.local {
+                    "Modele local / reutilisable"
+                } else {
+                    "Modele embarque / reutilisable"
+                },
+            )?;
+            let inputs = def.sockets.iter().filter(|s| s.role == Role::Input).count();
+            let outputs = def.sockets.len() - inputs;
+            self.text(
+                split + 16,
+                150,
+                MUTED,
+                &format!("Entrees                 {inputs}"),
+            )?;
+            self.text(
+                split + 16,
+                170,
+                MUTED,
+                &format!("Sorties                 {outputs}"),
+            )?;
+            self.text(split + 16, 202, TEAL, "APERCU")?;
+            self.rect(split + 16, 214, a.width - split - 32, 104, DARK)?;
+            let cx = (split + a.width) / 2;
+            self.rect(cx - 78, 244, 156, 44, PANEL)?;
+            self.text(cx - 68, 270, WHITE, &def.name)?;
+            let shown = inputs.min(6) as i32;
+            for n in 0..shown {
+                self.rect(cx - 81, 247 + n * 6, 6, 3, TEAL)?;
+            }
+            let shown = outputs.min(6) as i32;
+            for n in 0..shown {
+                self.rect(cx + 75, 247 + n * 6, 6, 3, AMBER)?;
+            }
+            self.text(
+                split + 16,
+                340,
+                MUTED,
+                &format!("{} chemins internes", def.relations.len()),
+            )?;
+        } else {
+            self.text(split + 16, 98, MUTED, "Choisir un modele a gauche")?;
+        }
+        self.rect(12, bottom, 118, 28, PANEL)?;
+        self.text(34, bottom + 19, WHITE, "NOUVEAU")?;
+        self.rect(136, bottom, 118, 28, PANEL)?;
+        self.text(162, bottom + 19, WHITE, "EDITER")?;
+        self.rect(a.width - 210, bottom, 198, 28, TEAL_DARK)?;
+        self.text(a.width - 194, bottom + 19, TEAL, "+ PLACER DANS LE STUDIO")?;
+        self.rect(0, a.height - FOOT, a.width, FOOT, DARK)?;
+        self.text(12, a.height - 9, MUTED, &cat.notice)
+    }
+    pub(super) fn model_editor(&self, a: &App, ed: &Editor) -> Result<()> {
+        let (w, h) = (a.width, a.height);
+        let menu = w - 220;
+        self.rect(0, 0, w, h, BG)?;
+        self.rect(0, 0, w, 38, DARK)?;
+        self.text(12, 24, TEAL, "MODELE HARDWARE")?;
+        self.text(
+            160,
+            24,
+            WHITE,
+            &format!(
+                "{}  /  Brouillon",
+                ed.target
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| "Bibliotheque".into())
+            ),
+        )?;
+        self.rect(w - 100, 7, 90, 24, PANEL)?;
+        self.text(w - 92, 23, WHITE, "Fermer / Esc")?;
+        for (i, (tab, label)) in [
+            (EditorTab::Definition, "01 DEFINITION"),
+            (EditorTab::Connectors, "02 CONNECTIQUE"),
+            (EditorTab::Routing, "03 ROUTAGE INTERNE"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 12 + i as i32 * ((w - 24) / 3);
+            let width = (w - 30) / 3;
+            self.rect(
+                x,
+                44,
+                width,
+                28,
+                if ed.tab == *tab { TEAL_DARK } else { PANEL },
+            )?;
+            self.text(x + 18, 63, if ed.tab == *tab { TEAL } else { MUTED }, label)?;
+        }
+        if ed.tab == EditorTab::Definition {
+            self.text(20, 104, TEAL, "IDENTITE DU MODELE")?;
+            self.text(20, 136, MUTED, "MODELE")?;
+            self.rect(118, 116, w - 138, 28, DARK)?;
+            self.text(130, 136, WHITE, &ed.draft.name)?;
+            self.text(20, 174, MUTED, "CLE LOCALE")?;
+            self.rect(118, 154, w - 138, 28, DARK)?;
+            self.text(
+                130,
+                174,
+                WHITE,
+                if ed.library_key.is_empty() {
+                    "Non enregistre"
+                } else {
+                    &ed.library_key
+                },
+            )?;
+            self.text(20, 220, TEAL, "RESUME")?;
+            let inputs = ed
+                .draft
+                .sockets
+                .iter()
+                .filter(|s| s.role == Role::Input)
+                .count();
+            self.text(
+                20,
+                248,
+                WHITE,
+                &format!(
+                    "{} ENTREES     {} SORTIES     {} CHEMINS INTERNES",
+                    inputs,
+                    ed.draft.sockets.len() - inputs,
+                    ed.draft.relations.len()
+                ),
+            )?;
+            let y = h - 70;
+            for (i, label) in [
+                "RECHARGER",
+                "ENREGISTRER",
+                "ENREGISTRER SOUS",
+                "APPLIQUER",
+                "INSTALLER",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let bw = (w - 32) / 5;
+                let x = 12 + i as i32 * (bw + 2);
+                self.rect(x, y, bw, 28, if i >= 3 { TEAL_DARK } else { PANEL })?;
+                self.text(x + 10, y + 19, if i >= 3 { TEAL } else { WHITE }, label)?;
+            }
+            if ed.field.is_some() {
+                self.rect(18, h - 112, w - 36, 26, DARK)?;
+                self.text(28, h - 94, AMBER, &format!("> {}_", ed.input))?;
+            }
+            self.rect(0, h - FOOT, w, FOOT, DARK)?;
+            self.text(12, h - 9, MUTED, &ed.notice)?;
+            return Ok(());
+        }
+        if let Some(r) = &ed.relations {
+            use crate::relations::RelationPage;
+            let subtitle = match r.page {
+                RelationPage::List => "CHEMINS DECLARES",
+                RelationPage::Source => "CHOISIR UNE ENTREE",
+                RelationPage::Destination => "CHOISIR UNE SORTIE",
+            };
+            self.text(12, 96, TEAL, subtitle)?;
+            if r.page == RelationPage::List {
+                for (i, link) in ed
+                    .draft
+                    .relations
+                    .iter()
+                    .enumerate()
+                    .skip(r.scroll)
+                    .take(Editor::rows(h))
+                {
+                    let label = |id: &str| {
+                        ed.draft
+                            .sockets
+                            .iter()
+                            .find(|p| p.id == id)
+                            .unwrap()
+                            .label
+                            .as_str()
+                    };
+                    self.text(
+                        12,
+                        LIST_Y + (i - r.scroll) as i32 * ROW_H + 14,
+                        if r.selected == Some(i) { AMBER } else { WHITE },
+                        &format!(
+                            "{}  >  {}    /    {}{}",
+                            label(&link.from),
+                            label(&link.to),
+                            link.behavior.label(),
+                            if link.behavior == crate::relations::Behavior::Switch {
+                                if link.enabled {
+                                    "  [ON]"
+                                } else {
+                                    "  [OFF]"
+                                }
+                            } else {
+                                ""
+                            }
+                        ),
+                    )?;
+                }
+                if ed.draft.relations.is_empty() {
+                    self.text(12, LIST_Y + 14, MUTED, "Aucun chemin interne declare")?;
+                }
+            } else {
+                for (i, s) in r
+                    .choices(&ed.draft)
+                    .skip(r.scroll)
+                    .take(Editor::rows(h))
+                    .enumerate()
+                {
+                    self.text(
+                        12,
+                        LIST_Y + i as i32 * ROW_H + 14,
+                        WHITE,
+                        &format!("{}   /   {}", s.label, s.group),
+                    )?;
+                }
+            }
+            self.rect(menu, 38, 220, h - 38, PANEL)?;
+            for (i, label) in [
+                "Choisir le depart",
+                "Choisir l'arrivee",
+                r.behavior.label(),
+                "Ajouter le chemin",
+                "Supprimer le chemin",
+                "Revenir aux ports",
+                if r.enabled {
+                    "Route commutable : ON"
+                } else {
+                    "Route commutable : OFF"
+                },
+                "Modifier le chemin choisi",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = LIST_Y + i as i32 * BUTTON_H;
+                self.rect(menu + 6, y, 208, BUTTON_H - 3, DARK)?;
+                self.text(menu + 12, y + 16, WHITE, label)?;
+            }
+            if let Some(link) = r.selected.and_then(|i| ed.draft.relations.get(i)) {
+                self.text(12, h - 65, WHITE, &link.condition)?;
+            }
+            self.text(
+                12,
+                h - 45,
+                TEAL,
+                &format!(
+                    "Depart : {}    Arrivee : {}",
+                    r.from.as_deref().unwrap_or("?"),
+                    r.to.as_deref().unwrap_or("?")
+                ),
+            )?;
+            self.rect(0, h - FOOT, w, FOOT, DARK)?;
+            self.text(12, h - 9, MUTED, &ed.notice)?;
+            return Ok(());
+        }
+        self.rect(12, 82, w - 24, 25, PANEL)?;
+        self.text(20, 99, WHITE, "ID")?;
+        self.text(72, 99, WHITE, "LABEL")?;
+        self.text(w * 42 / 100, 99, WHITE, "DIRECTION")?;
+        self.text(w * 56 / 100, 99, WHITE, "CONNECTEUR")?;
+        self.text(w * 72 / 100, 99, WHITE, "GROUPE")?;
+        for (i, sock) in ed
+            .draft
+            .sockets
+            .iter()
+            .enumerate()
+            .skip(ed.scroll)
+            .take(Editor::rows(h))
+        {
+            let y = LIST_Y + (i - ed.scroll) as i32 * ROW_H;
+            let col = if ed.selected.contains(&i) {
+                AMBER
+            } else {
+                WHITE
+            };
+            if ed.selected.contains(&i) {
+                self.rect(12, y, w - 24, ROW_H, SELECTED)?;
+            }
+            self.text(20, y + 14, MUTED, &format!("{:02}", i + 1))?;
+            self.text(72, y + 14, col, &sock.label)?;
+            self.text(
+                w * 42 / 100,
+                y + 14,
+                col,
+                if sock.role == Role::Input {
+                    "IN"
+                } else {
+                    "OUT"
+                },
+            )?;
+            let connector_x = w * 56 / 100;
+            self.connector_icon(
+                Point {
+                    x: (connector_x + 5) as i16,
+                    y: (y + 9) as i16,
+                },
+                sock.connector_kind(),
+            )?;
+            self.text(connector_x + 14, y + 14, col, sock.connector_kind().short())?;
+            self.text(w * 72 / 100, y + 14, MUTED, &sock.group)?;
+        }
+        let controls_y = h - 100;
+        let preview_y = controls_y - 76;
+        self.text(12, preview_y - 8, TEAL, "APERCU DU MODULE")?;
+        self.rect(12, preview_y, w - 24, 64, DARK)?;
+        let module_w = (ed.draft.sockets.len() as i32 * 22).clamp(180, 420);
+        let module_x = (w - module_w) / 2;
+        self.rect(module_x, preview_y + 12, module_w, 40, PANEL)?;
+        self.text(module_x + 12, preview_y + 36, WHITE, &ed.draft.name)?;
+        let mut input = 0;
+        let mut output = 0;
+        for socket in ed.draft.sockets.iter().take(24) {
+            let (n, y) = if socket.role == Role::Input {
+                let n = input;
+                input += 1;
+                (n, preview_y + 52)
+            } else {
+                let n = output;
+                output += 1;
+                (n, preview_y + 12)
+            };
+            let x = module_x + 18 + (n % 18) * ((module_w - 36) / 18).max(8);
+            self.rect(
+                x,
+                y - 2,
+                5,
+                5,
+                if socket.role == Role::Input {
+                    TEAL
+                } else {
+                    AMBER
+                },
+            )?;
+        }
+        let series = [
+            "Nom de serie",
+            "Nombre de prises",
+            "Role",
+            "Connecteur",
+            "+ Ajouter au modele",
+            "Retour au modele",
+        ];
+        let actions: &[&str] = if ed.port_tools {
+            &crate::editor_ports::PORT_ACTIONS
+        } else if ed.series_tools {
+            &series
+        } else {
+            &[
+                "+ PORT",
+                "+ SERIE",
+                "EDITER SELECTION",
+                "SUPPRIMER",
+                "MONTER",
+                "DESCENDRE",
+            ]
+        };
+        for (i, label) in actions.iter().enumerate() {
+            let bw = (w - 30) / actions.len() as i32;
+            let x = 12 + i as i32 * (bw + 1);
+            let y = controls_y;
+            let value = match (ed.series_tools, i) {
+                (true, 0) => format!("Nom : {}", ed.series),
+                (true, 1) => format!("Nombre : {}", ed.count),
+                (true, 2) => format!(
+                    "Role : {}",
+                    if ed.role == Role::Input { "IN" } else { "OUT" }
+                ),
+                (true, 3) => format!("Connecteur : {}", CONNECTORS[ed.connector]),
+                _ => label.to_string(),
+            };
+            let primary = ed.series_tools && i == 4;
+            self.rect(x, y, bw, 26, if primary { TEAL_DARK } else { DARK })?;
+            self.text(x + 8, y + 18, if primary { TEAL } else { WHITE }, &value)?;
+        }
+        if ed.field.is_some() {
+            self.rect(18, h - 140, w - 36, 26, DARK)?;
+            self.text(28, h - 122, AMBER, &format!("> {}_", ed.input))?;
+        }
+        self.rect(0, h - FOOT, w, FOOT, DARK)?;
+        self.text(12, h - 9, MUTED, &ed.notice)?;
+        Ok(())
+    }
+}

@@ -1,0 +1,21 @@
+# Additional example rear connections, PB-01. Unit | socket | row | pair
+PRE73|out1|top|1
+5050|out1|top|2
+231SP|in1|bottom|1
+231SP|in2|bottom|2
+231SP|out1|top|3
+231SP|out2|top|4
+MICROVERB|in2|bottom|3
+MICROVERB|in1|bottom|4
+MICROVERB|out1|top|5
+MICROVERB|out2|top|6
+112MK2|in1|bottom|5
+112MK2|in2|bottom|6
+112MK2|out1|top|7
+112MK2|out2|top|8
+SVP01|in1|bottom|7
+SVP01|in2|bottom|8
+SVP01|out1|top|9
+SVP01|out2|top|10
+PRE73|in1|bottom|11
+5050|in2|bottom|12

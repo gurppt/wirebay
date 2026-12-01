@@ -1,0 +1,208 @@
+//! An inspector edits only fields the user touched. A mixed selection is never flattened implicitly.
+use crate::app::App;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Property {
+    Group,
+    Length,
+}
+
+pub struct CableProps {
+    pub ids: BTreeSet<u32>,
+    pub group: String,
+    pub length: String,
+    pub mixed: [bool; 2],
+    pub terminations: [String; 3],
+    pub insert_y: bool,
+    changed: [bool; 2],
+    pub field: Property,
+    pub notice: String,
+}
+impl App {
+    pub fn open_cable_props(&mut self) {
+        let ids = self.selected_ids();
+        let Some(first) = ids.first() else { return };
+        let cable = &self.doc.cables[first];
+        let group = cable.group.clone();
+        let length = cable.length_mm;
+        let mixed = [
+            ids.iter().any(|id| self.doc.cables[id].group != group),
+            ids.iter().any(|id| self.doc.cables[id].length_mm != length),
+        ];
+        let same_a = ids
+            .iter()
+            .all(|id| self.doc.cables[id].plug_a == cable.plug_a);
+        let same_b = ids
+            .iter()
+            .all(|id| self.doc.cables[id].plug_b == cable.plug_b);
+        self.cable_props = Some(CableProps {
+            ids,
+            group: if mixed[0] { String::new() } else { group },
+            length: if mixed[1] {
+                String::new()
+            } else {
+                length.map(|v| v.to_string()).unwrap_or_default()
+            },
+            mixed,
+            terminations: [
+                if same_a {
+                    cable.plug_a.label()
+                } else {
+                    "Valeurs multiples".into()
+                },
+                if same_b {
+                    cable.plug_b.label()
+                } else {
+                    "Valeurs multiples".into()
+                },
+                cable
+                    .insert_y
+                    .as_ref()
+                    .map(|y| y.return_plug.label())
+                    .unwrap_or_default(),
+            ],
+            insert_y: cable.insert_y.is_some(),
+            changed: [false; 2],
+            field: Property::Group,
+            notice:
+                "Tab : champ   /   Ctrl+A : effacer   /   Entree : appliquer   /   Echap : fermer"
+                    .into(),
+        });
+    }
+    pub fn cable_props_key(&mut self, sym: u32, ctrl: bool) {
+        let Some(ed) = self.cable_props.as_mut() else {
+            return;
+        };
+        let index = if ed.field == Property::Group { 0 } else { 1 };
+        let text = if index == 0 {
+            &mut ed.group
+        } else {
+            &mut ed.length
+        };
+        match sym {
+            0xff1b => {
+                self.cable_props = None;
+                return;
+            }
+            0xff09 | 0xfe20 => {
+                ed.field = if index == 0 {
+                    Property::Length
+                } else {
+                    Property::Group
+                };
+                return;
+            }
+            0xff0d | 0xff8d => {
+                self.apply_cable_props();
+                return;
+            }
+            0xff08 => {
+                text.pop();
+            }
+            0x61 | 0x41 if ctrl => text.clear(),
+            32..=126 if !ctrl => text.push(char::from_u32(sym).unwrap()),
+            _ => return,
+        }
+        ed.changed[index] = true;
+        ed.mixed[index] = false;
+    }
+    pub fn cable_props_press(&mut self, x: i32, y: i32) {
+        let Some(ed) = self.cable_props.as_mut() else {
+            return;
+        };
+        if y < 38 && x >= self.width - 100 {
+            self.cable_props = None;
+            return;
+        }
+        if !(12..self.width - 12).contains(&x) {
+            return;
+        }
+        match y {
+            86..=113 => ed.field = Property::Group,
+            153..=180 => ed.field = Property::Length,
+            280..=310 if x < 158 => self.apply_cable_props(),
+            _ => (),
+        }
+    }
+    fn apply_cable_props(&mut self) {
+        let Some(ed) = self.cable_props.as_mut() else {
+            return;
+        };
+        let length = if ed.changed[1] && !ed.length.trim().is_empty() {
+            match ed.length.trim().parse::<u32>() {
+                Ok(mm) if mm > 0 => Some(mm),
+                _ => {
+                    ed.notice =
+                        "Longueur en mm entiers positifs, ou champ vide pour inconnue".into();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let ed = self.cable_props.take().unwrap();
+        let group = ed.group.trim();
+        let ids: Vec<_> = ed
+            .ids
+            .into_iter()
+            .filter(|id| {
+                let c = &self.doc.cables[id];
+                (ed.changed[0] && c.group != group) || (ed.changed[1] && c.length_mm != length)
+            })
+            .collect();
+        let before = self.snapshot(ids.iter().copied());
+        for id in &ids {
+            let c = self.doc.cables.get_mut(id).unwrap();
+            if ed.changed[0] {
+                c.group = group.into();
+            }
+            if ed.changed[1] {
+                c.length_mm = length;
+            }
+        }
+        self.history.push(before);
+        self.status = format!("Proprietes appliquees a {} cables", ids.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::Selection, document::End};
+    #[test]
+    fn mixed_fields_validate_atomically_and_survive_repatch() {
+        let mut a = App::new(1000, 532);
+        a.doc.cables.get_mut(&1).unwrap().length_mm = Some(3000);
+        a.sel = Selection::Group([1, 2].into_iter().collect());
+        let initial = a.doc.cables.clone();
+        a.open_cable_props();
+        assert!(a.cable_props.as_ref().unwrap().mixed[1]);
+        for key in b"Console" {
+            a.cable_props_key(*key as u32, false);
+        }
+        a.cable_props_key(0xff0d, false);
+        assert_eq!(a.doc.cables[&2].length_mm, None);
+        assert_eq!(a.doc.cables[&1].length_mm, Some(3000));
+        a.undo(false);
+        assert_eq!(a.doc.cables, initial);
+        a.sel = Selection::Cable(1);
+        a.open_cable_props();
+        a.cable_props_key(0xff09, false);
+        a.cable_props_key(0x61, true);
+        a.cable_props_key(0x78, false);
+        a.cable_props_key(0xff0d, false);
+        assert!(a.cable_props.is_some());
+        assert_eq!(a.doc.cables, initial);
+        a.cable_props_key(0x61, true);
+        for key in b"1250" {
+            a.cable_props_key(*key as u32, false);
+        }
+        a.cable_props_key(0xff0d, false);
+        let from = a.doc.cables[&1].a.clone();
+        a.doc
+            .drop_end(&from, End::new("PB-01", "rear-top-18"))
+            .unwrap();
+        assert_eq!(a.doc.cables[&1].length_mm, Some(1250));
+    }
+}
