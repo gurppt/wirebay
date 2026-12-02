@@ -94,15 +94,16 @@ fn main() -> Result<()> {
             "entry to first synced draw: {:.3} ms",
             started.elapsed().as_secs_f64() * 1000.
         );
-        for mode in ["rear", "rear-focus", "front"] {
+        for mode in ["rear", "rear-focus", "front", "split"] {
             match mode {
                 "rear-focus" => app.focus("CR1604"),
                 "front" => app.press(1, p(265., 44.), false, false),
+                "split" => app.press(1, p(350., 44.), false, false),
                 _ => (),
             }
             let start = std::time::Instant::now();
             for n in 0..120 {
-                let camera = if mode == "front" {
+                let camera = if matches!(mode, "front" | "split") {
                     &mut app.front_camera
                 } else {
                     &mut app.camera

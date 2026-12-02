@@ -2,17 +2,21 @@
 use crate::instance::UnitId;
 use crate::{
     app::{App, Selection, View},
-    document::{Cable, End},
+    document::{Cable, End, NormalMode},
     layout::P,
     selection::Rect,
 };
 use std::collections::{BTreeSet, VecDeque};
 
 type Saved = Vec<(u32, Option<Cable>)>;
+enum Change {
+    Cables(Saved),
+    Mode(UnitId, usize, Option<NormalMode>),
+}
 #[derive(Default)]
 pub struct History {
-    undo: VecDeque<Saved>,
-    redo: Vec<Saved>,
+    undo: VecDeque<Change>,
+    redo: Vec<Change>,
 }
 impl History {
     pub fn compatible(
@@ -24,7 +28,10 @@ impl History {
         self.undo
             .iter()
             .chain(&self.redo)
-            .flatten()
+            .flat_map(|entry| match entry {
+                Change::Cables(cables) => cables.as_slice(),
+                Change::Mode(..) => &[],
+            })
             .filter_map(|(_, c)| c.as_ref())
             .flat_map(|c| c.ends())
             .filter(|e| e.unit == u)
@@ -40,6 +47,10 @@ impl History {
         if entry.is_empty() {
             return;
         }
+        self.push_change(Change::Cables(entry));
+    }
+
+    fn push_change(&mut self, entry: Change) {
         if self.undo.len() == 32 {
             self.undo.pop_front();
         }
@@ -48,6 +59,35 @@ impl History {
     }
 }
 impl App {
+    pub(crate) fn cycle_normal_mode(&mut self, unit: UnitId, pair: usize) {
+        let current = self.doc.normal_mode(unit, pair);
+        let next = match current {
+            None => Some(NormalMode::Thru),
+            Some(NormalMode::Thru) => Some(NormalMode::HalfNormal),
+            Some(NormalMode::HalfNormal) => Some(NormalMode::Normal),
+            Some(NormalMode::Normal) => None,
+        };
+        self.doc.set_normal_mode(unit, pair, next);
+        self.history.push_change(Change::Mode(unit, pair, current));
+        self.reset_edit();
+        self.status = self.normal_mode_status(unit, pair);
+    }
+
+    pub(crate) fn normal_mode_status(&self, unit: UnitId, pair: usize) -> String {
+        match self.doc.normal_mode(unit, pair) {
+            None => format!("{unit} / {pair:02} / Mode non renseigne / Clic : changer"),
+            Some(mode) => format!(
+                "{unit} / {pair:02} / {} / {} / Saisi / Clic : changer",
+                mode.name(),
+                match self.doc.normal_continuity(unit, pair) {
+                    Some(true) => "Top > Bottom",
+                    Some(false) if mode != NormalMode::Thru => "Normal ouvert",
+                    _ => "Sans liaison normale",
+                }
+            ),
+        }
+    }
+
     pub(crate) fn snapshot(&self, ids: impl IntoIterator<Item = u32>) -> Saved {
         ids.into_iter()
             .map(|id| (id, self.doc.cables.get(&id).cloned()))
@@ -67,15 +107,24 @@ impl App {
         }) else {
             return;
         };
-        let ids: Vec<_> = entry.iter().map(|t| t.0).collect();
-        let inverse = self.snapshot(ids.iter().copied());
-        for (id, c) in entry {
-            if let Some(c) = c {
-                self.doc.cables.insert(id, c);
-            } else {
-                self.doc.cables.remove(&id);
+        let inverse = match entry {
+            Change::Cables(entries) => {
+                let inverse = self.snapshot(entries.iter().map(|t| t.0));
+                for (id, c) in entries {
+                    if let Some(c) = c {
+                        self.doc.cables.insert(id, c);
+                    } else {
+                        self.doc.cables.remove(&id);
+                    }
+                }
+                Change::Cables(inverse)
             }
-        }
+            Change::Mode(unit, pair, previous) => {
+                let current = self.doc.normal_mode(unit, pair);
+                self.doc.set_normal_mode(unit, pair, previous);
+                Change::Mode(unit, pair, current)
+            }
+        };
         if redo {
             self.history.undo.push_back(inverse)
         } else {

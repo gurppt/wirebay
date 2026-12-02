@@ -278,17 +278,79 @@ impl<'a> Surface<'a> {
             return self.present();
         }
         self.rect(0, 0, w, h, BG)?;
-        let camera = a.active_camera();
+        if let Some(bar) = a.divider() {
+            for face in [View::Rear, View::Front] {
+                self.clip(a.camera_for(face).viewport)?;
+                self.draw_canvas(a, face)?;
+            }
+            self.clear_clip()?;
+            self.rect(bar.x, bar.y, bar.width, bar.height, DARK)?;
+            if bar.width < bar.height {
+                self.rect(
+                    bar.x + bar.width / 2,
+                    bar.y + (bar.height - 24) / 2,
+                    1,
+                    24,
+                    MUTED,
+                )?;
+            } else {
+                self.rect(
+                    bar.x + (bar.width - 24) / 2,
+                    bar.y + bar.height / 2,
+                    24,
+                    1,
+                    MUTED,
+                )?;
+            }
+        } else {
+            self.draw_canvas(a, a.view)?;
+        }
+        self.chrome(a)?;
+        self.present()
+    }
+
+    fn clip(&self, viewport: Viewport) -> Result<()> {
+        let rect = Rectangle {
+            x: viewport.x as i16,
+            y: viewport.y as i16,
+            width: viewport.width as u16,
+            height: viewport.height as u16,
+        };
+        for gc in self.gcs.values().copied().chain([self.dashed]) {
+            self.c
+                .set_clip_rectangles(ClipOrdering::UNSORTED, gc, 0, 0, &[rect])?;
+        }
+        self.c
+            .render_set_picture_clip_rectangles(self.text_target, 0, 0, &[rect])?;
+        Ok(())
+    }
+
+    fn clear_clip(&self) -> Result<()> {
+        for gc in self.gcs.values().copied().chain([self.dashed]) {
+            self.c.change_gc(gc, &ChangeGCAux::new().clip_mask(0u32))?;
+        }
+        self.c.render_change_picture(
+            self.text_target,
+            &x11rb::protocol::render::ChangePictureAux::new().clipmask(0u32),
+        )?;
+        Ok(())
+    }
+
+    fn draw_canvas(&self, a: &App, face: View) -> Result<()> {
+        let camera = a.camera_for(face);
+        let viewport = camera.viewport;
+        let layout = a.layout_for(face);
+        let input = a.view == face;
         let origin = camera.screen(p(0., 0.));
-        let mut step = 16. * a.active_camera().zoom;
+        let mut step = 16. * camera.zoom;
         while step < 10. {
             step *= 2.;
         }
         let mut grid = Vec::new();
-        let mut x = SIDEBAR as f64 + (origin.x - SIDEBAR as f64).rem_euclid(step);
-        while x < w as f64 {
-            let mut y = HEADER as f64 + (origin.y - HEADER as f64).rem_euclid(step);
-            while y < f64::from(h - FOOT) {
+        let mut x = viewport.x as f64 + (origin.x - viewport.x as f64).rem_euclid(step);
+        while x < f64::from(viewport.right()) {
+            let mut y = viewport.y as f64 + (origin.y - viewport.y as f64).rem_euclid(step);
+            while y < f64::from(viewport.bottom()) {
                 grid.push(point(p(x, y)));
                 y += step;
             }
@@ -298,41 +360,49 @@ impl<'a> Surface<'a> {
             self.c
                 .poly_point(CoordMode::ORIGIN, self.buf, self.gcs[&GRID], chunk)?;
         }
-        let trace = a.trace();
-        let selected = a.selected_ids();
-        let z = a.active_camera().zoom;
+        let trace = if input { a.trace() } else { None };
+        let selected = if input {
+            a.selected_ids()
+        } else {
+            Default::default()
+        };
+        let z = camera.zoom;
         let scale = |units: f64| (units * z).round() as i32;
         let cell = scale(GLYPH).max(1);
         let small_cell = scale(5.).max(1);
         let text_width = |text: &str| text.chars().count() as i32 * cell;
         let small_width = |text: &str| text.chars().count() as i32 * small_cell;
-        let active_unit = match (&a.drag, &a.sel) {
+        let active_unit = match (input.then_some(&a.drag).and_then(Option::as_ref), &a.sel) {
             (Some(Drag::Block { unit, .. }), _) => Some(*unit),
-            (_, Selection::Unit(unit)) => Some(*unit),
+            (_, Selection::Unit(unit)) if input => Some(*unit),
             _ => None,
         };
         let occupied: HashSet<_> = a
             .doc
             .cables
             .values()
-            .filter(|c| c.is_front() == (a.view == View::Front))
+            .filter(|c| c.is_front() == (face == View::Front))
             .flat_map(|c| c.ends().map(|end| (&end.unit, &end.socket)))
             .collect();
-        let mut units: Vec<_> = a.visible_units().collect();
+        let mut units: Vec<_> = a
+            .doc
+            .units()
+            .filter(|u| face == View::Rear || u.is_bay())
+            .collect();
         units.sort_by_key(|unit| Some(*unit) == active_unit);
         for u in units {
-            let b = &a.active_layout().blocks[&u];
-            let s = a.active_camera().screen(b.pos);
-            let end = a.active_camera().screen(b.pos + b.size);
-            if end.x < (SIDEBAR - 6) as f64
-                || end.y < HEADER as f64
-                || s.x > (w + 6) as f64
-                || s.y > h as f64
+            let b = &layout.blocks[&u];
+            let s = camera.screen(b.pos);
+            let end = camera.screen(b.pos + b.size);
+            if end.x < (viewport.x - 6) as f64
+                || end.y < (viewport.y - 6) as f64
+                || s.x > (viewport.right() + 6) as f64
+                || s.y > (viewport.bottom() + 6) as f64
             {
                 continue;
             }
             let bh = (end.y - s.y).round() as i32;
-            let active = a.sel == Selection::Unit(u);
+            let active = active_unit == Some(u);
             let accent = if active {
                 AMBER
             } else if u.is_bay() {
@@ -341,7 +411,7 @@ impl<'a> Surface<'a> {
                 device_color(a, u)
             };
             if u.is_bay() && b.horizontal {
-                self.patchbay(a, u, accent)?;
+                self.patchbay(a, face, u, accent)?;
             } else {
                 self.hardware_block(a, u, accent)?;
             }
@@ -349,10 +419,10 @@ impl<'a> Surface<'a> {
                 continue;
             }
             for pin in &b.pins {
-                let s = a.active_camera().screen(b.pos + pin.offset);
+                let s = camera.screen(b.pos + pin.offset);
                 let px = s.x.round() as i32;
                 let py = s.y.round() as i32;
-                if py < HEADER - 12 || py > h + 12 {
+                if py < viewport.y - 12 || py > viewport.bottom() + 12 {
                     continue;
                 }
                 let connected = occupied.contains(&(&pin.end.unit, &pin.end.socket));
@@ -486,8 +556,10 @@ impl<'a> Surface<'a> {
                 }
             }
         }
-        if a.view == View::Rear {
-            self.virtual_tags(a, &selected, trace)?;
+        if face == View::Rear {
+            if input {
+                self.virtual_tags(a, &selected, trace)?;
+            }
         } else {
             for (&id, cable) in &a.doc.cables {
                 if !cable.is_front() {
@@ -498,19 +570,19 @@ impl<'a> Surface<'a> {
                 } else {
                     cable.color.map_or(TEAL, |n| PAINT[n])
                 };
-                let project = |end| point(camera.screen(a.active_layout().anchor(end)));
+                let project = |end| point(camera.screen(layout.anchor(end)));
                 self.line(&[project(&cable.a), project(&cable.b)], color)?;
             }
         }
         if let Some(id) = trace {
             let label = format!("C{id:03}");
             for end in a.doc.cables[&id].ends() {
-                let center = point(camera.screen(a.active_layout().anchor(end)));
+                let center = point(camera.screen(layout.anchor(end)));
                 self.dot(center, 5, AMBER, false)?;
                 self.endpoint_tag(a, end, &label, AMBER)?;
             }
         }
-        match &a.drag {
+        match input.then_some(&a.drag).and_then(Option::as_ref) {
             Some(Drag::Box { rect, .. }) => {
                 let (lo, hi) = (rect.a, rect.b);
                 let points = [
@@ -529,8 +601,7 @@ impl<'a> Surface<'a> {
                 target,
                 moved: true,
                 ..
-            }) if a.view == View::Front => {
-                let layout = a.active_layout();
+            }) if face == View::Front => {
                 let fixed = a.doc.attached(from).map_or(from, |id| {
                     let cable = &a.doc.cables[&id];
                     if cable.a == *from {
@@ -551,8 +622,7 @@ impl<'a> Surface<'a> {
             }
             _ => (),
         }
-        self.chrome(a)?;
-        self.present()
+        Ok(())
     }
     fn present(&self) -> Result<()> {
         let size = self.size;
@@ -694,21 +764,10 @@ impl<'a> Surface<'a> {
             (90, 64, "+ PB", false),
             (160, 72, "REAR", a.view == View::Rear),
             (238, 72, "FRONT", a.view == View::Front),
-            (316, 72, "SPLIT", false),
+            (316, 72, "SPLIT", a.split.is_some()),
         ] {
             self.rect(x, 33, width, 22, if active { TEAL_DARK } else { DARK })?;
-            self.text(
-                x + 10,
-                49,
-                if active {
-                    TEAL
-                } else if x == 316 {
-                    RIM
-                } else {
-                    WHITE
-                },
-                label,
-            )?;
+            self.text(x + 10, 49, if active { TEAL } else { WHITE }, label)?;
         }
         self.text(
             w - 92,
@@ -797,6 +856,7 @@ impl<'a> Surface<'a> {
                     format!("{} / {} / Prise libre", end.unit, socket.label)
                 }
             }
+            (Some(Hit::Mode(unit, pair)), _) => a.normal_mode_status(*unit, *pair),
             (_, Some(id)) => a.cable_label(id),
             (Some(Hit::Unit(u)), _) => format!("{} / {}", u, a.doc.name(*u)),
             _ => a.status.clone(),
@@ -852,7 +912,9 @@ impl<'a> Surface<'a> {
                 ("Vue globale                  F", true),
                 ("Arriere / connexions virtuelles", true),
                 ("Facades de patchbay", true),
-                ("Pivoter le module              R", true),
+                ("Pivoter le module              R", a.view == View::Rear),
+                ("Split cote a cote", true),
+                ("Split haut / bas", true),
             ];
             let simulation = [
                 ("Lancer la simulation", false),

@@ -52,7 +52,7 @@ impl Document {
         let mut pb = Definition::new("Samson S-Patch Plus");
         for face in ["rear", "front"] {
             for (side, letter) in [("top", "T"), ("bottom", "B")] {
-                for n in 1..=24 {
+                for n in 1..=PATCH_PAIRS {
                     pb.socket(
                         format!("{face}-{side}-{n}"),
                         format!("{letter}{n:02}"),
@@ -184,6 +184,7 @@ impl Document {
             overrides: BTreeMap::new(),
             cables: BTreeMap::new(),
             patch_label_overrides: BTreeMap::new(),
+            normal_modes: BTreeMap::new(),
             next: 0,
         };
         for (a, b) in links {

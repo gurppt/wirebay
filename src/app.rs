@@ -1,3 +1,6 @@
+mod split;
+pub use split::SplitAxis;
+
 use crate::instance::UnitId;
 use crate::{
     document::{Document, End},
@@ -39,8 +42,10 @@ pub struct ModuleMenu {
 pub enum Hit {
     Pin(End),
     Unit(UnitId),
+    Mode(UnitId, usize),
 }
 pub enum Drag {
+    Divider,
     Box {
         rect: Rect,
         ports: bool,
@@ -79,8 +84,10 @@ pub struct App {
     pub width: i32,
     pub height: i32,
     pub view: View,
+    pub split: Option<SplitAxis>,
+    last_split: SplitAxis,
+    split_ratio: f64,
     pub hover: Option<Hit>,
-    auto_fit: bool,
     pub drag: Option<Drag>,
     pub(crate) history: History,
     pub range_targets: Vec<End>,
@@ -98,11 +105,7 @@ impl App {
     pub fn with_document(width: i32, height: i32, doc: Document) -> Self {
         let layout = Layout::studio(&doc);
         let front_layout = Layout::front(&doc);
-        let mut front_camera = Camera {
-            origin: P::default(),
-            zoom: 1.,
-        };
-        front_layout.fit(&mut front_camera, width, height);
+        let viewport = Viewport::studio(width, height);
         let mut a = Self {
             editor: None,
             catalog: None,
@@ -111,11 +114,8 @@ impl App {
             doc,
             layout,
             front_layout,
-            front_camera,
-            camera: Camera {
-                origin: P::default(),
-                zoom: 1.,
-            },
+            front_camera: Camera::new(viewport),
+            camera: Camera::new(viewport),
             sel: Selection::None,
             pending: None,
             status: String::new(),
@@ -131,9 +131,12 @@ impl App {
             context_menu: None,
             module_colors: std::collections::BTreeMap::new(),
             view: View::Rear,
+            split: None,
+            last_split: SplitAxis::SideBySide,
+            split_ratio: 0.5,
             hover: None,
-            auto_fit: true,
         };
+        a.update_viewports();
         a.overview();
         a
     }
@@ -251,6 +254,8 @@ impl App {
                 1 => self.show(View::Rear),
                 2 => self.show(View::Front),
                 3 => self.rotate(),
+                4 => self.set_split(Some(SplitAxis::SideBySide)),
+                5 => self.set_split(Some(SplitAxis::Stacked)),
                 _ => (),
             },
             Menu::Simulation => (),
@@ -320,13 +325,19 @@ impl App {
         ((self.height - FOOT - LIST_START) / self.step()).max(1) as usize
     }
     pub fn active_layout(&self) -> &Layout {
-        match self.view {
+        self.layout_for(self.view)
+    }
+    pub fn layout_for(&self, view: View) -> &Layout {
+        match view {
             View::Rear => &self.layout,
             View::Front => &self.front_layout,
         }
     }
     pub fn active_camera(&self) -> &Camera {
-        match self.view {
+        self.camera_for(self.view)
+    }
+    pub fn camera_for(&self, view: View) -> &Camera {
+        match view {
             View::Rear => &self.camera,
             View::Front => &self.front_camera,
         }
@@ -343,10 +354,21 @@ impl App {
             .filter(|u| self.view == View::Rear || u.is_bay())
     }
     fn show(&mut self, view: View) {
+        if self.split.is_some() {
+            self.set_split(None);
+            self.status = if view == View::Rear {
+                "Arriere / connexions virtuelles"
+            } else {
+                "Facade / relier deux prises libres"
+            }
+            .into();
+        }
+        self.activate(view);
+    }
+    fn activate(&mut self, view: View) {
         if self.view != view {
             self.reset_edit();
             self.view = view;
-            self.auto_fit = false;
             self.sidebar_offset = 0;
             self.status = if view == View::Rear {
                 "Arriere / connexions virtuelles"
@@ -361,15 +383,20 @@ impl App {
         let Some(b) = self.active_layout().blocks.get(&u) else {
             return;
         };
-        let zoom = (((self.width - SIDEBAR - 36) as f64 / b.size.x)
-            .min((self.height - HEADER - FOOT - 28) as f64 / b.size.y))
+        let viewport = self.active_camera().viewport;
+        let zoom = (((viewport.width - 36) as f64 / b.size.x)
+            .min((viewport.height - 28) as f64 / b.size.y))
         .clamp(0.06, 1.5);
         let origin = p(
-            b.pos.x + (b.size.x - (self.width - SIDEBAR) as f64 / zoom) / 2.,
-            b.pos.y + (b.size.y - (self.height - HEADER - FOOT) as f64 / zoom) / 2.,
+            b.pos.x + (b.size.x - viewport.width as f64 / zoom) / 2.,
+            b.pos.y + (b.size.y - viewport.height as f64 / zoom) / 2.,
         );
-        *self.active_camera_mut() = Camera { origin, zoom };
-        self.auto_fit = false;
+        *self.active_camera_mut() = Camera {
+            origin,
+            zoom,
+            viewport,
+            auto_fit: false,
+        };
         self.hover = None;
         if matches!(self.sel, Selection::Ports(_)) {
             self.range_preview()
@@ -403,23 +430,14 @@ impl App {
         self.sidebar_offset = self
             .sidebar_offset
             .min(self.doc.count().saturating_sub(self.sidebar_rows()));
-        if self.auto_fit {
-            self.overview()
-        } else {
-            self.hover = None
-        }
+        self.update_viewports();
+        self.hover = None;
     }
     pub fn overview(&mut self) {
         self.reset_edit();
-        self.auto_fit = true;
-        self.sel = Selection::None;
-        self.hover = None;
-        self.pending = None;
         match self.view {
-            View::Rear => self.layout.fit(&mut self.camera, self.width, self.height),
-            View::Front => self
-                .front_layout
-                .fit(&mut self.front_camera, self.width, self.height),
+            View::Rear => self.layout.fit(&mut self.camera),
+            View::Front => self.front_layout.fit(&mut self.front_camera),
         }
         self.status = if self.view == View::Rear {
             "Survol : identifier le cable / Rectangle : selection / Maj : prises / Milieu : pan"
@@ -447,10 +465,7 @@ impl App {
         self.sel = Selection::None;
     }
     pub(crate) fn in_canvas(&self, s: P) -> bool {
-        s.x >= SIDEBAR as f64
-            && s.x < self.width as f64
-            && s.y >= HEADER as f64
-            && s.y < (self.height - FOOT) as f64
+        self.active_camera().viewport.contains(s)
     }
     pub fn cancel(&mut self) {
         self.reset_edit();
@@ -505,7 +520,6 @@ impl App {
         )
     }
     fn select_cable(&mut self, id: u32) {
-        self.auto_fit = false;
         self.sel = Selection::Cable(id);
         self.status = format!("{}   |   Suppr : retirer", self.cable_label(id));
     }
@@ -533,7 +547,6 @@ impl App {
                 "{} / {}  {}  >  Choisir une prise libre  /  Echap : annuler",
                 e.unit, s.label, s.connector
             );
-            self.auto_fit = false;
             self.sel = Selection::None;
             self.pending = Some(e);
         }
@@ -543,7 +556,6 @@ impl App {
             return;
         }
         self.reset_edit();
-        self.auto_fit = false;
         self.insert_y = Some(Vec::new());
         self.status = "INSERT Y / 1: choisir la prise Insert TRS / Echap : annuler".into();
     }
@@ -694,6 +706,12 @@ impl App {
                     self.show(View::Rear);
                 } else if (238.0..310.0).contains(&s.x) {
                     self.show(View::Front);
+                } else if (316.0..388.0).contains(&s.x) {
+                    if self.split.is_some() {
+                        self.show(self.view);
+                    } else {
+                        self.set_split(Some(self.last_split));
+                    }
                 } else if s.x >= f64::from(self.width - 52) {
                     self.overview();
                 }
@@ -733,11 +751,18 @@ impl App {
             }
             return;
         }
+        if button == 1 && self.press_divider(s) {
+            return;
+        }
+        let Some(view) = self.view_at(s) else {
+            return;
+        };
+        self.activate(view);
         let w = self.active_camera().world(s);
         match button {
             4 | 5 => {
-                self.auto_fit = false;
                 let camera = self.active_camera_mut();
+                camera.auto_fit = false;
                 camera.scale(s, camera.zoom * if button == 4 { 1.2 } else { 1. / 1.2 });
                 return;
             }
@@ -808,6 +833,7 @@ impl App {
                     self.drag = Some(Drag::Block { unit, offset });
                 }
             }
+            Some(Hit::Mode(unit, pair)) => self.cycle_normal_mode(unit, pair),
             None => {
                 self.drag = Some(rectangle(false));
             }
@@ -821,6 +847,13 @@ impl App {
             return Some(Hit::Pin(end));
         }
         let world = self.active_camera().world(s);
+        if self.view == View::Front {
+            for (&unit, block) in &self.front_layout.blocks {
+                if let Some(pair) = block.mode_at(world) {
+                    return Some(Hit::Mode(unit, pair));
+                }
+            }
+        }
         self.visible_units()
             .rev()
             .find(|unit| {
@@ -872,12 +905,14 @@ impl App {
             }
             return true;
         }
+        let viewport = self.active_camera().viewport;
         match self.drag {
             Some(Drag::Plug { .. }) => unreachable!(),
+            Some(Drag::Divider) => self.move_divider(s),
             Some(Drag::Box { ref mut rect, .. }) => {
                 rect.b = p(
-                    s.x.clamp(SIDEBAR as f64, self.width.max(SIDEBAR) as f64),
-                    s.y.clamp(HEADER as f64, (self.height - FOOT).max(HEADER) as f64),
+                    s.x.clamp(viewport.x as f64, viewport.right() as f64),
+                    s.y.clamp(viewport.y as f64, viewport.bottom() as f64),
                 );
             }
             None => {
@@ -889,16 +924,17 @@ impl App {
                 return true;
             }
             Some(Drag::Pan { start, origin }) => {
-                if start != s {
-                    self.auto_fit = false;
-                }
                 let camera = self.active_camera_mut();
+                if start != s {
+                    camera.auto_fit = false;
+                }
                 camera.origin =
                     origin + p((start.x - s.x) / camera.zoom, (start.y - s.y) / camera.zoom);
             }
             Some(Drag::Block { unit, offset }) => {
                 let pos = (w - offset).snap();
                 if self.layout.blocks[&unit].pos != pos {
+                    self.camera.auto_fit = false;
                     self.layout.blocks.get_mut(&unit).unwrap().pos = pos;
                 }
             }
@@ -945,6 +981,78 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_resizes_and_routes_gestures_to_each_independent_pane() {
+        let mut a = App::new(1024, 600);
+        a.press(1, p(350., 44.), false, false);
+        assert_eq!(a.split, Some(SplitAxis::SideBySide));
+        let front = a.front_camera.viewport;
+        let rear_origin = a.camera.origin;
+        let rear_zoom = a.camera.zoom;
+        let zoom_at = p((front.x + 10) as f64, (front.y + 10) as f64);
+        a.press(4, zoom_at, false, false);
+        assert_eq!(a.view, View::Front);
+        assert_eq!(a.camera.origin, rear_origin);
+        assert_eq!(a.camera.zoom, rear_zoom);
+        let front_origin = a.front_camera.origin;
+        let front_zoom = a.front_camera.zoom;
+
+        let bar = a.divider().unwrap();
+        let press = p((bar.x + 2) as f64, (bar.y + 20) as f64);
+        a.press(1, press, false, false);
+        assert!(matches!(a.drag, Some(Drag::Divider)));
+        a.motion(press + p(90., 0.));
+        a.release();
+        assert!(a.front_camera.viewport.x > front.x);
+        assert_eq!(a.front_camera.zoom, front_zoom);
+        assert_eq!(a.front_camera.origin, front_origin);
+
+        a.menu_action(Menu::View, 5);
+        assert_eq!(a.split, Some(SplitAxis::Stacked));
+        assert!(a.camera.viewport.bottom() < a.front_camera.viewport.y);
+        a.press(1, p(195., 44.), false, false);
+        assert_eq!(a.split, None);
+        assert_eq!(a.view, View::Rear);
+        assert_eq!(a.camera.viewport.right(), a.width);
+        assert_eq!(a.camera.viewport.bottom(), a.height - FOOT);
+        a.press(1, p(350., 44.), false, false);
+        assert_eq!(a.split, Some(SplitAxis::Stacked));
+        assert_eq!(a.front_camera.zoom, front_zoom);
+        assert_eq!(a.front_camera.origin, front_origin);
+    }
+    #[test]
+    fn front_pair_switch_can_be_undone_and_redone() {
+        let mut a = App::new(1024, 600);
+        let unit = UnitId::from("PB-01");
+        a.press(1, p(265., 44.), false, false);
+        let block = &a.front_layout.blocks[&unit];
+        let (left, right) = block.pair_span(4);
+        let at = a
+            .front_camera
+            .screen(block.pos + p((left + right) / 2., 94.));
+        a.press(1, at, false, false);
+        assert_eq!(
+            a.doc.normal_mode(unit, 4),
+            Some(crate::document::NormalMode::Thru)
+        );
+        a.press(1, at, false, false);
+        assert_eq!(
+            a.doc.normal_mode(unit, 4),
+            Some(crate::document::NormalMode::HalfNormal)
+        );
+        a.undo(false);
+        assert_eq!(
+            a.doc.normal_mode(unit, 4),
+            Some(crate::document::NormalMode::Thru)
+        );
+        a.undo(false);
+        assert_eq!(a.doc.normal_mode(unit, 4), None);
+        a.undo(true);
+        assert_eq!(
+            a.doc.normal_mode(unit, 4),
+            Some(crate::document::NormalMode::Thru)
+        );
+    }
     #[test]
     fn rear_identifies_ends_and_rotates_without_changing_cables() {
         let mut a = App::new(1024, 600);

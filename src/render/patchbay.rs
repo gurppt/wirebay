@@ -1,33 +1,34 @@
 use super::{device_color, App, Result, Surface, TextStyle, DARK, MUTED, PANEL};
-use crate::{document::PatchLabel, instance::UnitId, layout::REAR_BAY_HEIGHT};
+use crate::{
+    app::{Hit, View},
+    document::{PatchLabel, PATCH_PAIRS},
+    instance::UnitId,
+    layout::{FRONT_MODES_BOTTOM, FRONT_MODES_TOP},
+};
 use std::ops::Range;
 
 const EDGE: f64 = 26.;
 const STRIP: f64 = 36.;
 
 impl Surface<'_> {
-    pub(super) fn patchbay(&self, a: &App, unit: UnitId, accent: u32) -> Result<()> {
-        let block = &a.active_layout().blocks[&unit];
-        let screen = a.active_camera().screen(block.pos);
-        let z = a.active_camera().zoom;
+    pub(super) fn patchbay(&self, a: &App, face: View, unit: UnitId, accent: u32) -> Result<()> {
+        let block = &a.layout_for(face).blocks[&unit];
+        let screen = a.camera_for(face).screen(block.pos);
+        let z = a.camera_for(face).zoom;
         let x = |v: f64| (screen.x + v * z).round() as i32;
         let y = |v: f64| (screen.y + v * z).round() as i32;
         let cell = |v: f64| (v * z).round().max(1.) as u8;
         let small = cell(5.);
         let right = x(block.size.x);
-        let bottom = y(REAR_BAY_HEIGHT);
+        let bottom = y(block.size.y);
         let width = right - x(0.);
         let height = bottom - y(0.);
         self.rect(x(0.), y(0.), width, height, accent)?;
         self.rect(x(0.) + 1, y(0.) + 1, width - 2, height - 2, DARK)?;
 
         let label = format!("{unit} / SAMSON S-PATCH PLUS");
-        let rear = if a.view == crate::app::View::Front {
-            "FRONT"
-        } else {
-            "REAR"
-        };
-        let title_baseline = y(REAR_BAY_HEIGHT / 2. + 3.);
+        let rear = if face == View::Front { "FRONT" } else { "REAR" };
+        let title_baseline = y(77.);
         let rear_x = x(block.size.x - 8.) - rear.len() as i32 * i32::from(small);
         if x(8.) + (label.len() as i32 + 2) * i32::from(small) <= rear_x {
             self.raster_text(x(8.), title_baseline, accent, small, &label)?;
@@ -35,10 +36,36 @@ impl Surface<'_> {
         } else {
             self.raster_text(x(8.), title_baseline, accent, small, &unit.to_string())?;
         }
+        if face == View::Front {
+            for pair in 1..=PATCH_PAIRS {
+                let (left, right) = block.pair_span(pair);
+                let mode = a.doc.normal_mode(unit, pair);
+                let hover = a.view == face && a.hover == Some(Hit::Mode(unit, pair));
+                let label = mode.map_or("?", |m| m.abbreviation());
+                let color = if hover {
+                    super::AMBER
+                } else if mode.is_some() {
+                    accent
+                } else {
+                    MUTED
+                };
+                let width = x(right) - x(left);
+                let top = y(FRONT_MODES_TOP);
+                let height = y(FRONT_MODES_BOTTOM) - top;
+                self.rect(
+                    x(left),
+                    top,
+                    width - 1,
+                    height,
+                    if hover { super::BG } else { PANEL },
+                )?;
+                self.strip_text(x(left)..x(right), y(97.), color, [small; 2], false, label)?;
+            }
+        }
 
         for bottom_row in [false, true] {
             let strip = if bottom_row {
-                REAR_BAY_HEIGHT - EDGE - STRIP
+                block.size.y - EDGE - STRIP
             } else {
                 EDGE
             };
@@ -98,11 +125,7 @@ impl Surface<'_> {
                 first = last;
             }
             if z >= 0.55 {
-                let number_baseline = y(if bottom_row {
-                    REAR_BAY_HEIGHT - 12.
-                } else {
-                    18.
-                });
+                let number_baseline = y(if bottom_row { block.size.y - 12. } else { 18. });
                 for (pin, label) in pins.zip(labels) {
                     let bounds = edge(pin.slot)..edge(pin.slot + 1);
                     let number = &a.doc.socket(&pin.end).unwrap().label;

@@ -264,6 +264,7 @@ impl Cable {
     }
 }
 pub const BAYS: [&str; 3] = ["PB-01", "PB-02", "PB-03"];
+pub const PATCH_PAIRS: usize = 24;
 pub const HARDWARE: [(&str, &str); 13] = [
     ("CR1604", "Mackie CR1604"),
     ("UMC1820", "Behringer UMC1820"),
@@ -290,7 +291,32 @@ pub struct Document {
     definitions: BTreeMap<&'static str, Definition>,
     pub cables: BTreeMap<u32, Cable>,
     pub patch_label_overrides: BTreeMap<End, PatchLabelOverride>,
+    normal_modes: BTreeMap<(UnitId, usize), NormalMode>,
     next: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NormalMode {
+    Thru,
+    HalfNormal,
+    Normal,
+}
+
+impl NormalMode {
+    pub fn abbreviation(self) -> &'static str {
+        match self {
+            Self::Thru => "T",
+            Self::HalfNormal => "HN",
+            Self::Normal => "N",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Thru => "Thru",
+            Self::HalfNormal => "Half-normal",
+            Self::Normal => "Normal",
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PatchColor {
@@ -324,6 +350,30 @@ pub struct PatchLabel {
     pub automatic: bool,
 }
 impl Document {
+    pub fn normal_mode(&self, unit: UnitId, pair: usize) -> Option<NormalMode> {
+        self.normal_modes.get(&(unit, pair)).copied()
+    }
+
+    pub fn set_normal_mode(&mut self, unit: UnitId, pair: usize, mode: Option<NormalMode>) {
+        assert!(unit.is_bay() && unit.serial == 0 && (1..=PATCH_PAIRS).contains(&pair));
+        if let Some(mode) = mode {
+            self.normal_modes.insert((unit, pair), mode);
+        } else {
+            self.normal_modes.remove(&(unit, pair));
+        }
+    }
+
+    /// Continuity from Rear Top to Rear Bottom. Insertion alone opens the
+    /// contact, even if the other end of the front cord carries no signal.
+    pub fn normal_continuity(&self, unit: UnitId, pair: usize) -> Option<bool> {
+        let front = |row| self.occupied(&End::new(unit, format!("front-{row}-{pair}")));
+        Some(match self.normal_mode(unit, pair)? {
+            NormalMode::Thru => false,
+            NormalMode::HalfNormal => !front("bottom"),
+            NormalMode::Normal => !front("top") && !front("bottom"),
+        })
+    }
+
     pub fn unit_patch_color(unit: UnitId) -> PatchColor {
         match unit.model {
             "CR1604" | "DPR404" => PatchColor::Teal,
@@ -689,6 +739,34 @@ impl Document {
             .zip(dest)
             .map(|(a, b)| self.insert(a, b))
             .collect())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn samson_normal_continuity_follows_front_occupancy() {
+    let bay = UnitId::from("PB-01");
+    for (mode, expected) in [
+        (NormalMode::Thru, [false, false, false, false]),
+        (NormalMode::HalfNormal, [true, true, false, false]),
+        (NormalMode::Normal, [true, false, false, false]),
+    ] {
+        for (mask, continuity) in expected.into_iter().enumerate() {
+            let mut doc = Document::studio();
+            assert_eq!(doc.normal_continuity(bay, 1), None);
+            doc.set_normal_mode(bay, 1, Some(mode));
+            for (bit, row) in ["top", "bottom"].into_iter().enumerate() {
+                if mask & (1 << bit) != 0 {
+                    doc.connect(
+                        End::new(bay, format!("front-{row}-1")),
+                        End::new("PB-02", format!("front-{row}-24")),
+                    )
+                    .unwrap();
+                }
+            }
+            assert_eq!(doc.normal_continuity(bay, 1), Some(continuity));
+            assert_eq!(doc.normal_continuity(bay, 2), None);
+        }
     }
 }
 #[cfg(test)]
