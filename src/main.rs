@@ -9,8 +9,6 @@ mod instance;
 mod layout;
 mod library;
 mod mackie;
-mod nudging;
-mod paths;
 mod relations;
 mod render;
 mod selection;
@@ -96,18 +94,20 @@ fn main() -> Result<()> {
             "entry to first synced draw: {:.3} ms",
             started.elapsed().as_secs_f64() * 1000.
         );
-        for mode in ["bundles", "pair", "all"] {
+        for mode in ["rear", "rear-focus", "front"] {
             match mode {
-                "pair" => app.open_pair(layout::pair(&app.doc.cables[&1])),
-                "all" => {
-                    app.overview();
-                    app.view = app::View::All
-                }
+                "rear-focus" => app.focus("CR1604"),
+                "front" => app.press(1, p(265., 44.), false, false),
                 _ => (),
             }
             let start = std::time::Instant::now();
             for n in 0..120 {
-                app.camera.origin.x += if n % 2 == 0 { 8. } else { -8. };
+                let camera = if mode == "front" {
+                    &mut app.front_camera
+                } else {
+                    &mut app.camera
+                };
+                camera.origin.x += if n % 2 == 0 { 8. } else { -8. };
                 surface.draw(&app)?;
                 c.get_input_focus()?.reply()?;
             }
@@ -116,11 +116,12 @@ fn main() -> Result<()> {
                 start.elapsed().as_secs_f64() * 1000. / 120.
             );
         }
+        app.press(1, p(175., 44.), false, false);
+        app.overview();
         let start = std::time::Instant::now();
         for n in 0..120 {
             let block = app.layout.blocks.get_mut(&"CR1604".into()).unwrap();
             block.pos.x += if n % 2 == 0 { 8. } else { -8. };
-            app.layout.refresh_unit(&app.doc, "CR1604".into());
             surface.draw(&app)?;
             c.get_input_focus()?.reply()?;
         }
@@ -154,12 +155,11 @@ fn main() -> Result<()> {
                     if e.detail <= 3 {
                         pressed_button = Some(e.detail);
                     }
-                    app.press_with_alt(
+                    app.press(
                         e.detail,
                         p(e.event_x.into(), e.event_y.into()),
                         e.state.contains(KeyButMask::SHIFT),
                         e.state.contains(KeyButMask::CONTROL),
-                        e.state.contains(KeyButMask::MOD1),
                     );
                     dirty = true;
                 }

@@ -103,6 +103,10 @@ pub struct End {
     pub socket: String,
 }
 impl End {
+    pub fn is_front(&self) -> bool {
+        self.unit.is_bay() && self.socket.starts_with("front-")
+    }
+
     pub fn new(unit: impl Into<UnitId>, socket: impl Into<String>) -> Self {
         Self {
             unit: unit.into(),
@@ -207,6 +211,10 @@ pub struct Cable {
     pub insert_y: Option<InsertY>,
 }
 impl Cable {
+    pub fn is_front(&self) -> bool {
+        self.a.is_front()
+    }
+
     pub fn ends(&self) -> impl Iterator<Item = &End> {
         [
             Some(&self.a),
@@ -328,6 +336,9 @@ impl Document {
         if !end.unit.is_bay() {
             return None;
         }
+        if let Some(position) = end.socket.strip_prefix("front-") {
+            return self.patch_label(&End::new(end.unit, format!("rear-{position}")));
+        }
         let id = self.attached(end)?;
         let cable = &self.cables[&id];
         let peer = cable.ends().find(|candidate| *candidate != end)?;
@@ -353,9 +364,6 @@ impl Document {
         stock_units()
             .map(UnitId::from)
             .chain(self.instances.iter().map(|i| i.id))
-    }
-    pub fn next_cable_id(&self) -> u32 {
-        self.next + 1
     }
     pub fn count(&self) -> usize {
         BAYS.len() + HARDWARE.len() + self.instances.len()
@@ -506,6 +514,9 @@ impl Document {
     fn validate_link(&self, a: &End, b: &End, except: Option<u32>) -> Result<(), &'static str> {
         let first = self.socket(a).ok_or("Prise inconnue")?;
         let second = self.socket(b).ok_or("Prise inconnue")?;
+        if a.is_front() != b.is_front() {
+            return Err("Relier deux prises de la meme face");
+        }
         if a == b {
             return Err("Meme prise");
         }
@@ -521,6 +532,9 @@ impl Document {
         Ok(())
     }
     pub fn validate_drop(&self, from: &End, to: &End) -> Result<(), &'static str> {
+        if from.is_front() != to.is_front() {
+            return Err("Conserver la face du cordon");
+        }
         if let Some(id) = self.attached(from) {
             let c = &self.cables[&id];
             let other = if c.a == *from { &c.b } else { &c.a };

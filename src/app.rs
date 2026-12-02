@@ -3,7 +3,7 @@ use crate::{
     document::{Document, End},
     layout::*,
 };
-use crate::{editing::History, paths::distance_sq, selection::Rect};
+use crate::{editing::History, selection::Rect};
 use std::collections::BTreeSet;
 pub const LIST_START: i32 = 104;
 #[derive(Clone, PartialEq)]
@@ -16,10 +16,8 @@ pub enum Selection {
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View {
-    Bundles,
-    Virtual,
-    All,
-    Pair(Pair),
+    Rear,
+    Front,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Menu {
@@ -41,10 +39,6 @@ pub struct ModuleMenu {
 pub enum Hit {
     Pin(End),
     Unit(UnitId),
-    Cable(u32),
-    Bundle(Pair),
-    Waypoint(u32, RouteLeg, usize),
-    CorridorHandle(u32),
 }
 pub enum Drag {
     Box {
@@ -68,16 +62,6 @@ pub enum Drag {
         unit: UnitId,
         offset: P,
     },
-    Lane {
-        start: P,
-        initial: Vec<(u32, f64, Option<f64>)>,
-    },
-    Waypoint {
-        id: u32,
-        leg: RouteLeg,
-        index: usize,
-        original: Waypoints,
-    },
 }
 pub struct App {
     pub sidebar_offset: usize,
@@ -86,6 +70,8 @@ pub struct App {
     pub editor: Option<crate::editor::Editor>,
     pub doc: Document,
     pub layout: Layout,
+    pub front_layout: Layout,
+    pub front_camera: Camera,
     pub camera: Camera,
     pub sel: Selection,
     pub pending: Option<End>,
@@ -100,9 +86,7 @@ pub struct App {
     pub range_targets: Vec<End>,
     pub range_start: Option<End>,
     pub skip_busy: bool,
-    pub selected_waypoint: Option<(u32, RouteLeg, usize)>,
     pub insert_y: Option<Vec<End>>,
-    pub expanded_pairs: BTreeSet<Pair>,
     pub menu: Option<Menu>,
     pub context_menu: Option<ModuleMenu>,
     pub module_colors: std::collections::BTreeMap<UnitId, usize>,
@@ -113,6 +97,12 @@ impl App {
     }
     pub fn with_document(width: i32, height: i32, doc: Document) -> Self {
         let layout = Layout::studio(&doc);
+        let front_layout = Layout::front(&doc);
+        let mut front_camera = Camera {
+            origin: P::default(),
+            zoom: 1.,
+        };
+        front_layout.fit(&mut front_camera, width, height);
         let mut a = Self {
             editor: None,
             catalog: None,
@@ -120,6 +110,8 @@ impl App {
             sidebar_offset: 0,
             doc,
             layout,
+            front_layout,
+            front_camera,
             camera: Camera {
                 origin: P::default(),
                 zoom: 1.,
@@ -134,13 +126,11 @@ impl App {
             range_start: None,
             range_targets: vec![],
             skip_busy: true,
-            selected_waypoint: None,
             insert_y: None,
-            expanded_pairs: BTreeSet::new(),
             menu: None,
             context_menu: None,
             module_colors: std::collections::BTreeMap::new(),
-            view: View::Bundles,
+            view: View::Rear,
             hover: None,
             auto_fit: true,
         };
@@ -254,31 +244,13 @@ impl App {
             Menu::Cable => match index {
                 0 => self.open_cable_props(),
                 1 => self.toggle_insert_y(),
-                2 => {
-                    self.view = if self.view == View::Bundles {
-                        View::All
-                    } else {
-                        View::Bundles
-                    };
-                    self.auto_fit = false;
-                }
                 _ => (),
             },
             Menu::View => match index {
                 0 => self.overview(),
-                1 => {
-                    self.view = View::Bundles;
-                    self.auto_fit = false;
-                }
-                2 => {
-                    self.view = View::Virtual;
-                    self.auto_fit = false;
-                }
-                3 => {
-                    self.view = View::All;
-                    self.auto_fit = false;
-                }
-                4 => self.rotate(),
+                1 => self.show(View::Rear),
+                2 => self.show(View::Front),
+                3 => self.rotate(),
                 _ => (),
             },
             Menu::Simulation => (),
@@ -304,7 +276,10 @@ impl App {
         match self.doc.install(unit, name, definition) {
             Ok(copy) => {
                 self.layout.append_hardware(&self.doc, copy);
-                self.sidebar_offset = self.doc.count().saturating_sub(self.sidebar_rows());
+                self.sidebar_offset = self
+                    .visible_units()
+                    .count()
+                    .saturating_sub(self.sidebar_rows());
                 self.focus(copy);
             }
             Err(error) => self.status = error,
@@ -344,19 +319,58 @@ impl App {
     pub fn sidebar_rows(&self) -> usize {
         ((self.height - FOOT - LIST_START) / self.step()).max(1) as usize
     }
+    pub fn active_layout(&self) -> &Layout {
+        match self.view {
+            View::Rear => &self.layout,
+            View::Front => &self.front_layout,
+        }
+    }
+    pub fn active_camera(&self) -> &Camera {
+        match self.view {
+            View::Rear => &self.camera,
+            View::Front => &self.front_camera,
+        }
+    }
+    fn active_camera_mut(&mut self) -> &mut Camera {
+        match self.view {
+            View::Rear => &mut self.camera,
+            View::Front => &mut self.front_camera,
+        }
+    }
+    pub fn visible_units(&self) -> impl DoubleEndedIterator<Item = UnitId> + '_ {
+        self.doc
+            .units()
+            .filter(|u| self.view == View::Rear || u.is_bay())
+    }
+    fn show(&mut self, view: View) {
+        if self.view != view {
+            self.reset_edit();
+            self.view = view;
+            self.auto_fit = false;
+            self.sidebar_offset = 0;
+            self.status = if view == View::Rear {
+                "Arriere / connexions virtuelles"
+            } else {
+                "Facade / relier deux prises libres"
+            }
+            .into();
+        }
+    }
     pub fn focus(&mut self, u: impl Into<UnitId>) {
         let u = u.into();
-        let b = &self.layout.blocks[&u];
-        self.auto_fit = false;
-        self.hover = None;
-        self.view = View::Bundles;
-        self.camera.zoom = (((self.width - SIDEBAR - 36) as f64 / b.size.x)
+        let Some(b) = self.active_layout().blocks.get(&u) else {
+            return;
+        };
+        let zoom = (((self.width - SIDEBAR - 36) as f64 / b.size.x)
             .min((self.height - HEADER - FOOT - 28) as f64 / b.size.y))
         .clamp(0.06, 1.5);
-        self.camera.origin = p(
-            b.pos.x + (b.size.x - (self.width - SIDEBAR) as f64 / self.camera.zoom) / 2.,
-            b.pos.y + (b.size.y - (self.height - HEADER - FOOT) as f64 / self.camera.zoom) / 2.,
+        let origin = p(
+            b.pos.x + (b.size.x - (self.width - SIDEBAR) as f64 / zoom) / 2.,
+            b.pos.y + (b.size.y - (self.height - HEADER - FOOT) as f64 / zoom) / 2.,
         );
+        *self.active_camera_mut() = Camera { origin, zoom };
+        self.auto_fit = false;
+        self.hover = None;
         if matches!(self.sel, Selection::Ports(_)) {
             self.range_preview()
         } else {
@@ -364,7 +378,6 @@ impl App {
         }
     }
     fn select_unit(&mut self, u: UnitId) {
-        self.selected_waypoint = None;
         self.sel = Selection::Unit(u);
         self.status = format!(
             "{}  /  {} prises physiques  /  {}",
@@ -399,15 +412,26 @@ impl App {
     pub fn overview(&mut self) {
         self.reset_edit();
         self.auto_fit = true;
-        self.view = View::Bundles;
         self.sel = Selection::None;
         self.hover = None;
         self.pending = None;
-        self.layout
-            .fit(&self.doc, &mut self.camera, self.width, self.height);
-        self.status="Clic : deplier   /   Glisser le fond : selection   /   Maj : prises   /   Milieu : pan".into();
+        match self.view {
+            View::Rear => self.layout.fit(&mut self.camera, self.width, self.height),
+            View::Front => self
+                .front_layout
+                .fit(&mut self.front_camera, self.width, self.height),
+        }
+        self.status = if self.view == View::Rear {
+            "Survol : identifier le cable / Rectangle : selection / Maj : prises / Milieu : pan"
+        } else {
+            "Relier deux prises libres / Milieu : pan"
+        }
+        .into();
     }
     pub fn rotate(&mut self) {
+        if self.view != View::Rear {
+            return;
+        }
         if let Selection::Unit(u) = self.sel {
             self.layout.rotate(&self.doc, u);
             self.status = format!("{u}  /  Orientation modifiee");
@@ -419,7 +443,6 @@ impl App {
         self.range_targets.clear();
         self.drag = None;
         self.hover = None;
-        self.selected_waypoint = None;
         self.insert_y = None;
         self.sel = Selection::None;
     }
@@ -430,64 +453,13 @@ impl App {
             && s.y < (self.height - FOOT) as f64
     }
     pub fn cancel(&mut self) {
-        let was_dragging = self.drag.is_some();
-        match self.drag.take() {
-            Some(Drag::Lane { initial, .. }) => {
-                for (id, _, old) in initial {
-                    if let Some(x) = old {
-                        self.layout.lanes.insert(id, x);
-                    } else {
-                        self.layout.lanes.remove(&id);
-                    }
-                    self.layout.refresh_route(&self.doc, id);
-                }
-            }
-            Some(Drag::Waypoint {
-                id, leg, original, ..
-            }) => {
-                self.layout.waypoints.insert(id, original);
-                self.layout.refresh_waypoints(&self.doc, id, leg);
-            }
-            _ => (),
-        }
-        if !was_dragging
-            && matches!(self.view, View::Pair(_))
-            && self.sel == Selection::None
-            && self.pending.is_none()
-        {
-            self.overview();
-            return;
-        }
         self.reset_edit();
         self.status = "Selection annulee".into();
     }
-    pub fn visible(&self, id: u32) -> bool {
-        match self.view {
-            View::Pair(key) => pair(&self.doc.cables[&id]) == key,
-            View::All => true,
-            View::Virtual => false,
-            View::Bundles => self.pair_deployed(pair(&self.doc.cables[&id])),
-        }
-    }
-
-    pub fn pair_deployed(&self, key: Pair) -> bool {
-        self.expanded_pairs.contains(&key)
-            || matches!(self.sel, Selection::Unit(unit) if key.0 == unit || key.1 == unit)
-    }
-
-    fn toggle_bundle(&mut self, key: Pair) {
-        if !self.expanded_pairs.insert(key) {
-            self.expanded_pairs.remove(&key);
-            self.status = format!("{} <> {} / faisceau replie", key.0, key.1);
-        } else {
-            self.status = format!("{} <> {} / faisceau deplie", key.0, key.1);
-        }
-        self.auto_fit = false;
-        self.selected_waypoint = None;
-        self.sel = Selection::None;
-        self.hover = None;
-    }
     pub fn trace(&self) -> Option<u32> {
+        if let Some(Drag::Plug { from, .. }) = &self.drag {
+            return self.doc.attached(from);
+        }
         if matches!(self.sel, Selection::Group(_) | Selection::Ports(_)) {
             return None;
         }
@@ -495,13 +467,7 @@ impl App {
             return Some(id);
         }
         match &self.hover {
-            Some(Hit::Cable(id)) => Some(*id),
-            Some(Hit::Pin(e)) => self
-                .doc
-                .cables
-                .iter()
-                .find(|(_, c)| c.ends().any(|end| end == e))
-                .map(|(id, _)| *id),
+            Some(Hit::Pin(e)) => self.doc.attached(e),
             _ => None,
         }
     }
@@ -527,7 +493,7 @@ impl App {
             );
         }
         format!(
-            "C{id:03}   {}   <>   {}   [{}]{}",
+            "C{id:03}   {}   <>   {}   [{}]",
             label(&c.a),
             label(&c.b),
             match c.origin {
@@ -536,24 +502,12 @@ impl App {
                 crate::document::Origin::Stress => "Essai dense",
                 crate::document::Origin::Session => "Session",
             },
-            if self.layout.conflicts.contains(&id) {
-                "   ! Trace sur un module"
-            } else {
-                ""
-            }
         )
     }
     fn select_cable(&mut self, id: u32) {
-        if !self.visible(id) {
-            self.view = View::All;
-        }
         self.auto_fit = false;
-        self.selected_waypoint = None;
         self.sel = Selection::Cable(id);
-        self.status = format!(
-            "{}   |   Glisser : voie   Suppr : retirer",
-            self.cable_label(id)
-        );
+        self.status = format!("{}   |   Suppr : retirer", self.cable_label(id));
     }
     fn pin(&mut self, e: End) {
         if self.insert_y.is_some() {
@@ -579,15 +533,16 @@ impl App {
                 "{} / {}  {}  >  Choisir une prise libre  /  Echap : annuler",
                 e.unit, s.label, s.connector
             );
-            self.view = View::All;
             self.auto_fit = false;
             self.sel = Selection::None;
             self.pending = Some(e);
         }
     }
     pub fn toggle_insert_y(&mut self) {
+        if self.view == View::Front {
+            return;
+        }
         self.reset_edit();
-        self.view = View::All;
         self.auto_fit = false;
         self.insert_y = Some(Vec::new());
         self.status = "INSERT Y / 1: choisir la prise Insert TRS / Echap : annuler".into();
@@ -647,12 +602,7 @@ impl App {
             _ => (),
         }
     }
-    #[cfg(test)]
     pub fn press(&mut self, button: u8, s: P, shift: bool, ctrl: bool) {
-        self.press_with_alt(button, s, shift, ctrl, false)
-    }
-
-    pub fn press_with_alt(&mut self, button: u8, s: P, shift: bool, ctrl: bool, alt: bool) {
         if self.cable_props.is_some() {
             if button == 1 {
                 self.cable_props_press(s.x as i32, s.y as i32);
@@ -740,26 +690,12 @@ impl App {
                     }
                     return;
                 }
-                if !self.selected_ids().is_empty() && (318.0..406.0).contains(&s.x) {
-                    self.paint((s.x as usize - 318) / 22);
-                    return;
-                }
-                if s.x >= f64::from(self.width - 116) {
-                    self.overview()
-                } else if s.x >= f64::from(self.width - 350) && s.x < f64::from(self.width - 202) {
-                    self.view = if self.view == View::Bundles {
-                        View::All
-                    } else {
-                        View::Bundles
-                    };
-                    self.auto_fit = false;
-                    self.pending = None;
-                    self.status = if self.view == View::Bundles {
-                        "Cliquer un faisceau pour le deplier"
-                    } else {
-                        "Survol : suivre un cable   /   Clic : fixer"
-                    }
-                    .into();
+                if (160.0..232.0).contains(&s.x) {
+                    self.show(View::Rear);
+                } else if (238.0..310.0).contains(&s.x) {
+                    self.show(View::Front);
+                } else if s.x >= f64::from(self.width - 52) {
+                    self.overview();
                 }
             }
             return;
@@ -789,8 +725,7 @@ impl App {
             }
             if button == 1 && y >= 0 {
                 let picked = self
-                    .doc
-                    .units()
+                    .visible_units()
                     .nth(self.sidebar_offset + (y / self.step()) as usize);
                 if let Some(u) = picked {
                     self.focus(u);
@@ -798,25 +733,23 @@ impl App {
             }
             return;
         }
-        let w = self.camera.world(s);
+        let w = self.active_camera().world(s);
         match button {
             4 | 5 => {
                 self.auto_fit = false;
-                self.camera.scale(
-                    s,
-                    self.camera.zoom * if button == 4 { 1.2 } else { 1. / 1.2 },
-                );
+                let camera = self.active_camera_mut();
+                camera.scale(s, camera.zoom * if button == 4 { 1.2 } else { 1. / 1.2 });
                 return;
             }
             2 => {
                 self.drag = Some(Drag::Pan {
                     start: s,
-                    origin: self.camera.origin,
+                    origin: self.active_camera().origin,
                 });
                 return;
             }
             3 => {
-                let unit = match self.hit(s) {
+                let unit = match (self.view == View::Rear).then(|| self.hit(s)).flatten() {
                     Some(Hit::Unit(unit)) => Some(unit),
                     Some(Hit::Pin(end)) => Some(end.unit),
                     _ => None,
@@ -831,7 +764,7 @@ impl App {
                 } else {
                     self.drag = Some(Drag::Pan {
                         start: s,
-                        origin: self.camera.origin,
+                        origin: self.active_camera().origin,
                     });
                 }
                 return;
@@ -844,8 +777,8 @@ impl App {
             ports,
             toggle: ctrl,
         };
-        if shift || ctrl {
-            self.drag = Some(rectangle(shift));
+        if (shift && self.view == View::Rear) || ctrl {
+            self.drag = Some(rectangle(shift && self.view == View::Rear));
             return;
         }
         if self.pick_pin(s, None).is_err() {
@@ -869,218 +802,36 @@ impl App {
                 }
             }
             Some(Hit::Unit(unit)) => {
-                let offset = w - self.layout.blocks[&unit].pos;
                 self.select_unit(unit);
-                self.drag = Some(Drag::Block { unit, offset });
-            }
-            Some(Hit::Bundle(key)) => {
-                if shift {
-                    self.open_pair(key)
-                } else {
-                    self.toggle_bundle(key)
+                if self.view == View::Rear {
+                    let offset = w - self.layout.blocks[&unit].pos;
+                    self.drag = Some(Drag::Block { unit, offset });
                 }
-            }
-            Some(Hit::Waypoint(id, leg, index)) => {
-                self.sel = Selection::Cable(id);
-                self.selected_waypoint = Some((id, leg, index));
-                self.drag = Some(Drag::Waypoint {
-                    id,
-                    leg,
-                    index,
-                    original: self.layout.waypoints[&id].clone(),
-                });
-                self.status = "Point manuel / glisser pour deplacer / Suppr pour retirer".into();
-            }
-            Some(Hit::CorridorHandle(id)) => {
-                self.sel = Selection::Cable(id);
-                self.selected_waypoint = None;
-                let initial = self
-                    .layout
-                    .corridor_ids(&self.doc, id)
-                    .into_iter()
-                    .map(|id| {
-                        (
-                            id,
-                            self.layout.lane(&self.doc, id),
-                            self.layout.lanes.get(&id).copied(),
-                        )
-                    })
-                    .collect();
-                self.drag = Some(Drag::Lane { start: w, initial });
-                self.status = "Corridor complet / glisser pour deplacer / Ctrl+Z : annuler".into();
-            }
-            Some(Hit::Cable(id)) => {
-                if alt {
-                    self.add_waypoint(id, w);
-                    return;
-                }
-                self.selected_waypoint = None;
-                let mut ids = self.selected_ids();
-                if !ids.contains(&id) {
-                    self.select_cable(id);
-                    ids.clear();
-                    ids.insert(id);
-                }
-                let initial = ids
-                    .into_iter()
-                    .map(|id| {
-                        (
-                            id,
-                            self.layout.lane(&self.doc, id),
-                            self.layout.lanes.get(&id).copied(),
-                        )
-                    })
-                    .collect();
-                self.drag = Some(Drag::Lane { start: w, initial });
             }
             None => {
                 self.drag = Some(rectangle(false));
             }
         }
     }
-    pub fn open_pair(&mut self, key: Pair) {
-        self.view = View::Pair(key);
-        self.auto_fit = false;
-        self.selected_waypoint = None;
-        self.sel = Selection::None;
-        self.hover = None;
-        let mut lo = p(f64::INFINITY, f64::INFINITY);
-        let mut hi = p(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (&id, c) in &self.doc.cables {
-            if pair(c) == key {
-                for pt in &self.layout.routes[&id] {
-                    lo = p(lo.x.min(pt.x), lo.y.min(pt.y));
-                    hi = p(hi.x.max(pt.x), hi.y.max(pt.y));
-                }
-            }
-        }
-        let (w, h) = (
-            f64::from((self.width - SIDEBAR - 60).max(1)),
-            f64::from((self.height - HEADER - FOOT - 80).max(1)),
-        );
-        self.camera.zoom = (w / (hi.x - lo.x).max(1.))
-            .min(h / (hi.y - lo.y).max(1.))
-            .clamp(0.06, 1.5);
-        self.camera.origin = p(
-            (hi.x + lo.x - (w + 60.) / self.camera.zoom) / 2.,
-            (hi.y + lo.y - (h + 80.) / self.camera.zoom) / 2.,
-        );
-        self.status = format!(
-            "{} <> {}   /   Survol : suivre un cable   /   Clic : fixer   /   F : vue globale",
-            key.0, key.1
-        );
-    }
-
-    fn add_waypoint(&mut self, id: u32, at: P) {
-        let before = self.snapshot([id]);
-        let (leg, route) = self
-            .layout
-            .cable_paths(id)
-            .min_by(|(_, a), (_, b)| distance_sq(a, at).total_cmp(&distance_sq(b, at)))
-            .unwrap();
-        let (point, progress) = crate::paths::closest_with_progress(route, at);
-        let points = self
-            .layout
-            .waypoints
-            .get(&id)
-            .map_or(&[][..], |points| points.points(leg));
-        let insert = points
-            .iter()
-            .position(|waypoint| crate::paths::closest_with_progress(route, *waypoint).1 > progress)
-            .unwrap_or(points.len());
-        self.layout
-            .waypoints
-            .entry(id)
-            .or_default()
-            .points_mut(leg)
-            .insert(insert, point.snap());
-        self.layout.refresh_waypoints(&self.doc, id, leg);
-        self.history.push(before);
-        self.sel = Selection::Cable(id);
-        self.selected_waypoint = Some((id, leg, insert));
-        self.status = "Point manuel ajoute / glisser pour deplacer / Suppr pour retirer".into();
-    }
     fn hit(&self, s: P) -> Option<Hit> {
-        if s.x < SIDEBAR as f64 || s.y < HEADER as f64 || s.y >= (self.height - FOOT) as f64 {
+        if !self.in_canvas(s) {
             return None;
         }
-        let w = self.camera.world(s);
-        let tol = 5. / self.camera.zoom;
-        for id in self.selected_ids() {
-            if let Some(points) = self.layout.waypoints.get(&id) {
-                if let Some((leg, index, _)) = points
-                    .handles()
-                    .map(|(leg, index, point)| {
-                        let point = self.camera.screen(point);
-                        (leg, index, (point.x - s.x).hypot(point.y - s.y))
-                    })
-                    .filter(|&(_, _, distance)| distance <= 8.)
-                    .min_by(|a, b| a.2.total_cmp(&b.2))
-                {
-                    return Some(Hit::Waypoint(id, leg, index));
-                }
-            }
-            let handle = self
-                .camera
-                .screen(self.layout.corridor_handle(&self.doc, id));
-            if (handle.x - s.x).hypot(handle.y - s.y) <= 9. {
-                return Some(Hit::CorridorHandle(id));
-            }
+        if let Ok(Some(end)) = self.pick_pin(s, None) {
+            return Some(Hit::Pin(end));
         }
-        if let Ok(Some(e)) = self.pick_pin(s, None) {
-            return Some(Hit::Pin(e));
-        }
-        for u in self.doc.units().rev() {
-            let b = &self.layout.blocks[&u];
-            let q = w - b.pos;
-            if q.x < -tol || q.y < -tol || q.x > b.size.x + tol || q.y > b.size.y + tol {
-                continue;
-            }
-            if q.x >= 0. && q.y >= 0. && q.x <= b.size.x && q.y <= b.size.y {
-                return Some(Hit::Unit(u));
-            }
-        }
-        fn nearest(hits: impl Iterator<Item = (Hit, f64)>, tol: f64) -> Option<Hit> {
-            hits.filter(|(_, d)| *d <= tol * tol)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(hit, _)| hit)
-        }
-        let cables = self
-            .doc
-            .cables
-            .keys()
-            .copied()
-            .filter(|&id| self.visible(id) || self.sel == Selection::Cable(id))
-            .map(|id| {
-                let distance = self
-                    .layout
-                    .cable_paths(id)
-                    .map(|(_, path)| distance_sq(path, w))
-                    .fold(f64::INFINITY, f64::min);
-                (Hit::Cable(id), distance)
-            });
-        match self.view {
-            View::Bundles => nearest(
-                cables.chain(
-                    self.layout
-                        .bundles
-                        .iter()
-                        .filter(|b| !self.pair_deployed(b.key))
-                        .map(|b| {
-                            let tag = self.camera.screen(b.caption());
-                            let side = (b.count.to_string().len() + 1) * 3 + 3;
-                            let on_tag =
-                                (s.x - tag.x).abs() <= side as f64 && (s.y - tag.y).abs() <= 7.;
-                            (
-                                Hit::Bundle(b.key),
-                                if on_tag { 0. } else { distance_sq(&b.path, w) },
-                            )
-                        }),
-                ),
-                tol,
-            ),
-            _ => nearest(cables, tol),
-        }
+        let world = self.active_camera().world(s);
+        self.visible_units()
+            .rev()
+            .find(|unit| {
+                let b = &self.active_layout().blocks[unit];
+                (Rect {
+                    a: b.pos,
+                    b: b.pos + b.size,
+                })
+                .contains(world)
+            })
+            .map(Hit::Unit)
     }
     pub fn clear_hover(&mut self) -> bool {
         self.hover.take().is_some()
@@ -1089,7 +840,7 @@ impl App {
         if self.editor.is_some() || self.catalog.is_some() || self.cable_props.is_some() {
             return false;
         }
-        let w = self.camera.world(s);
+        let w = self.active_camera().world(s);
         if let Some(Drag::Plug {
             from, start, moved, ..
         }) = &self.drag
@@ -1141,50 +892,14 @@ impl App {
                 if start != s {
                     self.auto_fit = false;
                 }
-                self.camera.origin = origin
-                    + p(
-                        (start.x - s.x) / self.camera.zoom,
-                        (start.y - s.y) / self.camera.zoom,
-                    );
+                let camera = self.active_camera_mut();
+                camera.origin =
+                    origin + p((start.x - s.x) / camera.zoom, (start.y - s.y) / camera.zoom);
             }
             Some(Drag::Block { unit, offset }) => {
                 let pos = (w - offset).snap();
                 if self.layout.blocks[&unit].pos != pos {
                     self.layout.blocks.get_mut(&unit).unwrap().pos = pos;
-                    self.layout.refresh_unit(&self.doc, unit);
-                }
-            }
-            Some(Drag::Lane { start, ref initial }) => {
-                let dx = (w.x - start.x) / 8.;
-                for &(id, x, old) in initial {
-                    let next = if dx.round() == 0. {
-                        old
-                    } else {
-                        Some(p(x + w.x - start.x, 0.).snap().x)
-                    };
-                    if self.layout.lanes.get(&id).copied() == next {
-                        continue;
-                    }
-                    if let Some(x) = next {
-                        self.layout.lanes.insert(id, x);
-                    } else {
-                        self.layout.lanes.remove(&id);
-                    }
-                    self.layout.refresh_route(&self.doc, id);
-                }
-            }
-            Some(Drag::Waypoint { id, leg, index, .. }) => {
-                if let Some(point) = self
-                    .layout
-                    .waypoints
-                    .get_mut(&id)
-                    .and_then(|points| points.points_mut(leg).get_mut(index))
-                {
-                    let next = w.snap();
-                    if *point != next {
-                        *point = next;
-                        self.layout.refresh_waypoints(&self.doc, id, leg);
-                    }
                 }
             }
         }
@@ -1192,49 +907,7 @@ impl App {
     }
     pub fn release(&mut self) {
         match self.drag.take() {
-            Some(Drag::Block { .. }) => {
-                let ids: Vec<_> = self.doc.cables.keys().copied().collect();
-                self.layout.refresh(&self.doc, ids);
-                if self.layout.conflicts.is_empty() {
-                    self.status = "Module place / detours locaux actualises".into();
-                } else {
-                    self.status = format!(
-                        "Module place / {} routes restent en conflit",
-                        self.layout.conflicts.len()
-                    );
-                }
-            }
-            Some(Drag::Lane { initial, .. }) => {
-                let entry = initial
-                    .into_iter()
-                    .filter(|(id, _, old)| self.layout.lanes.get(id).copied() != *old)
-                    .map(|(id, _, old)| {
-                        (
-                            id,
-                            self.doc.cables.get(&id).cloned(),
-                            old,
-                            self.layout.waypoints.get(&id).cloned(),
-                        )
-                    })
-                    .collect();
-                self.history.push(entry);
-            }
-            Some(Drag::Waypoint {
-                id,
-                leg,
-                index,
-                original,
-            }) => {
-                if self.layout.waypoints.get(&id) != Some(&original) {
-                    self.history.push(vec![(
-                        id,
-                        self.doc.cables.get(&id).cloned(),
-                        self.layout.lanes.get(&id).copied(),
-                        Some(original),
-                    )]);
-                }
-                self.selected_waypoint = Some((id, leg, index));
-            }
+            Some(Drag::Block { .. }) => self.status = "Module place".into(),
             Some(Drag::Box {
                 rect,
                 ports,
@@ -1273,34 +946,83 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn overview_expands_one_bundle_and_hover_follows_pin() {
-        let mut a = App::new(1000, 532);
-        a.resize(1920, 1080);
-        let bundles = &a.layout.bundles;
-        assert_eq!(bundles.len(), 13);
-        assert_eq!(bundles.iter().map(|b| b.count).sum::<usize>(), 102);
-        let key = pair(&a.doc.cables[&1]);
-        let bundle = bundles.iter().find(|b| b.key == key).unwrap();
-        assert_eq!(bundle.count, 24);
-        let mid = a.camera.screen(bundle.path[16]);
-        assert!(a.motion(mid));
-        assert!(a.hover == Some(Hit::Bundle(key)));
-        a.press(1, mid, false, false);
+    fn rear_identifies_ends_and_rotates_without_changing_cables() {
+        let mut a = App::new(1024, 600);
+        a.focus("PB-01");
+        let end = End::new("PB-01", "rear-top-1");
+        let id = a.doc.attached(&end).unwrap();
+        let at = a.camera.screen(a.layout.anchor(&end));
+        a.motion(at);
+        assert_eq!(a.trace(), Some(id));
+        a.press(1, at, false, false);
         a.release();
-        assert_eq!(a.view, View::Bundles);
-        assert!(a.expanded_pairs.contains(&key));
-        assert_eq!(a.doc.cables.keys().filter(|id| a.visible(**id)).count(), 24);
-        let endpoint = a.camera.screen(a.layout.anchor(&a.doc.cables[&1].b));
-        a.motion(endpoint);
-        assert_eq!(a.trace(), Some(1));
-        a.press(1, endpoint, false, false);
-        a.release();
-        a.clear_hover();
-        assert_eq!(a.trace(), Some(1));
-        a.overview();
-        assert_eq!(a.trace(), None);
+        assert_eq!(a.selected_ids(), [id].into_iter().collect());
+        let cables = a.doc.cables.clone();
+        a.focus("PB-01");
+        let front_anchor = a.front_layout.anchor(&End::new("PB-01", "front-top-1"));
+        a.rotate();
+        assert!(!a.layout.blocks[&"PB-01".into()].horizontal);
+        assert_eq!(
+            a.front_layout.anchor(&End::new("PB-01", "front-top-1")),
+            front_anchor
+        );
+        assert_eq!(a.doc.cables, cables);
     }
 
+    #[test]
+    fn front_patches_share_labels_and_history_but_keep_their_own_camera() {
+        let mut a = App::new(1024, 600);
+        let rear = End::new("PB-01", "rear-top-1");
+        let top = End::new("PB-01", "front-top-1");
+        let bottom = End::new("PB-02", "front-bottom-1");
+        let moved_to = End::new("PB-02", "front-bottom-2");
+        let label = a.doc.patch_label(&rear).unwrap().label;
+        let initial = a.doc.cables.clone();
+        let rear_origin = a.camera.origin;
+        let rear_zoom = a.camera.zoom;
+        a.press(1, p(265., 44.), false, false);
+        assert_eq!(a.view, View::Front);
+        assert_eq!(a.doc.patch_label(&top).unwrap().label, label);
+        for end in [&top, &bottom] {
+            let screen = a.front_camera.screen(a.front_layout.anchor(end));
+            a.press(1, screen, false, false);
+            a.release();
+        }
+        let id = a.doc.attached(&top).unwrap();
+        assert!(a.doc.cables[&id].is_front());
+        assert_eq!(a.doc.attached(&bottom), Some(id));
+        assert!(a
+            .doc
+            .drop_end(&top, End::new("PB-03", "rear-top-17"))
+            .is_err());
+        assert!(a
+            .doc
+            .connect(
+                End::new("PB-03", "front-top-17"),
+                End::new("PB-03", "rear-top-17")
+            )
+            .is_err());
+
+        let from = a.front_camera.screen(a.front_layout.anchor(&bottom));
+        let to = a.front_camera.screen(a.front_layout.anchor(&moved_to));
+        a.press(1, from, false, false);
+        a.motion(to);
+        a.release();
+        assert_eq!(a.doc.attached(&moved_to), Some(id));
+        a.undo(false);
+        assert_eq!(a.doc.attached(&bottom), Some(id));
+        a.undo(false);
+        assert_eq!(a.doc.cables, initial);
+
+        a.press(4, from, false, false);
+        let front_zoom = a.front_camera.zoom;
+        a.press(1, p(195., 44.), false, false);
+        assert_eq!(a.view, View::Rear);
+        assert_eq!(a.camera.origin, rear_origin);
+        assert_eq!(a.camera.zoom, rear_zoom);
+        a.press(1, p(265., 44.), false, false);
+        assert_eq!(a.front_camera.zoom, front_zoom);
+    }
     #[test]
     fn module_menu_opens_and_duplicate_is_a_real_action() {
         let mut a = App::new(1000, 532);
@@ -1341,125 +1063,6 @@ mod tests {
     }
 
     #[test]
-    fn semantic_virtual_and_exhaustive_views_share_one_document() {
-        let mut a = App::new(1000, 532);
-        let total = a.doc.cables.len();
-        let bay: UnitId = "PB-01".into();
-        a.focus(bay);
-        let contextual = a.doc.cables.keys().filter(|id| a.visible(**id)).count();
-        assert!(contextual > 0 && contextual < total);
-        assert!(
-            a.doc
-                .cables
-                .values()
-                .filter(|c| c.ends().any(|e| e.unit == bay))
-                .count()
-                == contextual
-        );
-        a.view = View::Virtual;
-        assert_eq!(a.doc.cables.keys().filter(|id| a.visible(**id)).count(), 0);
-        let end = a
-            .doc
-            .cables
-            .values()
-            .find_map(|c| c.ends().find(|e| e.unit == bay))
-            .unwrap()
-            .clone();
-        a.hover = Some(Hit::Pin(end.clone()));
-        assert_eq!(a.trace(), a.doc.attached(&end));
-        a.view = View::All;
-        assert_eq!(
-            a.doc.cables.keys().filter(|id| a.visible(**id)).count(),
-            total
-        );
-    }
-    #[test]
-    fn patch_select_drag_disconnect() {
-        let mut a = App::new(1000, 532);
-        a.focus("CR1604");
-        let source = End::new("CR1604", "return1L");
-        let dest = End::new("CR1604", "busL");
-        for e in [&source, &dest] {
-            a.press(1, a.camera.screen(a.layout.anchor(e)), false, false);
-            a.release();
-        }
-        let Selection::Cable(id) = a.sel else {
-            panic!("new cable should be selected")
-        };
-        assert_eq!(a.doc.cables[&id].a, source);
-        let key = pair(&a.doc.cables[&1]);
-        a.open_pair(key);
-        let path = &a.layout.routes[&1];
-        let trunk = a.camera.screen(path[path.len() / 2]);
-        a.press(1, trunk, false, false);
-        let Selection::Cable(picked) = a.sel else {
-            panic!("cable not picked")
-        };
-        let initial = a.layout.lane(&a.doc, picked);
-        a.motion(trunk + p(16., 0.));
-        a.release();
-        assert_eq!(
-            a.layout.lanes[&picked],
-            p(initial + 16. / a.camera.zoom, 0.).snap().x
-        );
-        a.focus("CR1604");
-        a.press(1, a.camera.screen(a.layout.anchor(&dest)), false, false);
-        a.release();
-        a.delete();
-        assert!(!a.doc.occupied(&source));
-        assert_eq!(a.doc.cables.len(), 102);
-    }
-
-    #[test]
-    fn manual_waypoint_moves_deletes_and_undoes() {
-        let mut a = App::new(1000, 532);
-        let id = 1;
-        a.open_pair(pair(&a.doc.cables[&id]));
-        let route = &a.layout.routes[&id];
-        let at = a.camera.screen(route[route.len() / 2]);
-        a.press_with_alt(1, at, false, false, true);
-        a.release();
-        assert_eq!(a.layout.waypoints[&id].main.len(), 1);
-        let original = a.layout.waypoints[&id].main[0];
-        let handle = a.camera.screen(original);
-        a.press(1, handle, false, false);
-        a.motion(handle + p(32., 16.));
-        a.release();
-        assert_ne!(a.layout.waypoints[&id].main[0], original);
-        a.undo(false);
-        assert_eq!(a.layout.waypoints[&id].main[0], original);
-        a.selected_waypoint = Some((id, RouteLeg::Main, 0));
-        a.delete();
-        assert!(!a.layout.waypoints.contains_key(&id));
-        a.undo(false);
-        assert_eq!(a.layout.waypoints[&id].main[0], original);
-        a.undo(false);
-        assert!(!a.layout.waypoints.contains_key(&id));
-    }
-
-    #[test]
-    fn corridor_handle_moves_the_whole_device_pair_in_one_edit() {
-        let mut a = App::new(1200, 700);
-        let id = 1;
-        let ids = a.layout.corridor_ids(&a.doc, id);
-        assert!(ids.len() > 1);
-        a.open_pair(pair(&a.doc.cables[&id]));
-        a.sel = Selection::Cable(id);
-        let before: Vec<_> = ids.iter().map(|id| a.layout.lane(&a.doc, *id)).collect();
-        let handle = a.camera.screen(a.layout.corridor_handle(&a.doc, id));
-        a.press(1, handle, false, false);
-        a.motion(handle + p(24., 0.));
-        a.release();
-        for (id, old) in ids.iter().zip(&before) {
-            assert_ne!(a.layout.lane(&a.doc, *id), *old);
-        }
-        a.undo(false);
-        for (id, old) in ids.iter().zip(before) {
-            assert_eq!(a.layout.lane(&a.doc, *id), old);
-        }
-    }
-
-    #[test]
     fn insert_y_gesture_commits_three_ports_and_one_selectable_cable() {
         let mut a = App::with_document(1200, 700, Document::studio());
         let insert = End::new("CR1604", "busL");
@@ -1474,68 +1077,13 @@ mod tests {
         };
         assert!(a.insert_y.is_none());
         assert!(a.doc.cables[&id].insert_y.is_some());
-        assert!(a.layout.branches.contains_key(&id));
         assert_eq!(a.doc.attached(&insert), Some(id));
         assert_eq!(a.doc.attached(&send), Some(id));
         assert_eq!(a.doc.attached(&return_end), Some(id));
         a.undo(false);
         assert!(!a.doc.cables.contains_key(&id));
-        assert!(!a.layout.branches.contains_key(&id));
         assert!(!a.doc.occupied(&insert));
         assert!(!a.doc.occupied(&send));
         assert!(!a.doc.occupied(&return_end));
-    }
-
-    #[test]
-    fn return_waypoint_edits_only_its_leg_and_undo_keeps_one_cable() {
-        let mut a = App::with_document(1200, 700, Document::studio());
-        let insert = End::new("CR1604", "busL");
-        let send = End::new("MICROVERB", "in1");
-        let ret = End::new("MICROVERB", "out1");
-        let id = a.doc.connect_insert_y(insert, send, ret).unwrap();
-        a.created(&[id]);
-        let cable_count = a.doc.cables.len();
-        let key = pair(&a.doc.cables[&id]);
-        a.open_pair(key);
-        a.view = View::Bundles;
-        a.expanded_pairs.insert(key);
-        let send_path = a.layout.routes[&id].clone();
-        let return_path = a.layout.branches[&id].clone();
-        let point = return_path
-            .windows(2)
-            .map(|w| p((w[0].x + w[1].x) / 2., (w[0].y + w[1].y) / 2.))
-            .filter(|&p| distance_sq(&send_path, p) > (10. / a.camera.zoom).powi(2))
-            .map(|p| a.camera.screen(p))
-            .find(|&p| a.hit(p) == Some(Hit::Cable(id)))
-            .expect("an exposed portion of the Return leg");
-        a.press_with_alt(1, point, false, false, true);
-        a.release();
-        assert_eq!(a.selected_waypoint, Some((id, RouteLeg::Return, 0)));
-        assert!(a.layout.waypoints[&id].main.is_empty());
-        assert_eq!(a.layout.routes[&id], send_path);
-
-        let original = a.layout.waypoints[&id].return_leg[0];
-        let handle = a.camera.screen(original);
-        a.press(1, handle, false, false);
-        a.motion(handle + p(24., 16.));
-        a.cancel();
-        assert_eq!(a.layout.waypoints[&id].return_leg, [original]);
-        assert_eq!(a.layout.routes[&id], send_path);
-
-        a.sel = Selection::Cable(id);
-        a.press(1, handle, false, false);
-        a.motion(handle + p(24., 16.));
-        a.release();
-        assert_ne!(a.layout.waypoints[&id].return_leg, [original]);
-        assert_eq!(a.layout.routes[&id], send_path);
-        a.delete();
-        assert!(!a.layout.waypoints.contains_key(&id));
-        assert_eq!(a.layout.branches[&id], return_path);
-        a.undo(false);
-        assert_eq!(a.layout.waypoints[&id].return_leg.len(), 1);
-        a.undo(true);
-        assert!(!a.layout.waypoints.contains_key(&id));
-        assert_eq!(a.doc.cables.len(), cable_count);
-        assert_eq!(a.doc.cables[&id].ends().count(), 3);
     }
 }

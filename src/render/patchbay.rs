@@ -6,16 +6,10 @@ const EDGE: f64 = 26.;
 const STRIP: f64 = 36.;
 
 impl Surface<'_> {
-    pub(super) fn rear_patchbay(
-        &self,
-        a: &App,
-        unit: UnitId,
-        accent: u32,
-        muted: bool,
-    ) -> Result<()> {
-        let block = &a.layout.blocks[&unit];
-        let screen = a.camera.screen(block.pos);
-        let z = a.camera.zoom;
+    pub(super) fn patchbay(&self, a: &App, unit: UnitId, accent: u32) -> Result<()> {
+        let block = &a.active_layout().blocks[&unit];
+        let screen = a.active_camera().screen(block.pos);
+        let z = a.active_camera().zoom;
         let x = |v: f64| (screen.x + v * z).round() as i32;
         let y = |v: f64| (screen.y + v * z).round() as i32;
         let cell = |v: f64| (v * z).round().max(1.) as u8;
@@ -28,7 +22,11 @@ impl Surface<'_> {
         self.rect(x(0.) + 1, y(0.) + 1, width - 2, height - 2, DARK)?;
 
         let label = format!("{unit} / SAMSON S-PATCH PLUS");
-        let rear = "REAR";
+        let rear = if a.view == crate::app::View::Front {
+            "FRONT"
+        } else {
+            "REAR"
+        };
         let title_baseline = y(REAR_BAY_HEIGHT / 2. + 3.);
         let rear_x = x(block.size.x - 8.) - rear.len() as i32 * i32::from(small);
         if x(8.) + (label.len() as i32 + 2) * i32::from(small) <= rear_x {
@@ -52,9 +50,6 @@ impl Surface<'_> {
                 strip_height,
                 PANEL,
             )?;
-            if muted {
-                continue;
-            }
             let pins = block.pins.iter().filter(|pin| pin.far_side == bottom_row);
             let labels: Vec<_> = pins
                 .clone()

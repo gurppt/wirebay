@@ -49,10 +49,6 @@ const SAND: u32 = 0xd7c486;
 const MODULE_COLORS: [u32; 10] = [
     TEAL, AMBER, BLUE, VIOLET, GREEN, RED, ORANGE, CYAN, PINK, SAND,
 ];
-fn unit_color(a: &App, key: Pair) -> u32 {
-    let device = if key.0.is_bay() { key.1 } else { key.0 };
-    device_color(a, device)
-}
 fn device_color(a: &App, device: UnitId) -> u32 {
     a.module_colors.get(&device).map_or_else(
         || crate::document::Document::unit_patch_color(device).rgb(),
@@ -69,7 +65,6 @@ pub struct Surface<'a> {
     text_target: u32,
     inks: BTreeMap<u32, u32>,
     size: (u16, u16),
-    halo: u32,
     dashed: u32,
 }
 fn i(v: f64) -> i16 {
@@ -122,10 +117,6 @@ impl<'a> Surface<'a> {
             gcs.insert(color, gc);
             inks.insert(color, RasterText::ink(c, color)?);
         }
-        let halo = c.generate_id()?;
-        c.create_gc(halo, win, &CreateGCAux::new())?;
-        c.copy_gc(gcs[&BG], halo, GC::FOREGROUND)?;
-        c.change_gc(halo, &ChangeGCAux::new().line_width(3))?;
         let dashed = c.generate_id()?;
         c.create_gc(dashed, win, &CreateGCAux::new())?;
         c.copy_gc(gcs[&WHITE], dashed, GC::FOREGROUND)?;
@@ -136,7 +127,6 @@ impl<'a> Surface<'a> {
         Ok(Self {
             c,
             win,
-            halo,
             dashed,
             buf,
             depth: screen.root_depth,
@@ -288,8 +278,9 @@ impl<'a> Surface<'a> {
             return self.present();
         }
         self.rect(0, 0, w, h, BG)?;
-        let origin = a.camera.screen(p(0., 0.));
-        let mut step = 16. * a.camera.zoom;
+        let camera = a.active_camera();
+        let origin = camera.screen(p(0., 0.));
+        let mut step = 16. * a.active_camera().zoom;
         while step < 10. {
             step *= 2.;
         }
@@ -309,7 +300,7 @@ impl<'a> Surface<'a> {
         }
         let trace = a.trace();
         let selected = a.selected_ids();
-        let z = a.camera.zoom;
+        let z = a.active_camera().zoom;
         let scale = |units: f64| (units * z).round() as i32;
         let cell = scale(GLYPH).max(1);
         let small_cell = scale(5.).max(1);
@@ -320,108 +311,19 @@ impl<'a> Surface<'a> {
             (_, Selection::Unit(unit)) => Some(*unit),
             _ => None,
         };
-        if a.view == View::Bundles {
-            for b in &a.layout.bundles {
-                if a.pair_deployed(b.key) {
-                    continue;
-                }
-                let mut members = a.doc.cables.iter().filter(|(_, c)| pair(c) == b.key);
-                let marked = members
-                    .clone()
-                    .filter(|(id, _)| selected.contains(id))
-                    .count();
-                let custom = members
-                    .next()
-                    .and_then(|(_, c)| c.color)
-                    .filter(|c| members.all(|(_, m)| m.color == Some(*c)));
-                let bright = a.hover == Some(Hit::Bundle(b.key));
-                let contextual = matches!(a.sel, Selection::Unit(_));
-                let muted = (matches!(a.hover, Some(Hit::Bundle(_))) && !bright) || contextual;
-                let color = if bright {
-                    WHITE
-                } else if muted || (!selected.is_empty() && marked == 0) {
-                    RIM
-                } else {
-                    custom
-                        .map(|n| PAINT[n])
-                        .unwrap_or_else(|| unit_color(a, b.key))
-                };
-                let pts: Vec<_> = b.path.iter().map(|&v| point(a.camera.screen(v))).collect();
-                self.line(&pts, color)?;
-                let pt = point(a.camera.screen(b.caption()));
-                let label = if marked > 0 {
-                    format!("[{marked}/{}]", b.count)
-                } else {
-                    format!("x{}", b.count)
-                };
-                let w = label.len() as i32 * 6 + 6;
-                self.rect(pt.x as i32 - w / 2, pt.y as i32 - 7, w, 14, DARK)?;
-                self.text(pt.x as i32 - w / 2 + 3, pt.y as i32 + 4, color, &label)?;
-            }
-            for (&id, cable) in &a.doc.cables {
-                if !a.visible(id) {
-                    continue;
-                }
-                self.cable(
-                    a,
-                    id,
-                    cable
-                        .color
-                        .map(|n| PAINT[n])
-                        .unwrap_or_else(|| unit_color(a, pair(cable))),
-                )?;
-            }
-            if let Some(id) = trace {
-                self.cable(a, id, AMBER)?;
-            }
-        } else {
-            // Paint the active module's cables and the cable selection after the
-            // background routes. Their dark halo then reads as a deliberate bridge.
-            for raised in [false, true] {
-                for (&id, cable) in &a.doc.cables {
-                    let is_raised = selected.contains(&id)
-                        || active_unit.is_some_and(|unit| cable.ends().any(|end| end.unit == unit));
-                    if raised != is_raised || !a.visible(id) || trace == Some(id) {
-                        continue;
-                    }
-                    self.cable(
-                        a,
-                        id,
-                        if trace.is_some() || (!selected.is_empty() && !selected.contains(&id)) {
-                            GRID
-                        } else if let Some(n) = a.doc.cables[&id].color {
-                            PAINT[n]
-                        } else if selected.contains(&id) {
-                            WHITE
-                        } else if matches!(a.view, View::Pair(_)) {
-                            [BLUE, TEAL, VIOLET, WHITE][(id as usize - 1) % 4]
-                        } else {
-                            unit_color(a, pair(&a.doc.cables[&id]))
-                        },
-                    )?;
-                }
-            }
-            if a.view == View::Virtual {
-                if let Selection::Unit(unit) = a.sel {
-                    self.virtual_tags(a, unit, trace)?;
-                }
-            }
-            if let Some(id) = trace {
-                self.cable(a, id, AMBER)?;
-            }
-        }
         let occupied: HashSet<_> = a
             .doc
             .cables
             .values()
+            .filter(|c| c.is_front() == (a.view == View::Front))
             .flat_map(|c| c.ends().map(|end| (&end.unit, &end.socket)))
             .collect();
-        let mut units: Vec<_> = a.doc.units().collect();
+        let mut units: Vec<_> = a.visible_units().collect();
         units.sort_by_key(|unit| Some(*unit) == active_unit);
         for u in units {
-            let b = &a.layout.blocks[&u];
-            let s = a.camera.screen(b.pos);
-            let end = a.camera.screen(b.pos + b.size);
+            let b = &a.active_layout().blocks[&u];
+            let s = a.active_camera().screen(b.pos);
+            let end = a.active_camera().screen(b.pos + b.size);
             if end.x < (SIDEBAR - 6) as f64
                 || end.y < HEADER as f64
                 || s.x > (w + 6) as f64
@@ -430,27 +332,24 @@ impl<'a> Surface<'a> {
                 continue;
             }
             let bh = (end.y - s.y).round() as i32;
-            let context = matches!(a.view,View::Pair((first,second)) if u!=first && u!=second);
             let active = a.sel == Selection::Unit(u);
             let accent = if active {
                 AMBER
-            } else if context {
-                RIM
             } else if u.is_bay() {
                 bay_color(u)
             } else {
                 device_color(a, u)
             };
             if u.is_bay() && b.horizontal {
-                self.rear_patchbay(a, u, accent, context)?;
+                self.patchbay(a, u, accent)?;
             } else {
-                self.hardware_block(a, u, accent, context)?;
+                self.hardware_block(a, u, accent)?;
             }
-            if a.view == View::Bundles && bh < 23 {
+            if bh < 23 {
                 continue;
             }
             for pin in &b.pins {
-                let s = a.camera.screen(b.pos + pin.offset);
+                let s = a.active_camera().screen(b.pos + pin.offset);
                 let px = s.x.round() as i32;
                 let py = s.y.round() as i32;
                 if py < HEADER - 12 || py > h + 12 {
@@ -473,7 +372,8 @@ impl<'a> Surface<'a> {
                     || a.insert_y
                         .as_ref()
                         .is_some_and(|ends| ends.contains(&pin.end))
-                    || a.pending.as_ref() == Some(&pin.end);
+                    || a.pending.as_ref() == Some(&pin.end)
+                    || matches!(&a.drag, Some(Drag::Plug { from, .. }) if from == &pin.end);
                 let candidate = match &a.drag {
                     Some(Drag::Plug {
                         target: Some(end),
@@ -488,7 +388,6 @@ impl<'a> Surface<'a> {
                     Some(true) => TEAL,
                     None if picked => AMBER,
                     None if hovered => WHITE,
-                    None if context => RIM,
                     None if connected => TEAL,
                     None => MUTED,
                 };
@@ -519,7 +418,7 @@ impl<'a> Surface<'a> {
                 if candidate == Some(false) {
                     self.line(&[point(s + p(-4., -4.)), point(s + p(4., 4.))], ERROR)?;
                 }
-                if !context && !(u.is_bay() && b.horizontal) && z >= 0.35 {
+                if !(u.is_bay() && b.horizontal) && z >= 0.35 {
                     let compact;
                     let label = if b.horizontal
                         && f64::from(text_width(&socket.label) + scale(4.)) > spacing
@@ -587,43 +486,28 @@ impl<'a> Surface<'a> {
                 }
             }
         }
-        for id in selected {
-            let handle = a.camera.screen(a.layout.corridor_handle(&a.doc, id));
-            self.rect(i(handle.x) as i32 - 6, i(handle.y) as i32 - 6, 13, 13, DARK)?;
-            self.rect(i(handle.x) as i32 - 3, i(handle.y) as i32 - 3, 7, 7, AMBER)?;
-            if let Some(points) = a.layout.waypoints.get(&id) {
-                for (leg, index, waypoint) in points.handles() {
-                    let point = a.camera.screen(waypoint);
-                    let color = if a.selected_waypoint == Some((id, leg, index)) {
-                        AMBER
-                    } else {
-                        WHITE
-                    };
-                    self.rect(i(point.x) as i32 - 4, i(point.y) as i32 - 4, 9, 9, DARK)?;
-                    self.rect(i(point.x) as i32 - 2, i(point.y) as i32 - 2, 5, 5, color)?;
+        if a.view == View::Rear {
+            self.virtual_tags(a, &selected, trace)?;
+        } else {
+            for (&id, cable) in &a.doc.cables {
+                if !cable.is_front() {
+                    continue;
                 }
+                let color = if trace == Some(id) || selected.contains(&id) {
+                    AMBER
+                } else {
+                    cable.color.map_or(TEAL, |n| PAINT[n])
+                };
+                let project = |end| point(camera.screen(a.active_layout().anchor(end)));
+                self.line(&[project(&cable.a), project(&cable.b)], color)?;
             }
         }
         if let Some(id) = trace {
-            let c = &a.doc.cables[&id];
-            for end in c.ends() {
-                let block = &a.layout.blocks[&end.unit];
-                let pin = block.pins.iter().find(|p| p.end == *end).unwrap();
-                let pt = point(a.camera.screen(block.pos + pin.offset));
-                let x = i32::from(pt.x);
-                let y = i32::from(pt.y);
-                self.dot(pt, 5, AMBER, false)?;
-                self.dot(pt, 3, AMBER, true)?;
-                let socket = &a.doc.socket(end).unwrap().label;
-                let label = format!("C{id:03} / {socket}");
-                let w = label.chars().count() as i32 * 6 + 8;
-                let (tx, ty) = if block.horizontal {
-                    (x - w / 2, if pin.far_side { y + 12 } else { y - 26 })
-                } else {
-                    (if pin.far_side { x + 12 } else { x - w - 12 }, y - 7)
-                };
-                self.rect(tx, ty, w, 14, DARK)?;
-                self.text(tx + 4, ty + 11, AMBER, &label)?;
+            let label = format!("C{id:03}");
+            for end in a.doc.cables[&id].ends() {
+                let center = point(camera.screen(a.active_layout().anchor(end)));
+                self.dot(center, 5, AMBER, false)?;
+                self.endpoint_tag(a, end, &label, AMBER)?;
             }
         }
         match &a.drag {
@@ -645,50 +529,25 @@ impl<'a> Surface<'a> {
                 target,
                 moved: true,
                 ..
-            }) => {
-                let attached = a.doc.attached(from);
-                let fixed = attached
-                    .map(|id| {
-                        let c = &a.doc.cables[&id];
-                        if c.a == *from {
-                            &c.b
-                        } else {
-                            &c.a
-                        }
-                    })
-                    .unwrap_or(from);
-                if let Some(to) = target {
-                    let id = attached.unwrap_or_else(|| a.doc.next_cable_id());
-                    let dashed = |leg, start, finish| -> Result<()> {
-                        let points: Vec<_> = a
-                            .layout
-                            .route_between(id, leg, start, finish)
-                            .into_iter()
-                            .map(|p| point(a.camera.screen(p)))
-                            .collect();
-                        self.c
-                            .poly_line(CoordMode::ORIGIN, self.buf, self.dashed, &points)?;
-                        Ok(())
-                    };
-                    match attached.map(|id| &a.doc.cables[&id]) {
-                        Some(cable) if &cable.a == from => {
-                            dashed(RouteLeg::Main, to, &cable.b)?;
-                            if let Some(insert) = &cable.insert_y {
-                                dashed(RouteLeg::Return, &insert.return_end, to)?;
-                            }
-                        }
-                        Some(cable) if &cable.b == from => dashed(RouteLeg::Main, &cable.a, to)?,
-                        Some(cable) => dashed(RouteLeg::Return, to, &cable.a)?,
-                        None => dashed(RouteLeg::Main, from, to)?,
+            }) if a.view == View::Front => {
+                let layout = a.active_layout();
+                let fixed = a.doc.attached(from).map_or(from, |id| {
+                    let cable = &a.doc.cables[&id];
+                    if cable.a == *from {
+                        &cable.b
+                    } else {
+                        &cable.a
                     }
-                } else {
-                    let points = [
-                        point(a.camera.screen(a.layout.anchor(fixed))),
-                        point(*cursor),
-                    ];
-                    self.c
-                        .poly_line(CoordMode::ORIGIN, self.buf, self.dashed, &points)?;
-                }
+                });
+                let end = target
+                    .as_ref()
+                    .map_or(*cursor, |to| camera.screen(layout.anchor(to)));
+                self.c.poly_line(
+                    CoordMode::ORIGIN,
+                    self.buf,
+                    self.dashed,
+                    &[point(camera.screen(layout.anchor(fixed))), point(end)],
+                )?;
             }
             _ => (),
         }
@@ -711,70 +570,91 @@ impl<'a> Surface<'a> {
         self.c.flush()?;
         Ok(())
     }
-    fn cable(&self, a: &App, id: u32, color: u32) -> Result<()> {
-        for (_, path) in a.layout.cable_paths(id) {
-            let pts: Vec<_> = path
-                .iter()
-                .copied()
-                .map(|p| point(a.camera.screen(p)))
-                .collect();
-            self.c
-                .poly_line(CoordMode::ORIGIN, self.buf, self.halo, &pts)?;
-            self.line(&pts, color)?;
-        }
-        Ok(())
+    fn endpoint_tag(
+        &self,
+        a: &App,
+        end: &crate::document::End,
+        label: &str,
+        color: u32,
+    ) -> Result<()> {
+        let block = &a.active_layout().blocks[&end.unit];
+        let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
+        let anchor = a.active_camera().screen(block.pos + pin.offset);
+        self.pin_tag(anchor, block.horizontal, pin.far_side, label, color)
     }
-    fn cable_tags(&self, a: &App, id: u32, color: u32) -> Result<()> {
-        let label = format!("C{id:03}");
-        for end in a.doc.cables[&id].ends() {
-            let point = a.camera.screen(a.layout.anchor(end));
-            let x = point.x.round() as i32 - label.len() as i32 * 5 / 2;
-            let y = point.y.round() as i32 - 18;
-            self.rect(x - 3, y - 8, label.len() as i32 * 5 + 6, 11, DARK)?;
-            self.small_text(x, y, color, &label)?;
-        }
-        Ok(())
+    fn pin_tag(
+        &self,
+        anchor: P,
+        horizontal: bool,
+        far: bool,
+        label: &str,
+        color: u32,
+    ) -> Result<()> {
+        let (x, y) = (anchor.x.round() as i32, anchor.y.round() as i32);
+        let width = label.chars().count() as i32 * 5 + 6;
+        let (left, top) = if horizontal {
+            (x - width / 2, if far { y + 11 } else { y - 22 })
+        } else {
+            (if far { x + 11 } else { x - width - 11 }, y - 5)
+        };
+        self.rect(left, top, width, 11, DARK)?;
+        self.small_text(left + 3, top + 8, color, label)
     }
-    fn virtual_tags(&self, a: &App, selected: UnitId, trace: Option<u32>) -> Result<()> {
-        let attached: Vec<_> = a
-            .doc
-            .cables
-            .iter()
-            .filter(|(_, cable)| cable.ends().any(|end| end.unit == selected))
-            .collect();
-        if a.camera.zoom >= 0.55 || attached.len() <= 4 {
-            for (&id, cable) in attached {
-                if trace != Some(id) {
-                    self.cable_tags(a, id, unit_color(a, pair(cable)))?;
-                }
-            }
+    fn virtual_tags(
+        &self,
+        a: &App,
+        selected: &std::collections::BTreeSet<u32>,
+        trace: Option<u32>,
+    ) -> Result<()> {
+        use crate::document::End;
+        let focus = match a.sel {
+            Selection::Unit(unit) => Some(unit),
+            _ => None,
+        };
+        if focus.is_none() && selected.is_empty() {
             return Ok(());
         }
-
-        let mut groups: BTreeMap<UnitId, Vec<(u32, P)>> = BTreeMap::new();
-        for (&id, cable) in attached {
+        let layout = a.active_layout();
+        let camera = a.active_camera();
+        let mut rows: BTreeMap<_, Vec<(u32, &End, P)>> = BTreeMap::new();
+        for (&id, cable) in &a.doc.cables {
+            if cable.is_front()
+                || trace == Some(id)
+                || !(selected.contains(&id)
+                    || focus.is_some_and(|unit| cable.ends().any(|e| e.unit == unit)))
+            {
+                continue;
+            }
             for end in cable.ends() {
-                groups
-                    .entry(end.unit)
+                let block = &layout.blocks[&end.unit];
+                let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
+                let anchor = camera.screen(block.pos + pin.offset);
+                rows.entry((end.unit, pin.far_side))
                     .or_default()
-                    .push((id, a.camera.screen(a.layout.anchor(end))));
+                    .push((id, end, anchor));
             }
         }
-        for (unit, mut tags) in groups {
-            tags.sort_unstable_by_key(|(id, _)| *id);
-            let first = tags.first().unwrap().0;
-            let last = tags.last().unwrap().0;
-            let label = if tags.len() == 1 {
-                format!("C{first:03}")
+        for ((unit, far), mut tags) in rows {
+            let horizontal = layout.blocks[&unit].horizontal;
+            let axis = |p: P| if horizontal { p.x } else { p.y };
+            tags.sort_by(|a, b| axis(a.2).total_cmp(&axis(b.2)));
+            let gap = if horizontal { 33. } else { 13. };
+            let color = device_color(a, unit);
+            if tags.windows(2).any(|w| axis(w[1].2) - axis(w[0].2) < gap) {
+                let count = tags
+                    .iter()
+                    .map(|(id, _, _)| id)
+                    .collect::<HashSet<_>>()
+                    .len();
+                let first = tags.first().unwrap().2;
+                let last = tags.last().unwrap().2;
+                let anchor = p((first.x + last.x) / 2., (first.y + last.y) / 2.);
+                self.pin_tag(anchor, horizontal, far, &format!("{count} cordons"), color)?;
             } else {
-                format!("C{first:03}-C{last:03} x{}", tags.len())
-            };
-            let x = tags.iter().map(|(_, p)| p.x).sum::<f64>() / tags.len() as f64;
-            let y = tags.iter().map(|(_, p)| p.y).sum::<f64>() / tags.len() as f64;
-            let x = x.round() as i32 - label.len() as i32 * 5 / 2;
-            let y = y.round() as i32 - 18;
-            self.rect(x - 3, y - 8, label.len() as i32 * 5 + 6, 11, DARK)?;
-            self.small_text(x, y, device_color(a, unit), &label)?;
+                for (id, end, _) in tags {
+                    self.endpoint_tag(a, end, &format!("C{id:03}"), color)?;
+                }
+            }
         }
         Ok(())
     }
@@ -812,8 +692,8 @@ impl<'a> Surface<'a> {
         for (x, width, label, active) in [
             (8, 76, "+ MODULE", false),
             (90, 64, "+ PB", false),
-            (160, 72, "REAR", true),
-            (238, 72, "FRONT", false),
+            (160, 72, "REAR", a.view == View::Rear),
+            (238, 72, "FRONT", a.view == View::Front),
             (316, 72, "SPLIT", false),
         ] {
             self.rect(x, 33, width, 22, if active { TEAL_DARK } else { DARK })?;
@@ -822,7 +702,7 @@ impl<'a> Surface<'a> {
                 49,
                 if active {
                     TEAL
-                } else if x >= 238 {
+                } else if x == 316 {
                     RIM
                 } else {
                     WHITE
@@ -830,14 +710,23 @@ impl<'a> Surface<'a> {
                 label,
             )?;
         }
-        self.text(w - 92, 49, MUTED, &format!("{:3.0}%", a.camera.zoom * 100.))?;
+        self.text(
+            w - 92,
+            49,
+            MUTED,
+            &format!("{:3.0}%", a.active_camera().zoom * 100.),
+        )?;
         self.text(w - 44, 49, WHITE, "GLOBAL")?;
         self.rect(0, HEADER, SIDEBAR, h - HEADER, PANEL)?;
         self.rect(SIDEBAR - 2, HEADER, 2, h - HEADER, DARK)?;
-        self.text(12, HEADER + 26, TEAL, &format!("PARC   {}", a.doc.count()))?;
+        let panel_title = if a.view == View::Rear {
+            format!("PARC   {}", a.doc.count())
+        } else {
+            "PATCHBAYS".into()
+        };
+        self.text(12, HEADER + 26, TEAL, &panel_title)?;
         for (i, u) in a
-            .doc
-            .units()
+            .visible_units()
             .skip(a.sidebar_offset)
             .take(a.sidebar_rows())
             .enumerate()
@@ -874,60 +763,43 @@ impl<'a> Surface<'a> {
         self.text(28, library_y + 18, WHITE, "BIBLIOTHEQUE...")?;
         self.rect(0, h - FOOT, w, FOOT, DARK)?;
         self.rect(0, h - FOOT, w, 1, RIM)?;
-        self.text(
-            12,
-            h - 9,
-            AMBER,
-            &format!(
-                "REAR | {} MODULES | {} CABLES",
-                a.doc.count(),
-                a.doc.cables.len()
-            ),
-        )?;
-        let message = if let Some((id, leg, _)) = a.selected_waypoint {
-            let branch = match leg {
-                RouteLeg::Return => " Return",
-                RouteLeg::Main if a.doc.cables[&id].insert_y.is_some() => " Send",
-                RouteLeg::Main => "",
-            };
-            format!("C{id:03}{branch} / {}", a.status)
+        let front = a.view == View::Front;
+        let count = a
+            .doc
+            .cables
+            .values()
+            .filter(|c| c.is_front() == front)
+            .count();
+        let summary = if front {
+            format!("FRONT | {count} CORDONS")
         } else {
-            match (&a.hover, a.trace()) {
-                (Some(Hit::Pin(e)), _) => a.doc.patch_label(e).map_or_else(
-                    || {
-                        format!(
-                            "{} / {}   /   {}",
-                            e.unit,
-                            a.doc.socket(e).unwrap().label,
-                            if a.doc.occupied(e) {
-                                "Prise cablee"
-                            } else {
-                                "Prise libre"
-                            }
-                        )
-                    },
-                    |label| {
-                        format!(
-                            "{} / {}   ->   {}   /   {}   /   {}",
-                            e.unit,
-                            a.doc.socket(e).unwrap().label,
-                            label.label,
-                            label.group,
-                            if label.automatic { "AUTO" } else { "OVERRIDE" }
-                        )
-                    },
-                ),
-                (_, Some(id)) => a.cable_label(id),
-                (Some(Hit::Bundle((u, v))), _) => {
-                    format!("{u} <> {v}   /   Cliquer pour deplier le faisceau")
+            format!("REAR | {} MODULES | {count} CABLES", a.doc.count())
+        };
+        self.text(12, h - 9, AMBER, &summary)?;
+        let message = match (&a.hover, a.trace()) {
+            (Some(Hit::Pin(end)), _) => {
+                let socket = a.doc.socket(end).unwrap();
+                let cable = a.doc.attached(end);
+                let label = a.doc.patch_label(end);
+                let id = cable.map(|id| format!("C{id:03} / ")).unwrap_or_default();
+                if let Some(label) = label {
+                    format!(
+                        "{id}{} / {}  >  {} / {} / {}",
+                        end.unit,
+                        socket.label,
+                        label.label,
+                        label.group,
+                        if label.automatic { "AUTO" } else { "OVERRIDE" }
+                    )
+                } else if let Some(id) = cable {
+                    a.cable_label(id)
+                } else {
+                    format!("{} / {} / Prise libre", end.unit, socket.label)
                 }
-                (Some(Hit::Unit(u)), _) => format!("{} / {}", u, a.doc.name(*u)),
-                (Some(Hit::CorridorHandle(id)), _) => format!(
-                    "Corridor {} cables / glisser la poignee pour deplacer l'ensemble",
-                    a.layout.corridor_ids(&a.doc, *id).len()
-                ),
-                _ => a.status.clone(),
             }
+            (_, Some(id)) => a.cable_label(id),
+            (Some(Hit::Unit(u)), _) => format!("{} / {}", u, a.doc.name(*u)),
+            _ => a.status.clone(),
         };
         let message = match &a.drag {
             Some(Drag::Plug {
@@ -944,7 +816,7 @@ impl<'a> Surface<'a> {
             Some(Drag::Box { ports, .. }) => if *ports {
                 "Selection de prises : une rangee d'appareil"
             } else {
-                "Selection des cables traverses"
+                "Selection des cordons par leurs prises"
             }
             .into(),
             _ if matches!(a.sel, Selection::Group(_) | Selection::Ports(_)) => a.status.clone(),
@@ -975,13 +847,11 @@ impl<'a> Surface<'a> {
             let cable = [
                 ("Proprietes des cordons...", true),
                 ("Creer un insert en Y", true),
-                ("Basculer cables / faisceaux", true),
             ];
             let view = [
                 ("Vue globale                  F", true),
-                ("Mode semantique", true),
-                ("Connexions virtuelles", true),
-                ("Cablage exhaustif", true),
+                ("Arriere / connexions virtuelles", true),
+                ("Facades de patchbay", true),
                 ("Pivoter le module              R", true),
             ];
             let simulation = [
@@ -1013,10 +883,7 @@ impl<'a> Surface<'a> {
                     self.rect(x + 4, y - 14, 232, 19, SELECTED)?;
                 }
                 let active_view = menu == crate::app::Menu::View
-                    && matches!(
-                        (i, a.view),
-                        (1, View::Bundles) | (2, View::Virtual) | (3, View::All)
-                    );
+                    && matches!((i, a.view), (1, View::Rear) | (2, View::Front));
                 if active_view {
                     self.rect(x + 7, y - 7, 5, 5, TEAL)?;
                 }

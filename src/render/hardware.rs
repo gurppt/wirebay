@@ -1,13 +1,7 @@
 use super::{App, Result, Selection, Surface, TextStyle, UnitId, DARK, MUTED, PANEL, RIM};
 
 impl Surface<'_> {
-    pub(super) fn hardware_block(
-        &self,
-        a: &App,
-        unit: UnitId,
-        accent: u32,
-        muted: bool,
-    ) -> Result<()> {
+    pub(super) fn hardware_block(&self, a: &App, unit: UnitId, accent: u32) -> Result<()> {
         let block = &a.layout.blocks[&unit];
         let origin = a.camera.screen(block.pos);
         let z = a.camera.zoom;
@@ -23,7 +17,7 @@ impl Surface<'_> {
         self.rect(x(0.), y(0.), width, height, rim)?;
         self.rect(x(0.) + 1, y(0.) + 1, width - 2, height - 2, DARK)?;
 
-        if block.horizontal && !muted {
+        if block.horizontal {
             let left = x(4.);
             let strip_width = x(block.size.x - 4.) - left;
             for (top, bottom) in [(9., 32.), (48., 71.)] {
@@ -58,7 +52,7 @@ impl Surface<'_> {
             break;
         }
 
-        if !block.horizontal && !muted && z >= 0.55 {
+        if !block.horizontal && z >= 0.55 {
             let (left, right) = if unit.is_bay() {
                 ("REAR TOP", "REAR BOTTOM")
             } else if unit.model == "CR1604" {

@@ -34,14 +34,13 @@ mod tests {
     use crate::{
         app::{App, Selection},
         document::End,
-        layout::Layout,
     };
     #[test]
-    fn install_snapshot_then_patch_without_touching_original_or_its_routes() {
+    fn install_snapshot_then_patch_without_touching_original_connections() {
         let mut a = App::new(1000, 532);
         a.focus("DL241");
         a.open_editor();
-        let routes = a.layout.routes.clone();
+        let original = a.doc.cables.clone();
         a.editor_press(1, 100, 55, false, false);
         a.editor_press(1, 900, a.height - 65, false, false);
         a.editor.as_mut().unwrap().input = "Drawmer DL241".into();
@@ -54,7 +53,7 @@ mod tests {
         };
         assert_eq!(a.doc.name(u), "Drawmer B");
         assert_eq!(a.doc.count(), 17);
-        assert_eq!(routes, a.layout.routes);
+        assert_eq!(original, a.doc.cables);
         let pin = End::new(u, "in1");
         let ids = a
             .doc
@@ -69,7 +68,7 @@ mod tests {
         a.undo(false);
         assert!(!a.doc.occupied(&pin));
         a.undo(true);
-        assert!(Layout::studio(&a.doc).routes.contains_key(&ids[0]));
+        assert_eq!(a.doc.attached(&pin), Some(ids[0]));
         a.focus(u);
         a.open_editor();
         a.editor

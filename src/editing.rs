@@ -3,12 +3,12 @@ use crate::instance::UnitId;
 use crate::{
     app::{App, Selection, View},
     document::{Cable, End},
-    layout::{pair, Waypoints, P},
+    layout::P,
     selection::Rect,
 };
 use std::collections::{BTreeSet, VecDeque};
 
-type Saved = Vec<(u32, Option<Cable>, Option<f64>, Option<Waypoints>)>;
+type Saved = Vec<(u32, Option<Cable>)>;
 #[derive(Default)]
 pub struct History {
     undo: VecDeque<Saved>,
@@ -25,7 +25,7 @@ impl History {
             .iter()
             .chain(&self.redo)
             .flatten()
-            .filter_map(|(_, c, _, _)| c.as_ref())
+            .filter_map(|(_, c)| c.as_ref())
             .flat_map(|c| c.ends())
             .filter(|e| e.unit == u)
             .all(|e| {
@@ -50,22 +50,14 @@ impl History {
 impl App {
     pub(crate) fn snapshot(&self, ids: impl IntoIterator<Item = u32>) -> Saved {
         ids.into_iter()
-            .map(|id| {
-                (
-                    id,
-                    self.doc.cables.get(&id).cloned(),
-                    self.layout.lanes.get(&id).copied(),
-                    self.layout.waypoints.get(&id).cloned(),
-                )
-            })
+            .map(|id| (id, self.doc.cables.get(&id).cloned()))
             .collect()
     }
     pub(crate) fn record(&mut self, entry: Saved) {
-        self.layout.refresh(&self.doc, entry.iter().map(|t| t.0));
         self.history.push(entry);
     }
     pub(crate) fn created(&mut self, ids: &[u32]) {
-        self.record(ids.iter().map(|&id| (id, None, None, None)).collect())
+        self.record(ids.iter().map(|&id| (id, None)).collect())
     }
     pub fn undo(&mut self, redo: bool) {
         let Some(entry) = (if redo {
@@ -77,24 +69,13 @@ impl App {
         };
         let ids: Vec<_> = entry.iter().map(|t| t.0).collect();
         let inverse = self.snapshot(ids.iter().copied());
-        for (id, c, lane, waypoints) in entry {
+        for (id, c) in entry {
             if let Some(c) = c {
                 self.doc.cables.insert(id, c);
             } else {
                 self.doc.cables.remove(&id);
             }
-            if let Some(x) = lane {
-                self.layout.lanes.insert(id, x);
-            } else {
-                self.layout.lanes.remove(&id);
-            }
-            if let Some(points) = waypoints {
-                self.layout.waypoints.insert(id, points);
-            } else {
-                self.layout.waypoints.remove(&id);
-            }
         }
-        self.layout.refresh(&self.doc, ids);
         if redo {
             self.history.undo.push_back(inverse)
         } else {
@@ -128,23 +109,6 @@ impl App {
         self.status = format!("Couleur appliquee a {} cables", ids.len());
     }
     pub fn delete(&mut self) {
-        if let Some((id, leg, index)) = self.selected_waypoint.take() {
-            let before = self.snapshot([id]);
-            if let Some(waypoints) = self.layout.waypoints.get_mut(&id) {
-                let points = waypoints.points_mut(leg);
-                if index < points.len() {
-                    points.remove(index);
-                }
-                if waypoints.main.is_empty() && waypoints.return_leg.is_empty() {
-                    self.layout.waypoints.remove(&id);
-                }
-            }
-            self.layout.refresh_waypoints(&self.doc, id, leg);
-            self.history.push(before);
-            self.sel = Selection::Cable(id);
-            self.status = "Point manuel retire / Ctrl+Z : annuler".into();
-            return;
-        }
         let ids = self.selected_ids();
         if ids.is_empty() {
             return;
@@ -159,11 +123,10 @@ impl App {
     }
     pub(crate) fn finish_box(&mut self, r: Rect, ports: bool, toggle: bool) {
         let r = Rect {
-            a: self.camera.world(r.a),
-            b: self.camera.world(r.b),
+            a: self.active_camera().world(r.a),
+            b: self.active_camera().world(r.b),
         };
         self.pending = None;
-        self.selected_waypoint = None;
         self.range_start = None;
         self.range_targets.clear();
         if ports {
@@ -223,32 +186,19 @@ impl App {
             );
             self.sel = Selection::Ports(ordered);
         } else {
-            let mut hits: BTreeSet<_> = self
-                .layout
-                .routes
-                .keys()
-                .copied()
-                .filter(|&id| {
-                    self.visible(id)
-                        && self
-                            .layout
-                            .cable_paths(id)
-                            .any(|(_, path)| r.intersects(path))
+            let front = self.view == View::Front;
+            let hits: BTreeSet<_> = self
+                .doc
+                .cables
+                .iter()
+                .filter(|(_, cable)| {
+                    cable.is_front() == front
+                        && cable
+                            .ends()
+                            .any(|end| r.contains(self.active_layout().anchor(end)))
                 })
+                .map(|(&id, _)| id)
                 .collect();
-            if self.view == View::Bundles {
-                for b in &self.layout.bundles {
-                    if !self.pair_deployed(b.key) && r.intersects(&b.path) {
-                        hits.extend(
-                            self.doc
-                                .cables
-                                .iter()
-                                .filter(|(_, c)| pair(c) == b.key)
-                                .map(|(&id, _)| id),
-                        );
-                    }
-                }
-            }
             let ids = if toggle {
                 self.selected_ids()
                     .symmetric_difference(&hits)
@@ -328,17 +278,18 @@ impl App {
             return Ok(None);
         }
         let mut found = Vec::new();
-        for b in self.layout.blocks.values() {
-            if self.view == View::Bundles && b.size.y * self.camera.zoom < 23. {
+        let camera = self.active_camera();
+        for b in self.active_layout().blocks.values() {
+            if b.size.y * camera.zoom < 23. {
                 continue;
             }
-            let corner = self.camera.screen(b.pos);
-            let end = self.camera.screen(b.pos + b.size);
+            let corner = camera.screen(b.pos);
+            let end = camera.screen(b.pos + b.size);
             if s.x < corner.x - 8. || s.y < corner.y - 8. || s.x > end.x + 8. || s.y > end.y + 8. {
                 continue;
             }
             for pin in &b.pins {
-                let pos = self.camera.screen(b.pos + pin.offset);
+                let pos = camera.screen(b.pos + pin.offset);
                 let d = (s.x - pos.x).hypot(s.y - pos.y);
                 if d <= 8. {
                     let valid = from.is_none_or(|e| self.doc.validate_drop(e, &pin.end).is_ok());
@@ -347,7 +298,7 @@ impl App {
                     } else {
                         16.
                     };
-                    found.push((!valid, d, &pin.end, pitch * self.camera.zoom));
+                    found.push((!valid, d, &pin.end, pitch * camera.zoom));
                 }
             }
         }
@@ -376,7 +327,6 @@ mod tests {
     #[test]
     fn demo_covers_each_unit_and_leaves_reference_intact() {
         let a = app();
-        assert!(a.layout.conflicts.is_empty(), "{:?}", a.layout.conflicts);
         for u in a.doc.units() {
             assert!(a
                 .doc
@@ -455,13 +405,16 @@ mod tests {
         assert!(a.doc.drop_end(&dest, End::new("CR1604", "mic1")).is_err());
     }
     #[test]
-    fn box_selection_uses_visible_curve_and_undo_is_collective() {
+    fn box_selection_uses_jacks_and_undo_is_collective() {
         let mut a = app();
-        let b = &a.layout.bundles[0];
-        let center = a.camera.screen(b.path[32]);
+        a.focus("PB-01");
+        let anchor = |n| {
+            a.camera
+                .screen(a.layout.anchor(&End::new("PB-01", format!("rear-top-{n}"))))
+        };
         let rect = Rect {
-            a: center - p(2., 2.),
-            b: center + p(2., 2.),
+            a: anchor(1) - p(2., 2.),
+            b: anchor(2) + p(2., 2.),
         };
         a.finish_box(rect, false, false);
         let selected = a.selected_ids();
@@ -479,11 +432,6 @@ mod tests {
         assert_eq!(a.doc.cables.len() + selected.len(), old.len());
         a.undo(false);
         assert_eq!(a.doc.cables, old);
-        let r = Rect {
-            a: p(0., 9.),
-            b: p(1., 10.),
-        };
-        assert!(!r.intersects(&[p(0., 0.), p(10., 10.)]));
     }
     #[test]
     fn ordered_ranges_are_atomic_and_undoable() {
@@ -496,7 +444,6 @@ mod tests {
             for e in &src {
                 if let Some(id) = a.doc.attached(e) {
                     a.doc.cables.remove(&id);
-                    a.layout.refresh(&a.doc, [id]);
                 }
             }
             let old = a.doc.cables.clone();
@@ -511,7 +458,6 @@ mod tests {
                 if i != 2 {
                     if let Some(id) = a.doc.attached(&e) {
                         a.doc.cables.remove(&id);
-                        a.layout.refresh(&a.doc, [id]);
                     }
                 }
             }
