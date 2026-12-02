@@ -30,7 +30,7 @@ impl App {
         (area, (extent - bar).max(2), bar)
     }
 
-    pub(super) fn update_viewports(&mut self) {
+    pub(crate) fn update_viewports(&mut self) {
         let area = Viewport::studio(self.width, self.height);
         let (rear, front) = self.split.map_or((area, area), |axis| {
             let (_, extent, bar) = self.split_extent(axis);

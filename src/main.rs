@@ -1,21 +1,25 @@
 mod app;
 mod cable_props;
 mod catalog;
-mod document;
+mod commands;
 mod editing;
 mod editor;
 mod editor_ports;
-mod instance;
 mod layout;
 mod library;
-mod mackie;
 mod relations;
 mod render;
 mod selection;
 
 use app::App;
+use commands::{Chord, ALT, CTRL, SHIFT, SUPER};
 use layout::p;
 use render::{Result, Surface};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use wirebay::{document, instance};
 use x11rb::{
     connection::Connection,
     protocol::{xproto::*, Event},
@@ -30,17 +34,67 @@ fn keys(c: &RustConnection) -> Result<GetKeyboardMappingReply> {
             .reply()?,
     )
 }
+
+#[cfg(unix)]
+fn wait_for_frame(c: &RustConnection, deadline: Instant) -> Result<Option<Event>> {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    if let Some(event) = c.poll_for_event()? {
+        return Ok(Some(event));
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Ok(None);
+    }
+    let timeout = Timespec {
+        tv_sec: remaining.as_secs() as i64,
+        tv_nsec: remaining.subsec_nanos().into(),
+    };
+    match poll(
+        &mut [PollFd::new(c.stream(), PollFlags::IN)],
+        Some(&timeout),
+    ) {
+        Ok(0) | Err(rustix::io::Errno::INTR) => Ok(None),
+        Ok(_) => Ok(c.poll_for_event()?),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_for_frame(c: &RustConnection, _: Instant) -> Result<Option<Event>> {
+    Ok(Some(c.wait_for_event()?))
+}
+
 fn main() -> Result<()> {
     let started = std::time::Instant::now();
-    let bench = std::env::args().any(|a| a == "--bench-view");
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let bench = args.iter().any(|arg| arg == "--bench-view");
+    let opened = if let Some(index) = args.iter().position(|arg| arg == "--open") {
+        let path = PathBuf::from(args.get(index + 1).ok_or("Usage : --open CHEMIN")?);
+        let project = document::project::Project::load(&path)
+            .map_err(|error| format!("{} / {error}", path.display()))?;
+        Some((std::fs::canonicalize(&path).unwrap_or(path), project))
+    } else {
+        None
+    };
     let (c, screen_no) = x11rb::connect(None)?;
     let screen = &c.setup().roots[screen_no];
-    let w = screen.width_in_pixels.saturating_sub(24).clamp(320, 1000);
-    let h = screen.height_in_pixels.saturating_sub(68).clamp(280, 532);
+    let (w, h) = if bench {
+        (
+            screen.width_in_pixels.clamp(320, 1024),
+            screen.height_in_pixels.clamp(280, 600),
+        )
+    } else {
+        (
+            screen.width_in_pixels.saturating_sub(24).clamp(320, 1000),
+            screen.height_in_pixels.saturating_sub(68).clamp(280, 532),
+        )
+    };
     let win = c.generate_id()?;
     let events = EventMask::EXPOSURE
         | EventMask::STRUCTURE_NOTIFY
+        | EventMask::VISIBILITY_CHANGE
         | EventMask::KEY_PRESS
+        | EventMask::KEY_RELEASE
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE
         | EventMask::POINTER_MOTION
@@ -77,13 +131,20 @@ fn main() -> Result<()> {
         b"wirebay\0Wirebay\0",
     )?;
     let mut keyboard = keys(&c)?;
-    let mut app = if std::env::args().any(|a| a == "--dense-console") {
+    let mut app = if let Some((path, project)) = opened {
+        App::from_project(w.into(), h.into(), path, project)
+    } else if args.iter().any(|arg| arg == "--dense-console") {
         App::with_document(w.into(), h.into(), document::Document::dense_console())
-    } else if std::env::args().any(|a| a == "--studio") {
+    } else if args.iter().any(|arg| arg == "--studio") {
         App::with_document(w.into(), h.into(), document::Document::studio())
+    } else if args.iter().any(|arg| arg == "--empty") {
+        App::with_document(w.into(), h.into(), document::Document::empty())
     } else {
         App::new(w.into(), h.into())
     };
+    if !bench {
+        app.load_shortcuts();
+    }
     let mut surface = Surface::new(&c, win, screen, w, h)?;
     c.map_window(win)?;
     c.flush()?;
@@ -94,9 +155,18 @@ fn main() -> Result<()> {
             "entry to first synced draw: {:.3} ms",
             started.elapsed().as_secs_f64() * 1000.
         );
+        let focus = app
+            .doc
+            .find_alias("CR1604")
+            .or_else(|| app.doc.units().next());
+        app.press(1, p(175., 44.), false, false);
         for mode in ["rear", "rear-focus", "front", "split"] {
             match mode {
-                "rear-focus" => app.focus("CR1604"),
+                "rear-focus" => {
+                    if let Some(unit) = focus {
+                        app.focus(unit);
+                    }
+                }
                 "front" => app.press(1, p(265., 44.), false, false),
                 "split" => app.press(1, p(350., 44.), false, false),
                 _ => (),
@@ -117,11 +187,14 @@ fn main() -> Result<()> {
                 start.elapsed().as_secs_f64() * 1000. / 120.
             );
         }
+        let Some(unit) = focus else {
+            return Ok(());
+        };
         app.press(1, p(175., 44.), false, false);
         app.overview();
         let start = std::time::Instant::now();
         for n in 0..120 {
-            let block = app.layout.blocks.get_mut(&"CR1604".into()).unwrap();
+            let block = app.layout.blocks.get_mut(&unit).unwrap();
             block.pos.x += if n % 2 == 0 { 8. } else { -8. };
             surface.draw(&app)?;
             c.get_input_focus()?.reply()?;
@@ -133,8 +206,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut pressed_button = None;
+    let mut visible = true;
+    let mut next_frame = Instant::now();
     loop {
-        let mut event = Some(c.wait_for_event()?);
+        let mut event = if visible && app.animation_visible() {
+            wait_for_frame(&c, next_frame)?
+        } else {
+            Some(c.wait_for_event()?)
+        };
         let mut dirty = false;
         let mut last_motion = None;
         while let Some(e) = event {
@@ -148,6 +227,9 @@ fn main() -> Result<()> {
             }
             match e {
                 Event::Expose(_) => dirty = true,
+                Event::VisibilityNotify(e) => visible = e.state != Visibility::FULLY_OBSCURED,
+                Event::UnmapNotify(_) => visible = false,
+                Event::MapNotify(_) => visible = true,
                 Event::ConfigureNotify(e) => {
                     app.resize(e.width.into(), e.height.into());
                     dirty = true;
@@ -174,6 +256,39 @@ fn main() -> Result<()> {
                 }
                 Event::LeaveNotify(_) => dirty |= app.clear_hover(),
                 Event::MappingNotify(_) => keyboard = keys(&c)?,
+                Event::KeyRelease(e) => {
+                    event = c.poll_for_event()?;
+                    if app.editor.is_none()
+                        && app.catalog.is_none()
+                        && app.cable_props.is_none()
+                        && app.bay_dialog.is_none()
+                        && app.connect_to.is_none()
+                        && app.paths.rename.is_none()
+                        && app.label_editor.is_none()
+                        && app
+                            .multipair_panel
+                            .as_ref()
+                            .and_then(|panel| panel.editor.as_ref())
+                            .is_none_or(|ed| ed.field.is_none())
+                        && app
+                            .inventory
+                            .as_ref()
+                            .is_none_or(|panel| panel.stock.is_none())
+                        && app
+                            .presets
+                            .as_ref()
+                            .is_none_or(|panel| panel.name.is_none())
+                        && app
+                            .files
+                            .dialog
+                            .as_ref()
+                            .is_none_or(|dialog| !dialog.captures_text())
+                        && matches!(&event, Some(Event::KeyPress(next)) if next.time == e.time && next.detail == e.detail)
+                    {
+                        event = c.poll_for_event()?;
+                    }
+                    continue;
+                }
                 Event::KeyPress(e) => {
                     let ix = usize::from(e.detail - c.setup().min_keycode)
                         * usize::from(keyboard.keysyms_per_keycode);
@@ -184,67 +299,47 @@ fn main() -> Result<()> {
                     } else {
                         0
                     };
-                    let sym = if shift && upper != 0 { upper } else { base };
-                    if app.cable_props.is_some() {
-                        app.cable_props_key(sym, e.state.contains(KeyButMask::CONTROL));
-                    } else if app.catalog.is_some() {
-                        app.catalog_key(sym);
-                    } else if app.editor.is_some() {
-                        app.editor_key(sym, e.state.contains(KeyButMask::CONTROL));
+                    let keypad_digit = (0xffb0..=0xffb9).contains(&upper);
+                    let upper_level = if keypad_digit {
+                        e.state.contains(KeyButMask::MOD2) ^ shift
                     } else {
-                        let menu_key = if sym == 0xff1b
-                            && (app.menu.is_some() || app.context_menu.is_some())
-                        {
-                            app.menu = None;
-                            app.context_menu = None;
-                            true
-                        } else if matches!(base, 0x6d | 0x4d) && e.state.contains(KeyButMask::MOD1)
-                        {
-                            app.toggle_menu(crate::app::Menu::Module);
-                            true
-                        } else {
-                            false
-                        };
-                        if !menu_key {
-                            match base {
-                                k if app.drag.is_some() && k != 0xff1b => (),
-                                k @ 0x31..=0x34 => app.paint((k - 0x31) as usize),
-                                0x67 => app.range_policy(),
-                                0xff0d => app.commit_range(),
-                                0x7a if e.state.contains(KeyButMask::CONTROL) => {
-                                    app.undo(e.state.contains(KeyButMask::SHIFT))
-                                }
-                                0xffbf => app.open_editor(),
-                                0xffc0 => app.open_cable_props(),
-                                0xff1b => app.cancel(),
-                                0xffff | 0xff08 => app.delete(),
-                                0xff50 | 0x66 => app.overview(),
-                                0x72 => app.rotate(),
-                                0x63 => app.cycle_module_color(),
-                                0x79 => app.toggle_insert_y(),
-                                _ => {
-                                    if (0x31..=0x34).contains(&sym) {
-                                        app.paint((sym - 0x31) as usize)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                        shift
+                    };
+                    let sym = if upper_level && upper != 0 {
+                        upper
+                    } else {
+                        base
+                    };
+                    let modifiers = (u8::from(shift) * SHIFT)
+                        | (u8::from(e.state.contains(KeyButMask::CONTROL)) * CTRL)
+                        | (u8::from(e.state.contains(KeyButMask::MOD1)) * ALT)
+                        | (u8::from(e.state.contains(KeyButMask::MOD4)) * SUPER);
+                    app.dispatch_key(Chord::from_event(base, sym, modifiers), sym);
                     dirty = true;
                 }
                 Event::ClientMessage(e)
                     if e.type_ == protocols && e.data.as_data32()[0] == close =>
                 {
-                    return Ok(())
+                    app.request_quit();
+                    dirty = true;
                 }
                 Event::DestroyNotify(_) => return Ok(()),
                 Event::Error(e) => return Err(format!("X11: {e:?}").into()),
                 _ => (),
             }
+            if app.files.quit {
+                return Ok(());
+            }
             event = c.poll_for_event()?;
         }
         if let Some(pos) = last_motion {
             dirty |= app.motion(pos);
+        }
+        let now = Instant::now();
+        if visible && app.animation_visible() && now >= next_frame {
+            app.signal_frame = app.signal_frame.wrapping_add(1);
+            next_frame = now + Duration::from_millis(60);
+            dirty = true;
         }
         if dirty {
             surface.draw(&app)?;

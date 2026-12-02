@@ -1,4 +1,7 @@
-use super::{App, Result, Selection, Surface, TextStyle, UnitId, DARK, MUTED, PANEL, RIM};
+use super::{
+    App, Result, Selection, Surface, TextStyle, UnitId, DARK, MAIN_CELL, MUTED, PANEL, RIM,
+    SMALL_CELL,
+};
 
 impl Surface<'_> {
     pub(super) fn hardware_block(&self, a: &App, unit: UnitId, accent: u32) -> Result<()> {
@@ -9,7 +12,8 @@ impl Surface<'_> {
         let y = |v: f64| (origin.y + v * z).round() as i32;
         let width = x(block.size.x) - x(0.);
         let height = y(block.size.y) - y(0.);
-        let rim = if a.sel == Selection::Unit(unit) || unit.is_bay() {
+        let bay = a.doc.is_bay(unit);
+        let rim = if a.sel == Selection::Unit(unit) || bay {
             accent
         } else {
             RIM
@@ -17,7 +21,7 @@ impl Surface<'_> {
         self.rect(x(0.), y(0.), width, height, rim)?;
         self.rect(x(0.) + 1, y(0.) + 1, width - 2, height - 2, DARK)?;
 
-        if block.horizontal {
+        if block.horizontal && height >= 40 {
             let left = x(4.);
             let strip_width = x(block.size.x - 4.) - left;
             for (top, bottom) in [(9., 32.), (48., 71.)] {
@@ -26,41 +30,51 @@ impl Surface<'_> {
         }
 
         let title = a.doc.name(unit).to_uppercase();
-        let alias = unit.to_string();
-        let title_baseline = y(if block.horizontal {
-            block.size.y / 2. + 4.
-        } else {
-            18.
-        });
-        let room = x(block.size.x - 7.) - x(7.);
-        for label in [&title, &alias] {
-            let count = label.chars().count() as i32;
-            if count == 0 || count + 1 > room {
-                continue;
+        let alias = match a.doc.alias(unit) {
+            "MICROVERB" => "MVERB",
+            alias => alias,
+        };
+        let title_slot = if block.horizontal {
+            if height >= 40 {
+                y(32.)..y(48.)
+            } else {
+                y(0.) + 2..y(block.size.y) - 2
             }
-            let advance = ((6.5 * z).round() as i32).clamp(1, (room - 1) / count);
+        } else {
+            y(0.) + 2..y(26.)
+        };
+        let room = x(block.size.x - 7.) - x(7.);
+        if let Some((label, advance, baseline)) =
+            [title.as_str(), alias].into_iter().find_map(|label| {
+                [MAIN_CELL, SMALL_CELL].into_iter().find_map(|advance| {
+                    let width = label.chars().count() as i32 * i32::from(advance);
+                    let baseline = self.text_baseline(title_slot.start, title_slot.end, advance)?;
+                    (width > 0 && width + i32::from(advance == MAIN_CELL) <= room)
+                        .then_some((label, advance, baseline))
+                })
+            })
+        {
             self.styled_text(
                 x(7.),
-                title_baseline,
+                baseline,
                 accent,
                 TextStyle {
-                    advance: advance as u8,
-                    bold: advance >= 3,
+                    advance,
+                    bold: true,
                 },
                 label,
             )?;
-            break;
         }
 
-        if !block.horizontal && z >= 0.55 {
-            let (left, right) = if unit.is_bay() {
+        if !block.horizontal && y(52.) - y(0.) >= 39 {
+            let (left, right) = if bay {
                 ("REAR TOP", "REAR BOTTOM")
-            } else if unit.model == "CR1604" {
+            } else if a.doc.alias(unit) == "CR1604" {
                 ("INPUT", "INSERT / OUT")
             } else {
                 ("INPUT", "OUTPUT")
             };
-            let advance = (5. * z).round() as u8;
+            let advance = SMALL_CELL;
             self.raster_text(x(8.), y(36.), MUTED, advance, left)?;
             self.raster_text(
                 x(block.size.x - 8.) - right.len() as i32 * i32::from(advance),

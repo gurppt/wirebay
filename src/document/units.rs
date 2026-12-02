@@ -1,0 +1,318 @@
+use super::{Cable, Definition, Document, End, NormalMode, PatchLabelOverride, Role};
+use crate::instance::{Instance, UnitId, UnitKind};
+
+pub struct RemovedUnit {
+    id: UnitId,
+    instance: Instance,
+    cables: Vec<(u32, Cable)>,
+    modes: Vec<(usize, NormalMode)>,
+    labels: Vec<(End, PatchLabelOverride)>,
+}
+
+impl RemovedUnit {
+    pub fn cables(&self) -> impl Iterator<Item = &Cable> {
+        self.cables.iter().map(|(_, cable)| cable)
+    }
+}
+
+impl Definition {
+    pub(super) fn trs_patchbay(name: &'static str, pairs: usize) -> Self {
+        let mut definition = Self::new(name);
+        for face in ["rear", "front"] {
+            for (row, letter) in [("top", "T"), ("bottom", "B")] {
+                for n in 1..=pairs {
+                    definition.socket(
+                        format!("{face}-{row}-{n}"),
+                        format!("{letter}{n:02}"),
+                        "TRS",
+                        Role::Passive,
+                    );
+                }
+            }
+        }
+        definition
+    }
+}
+
+impl Document {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn units(&self) -> impl DoubleEndedIterator<Item = UnitId> + '_ {
+        self.instances.keys().copied()
+    }
+
+    pub fn count(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub fn instance(&self, id: UnitId) -> Option<&Instance> {
+        self.instances.get(&id)
+    }
+
+    pub fn device(&self, id: UnitId) -> Option<&Definition> {
+        Some(&self.instance(id)?.definition)
+    }
+
+    pub fn alias(&self, id: UnitId) -> &str {
+        self.instance(id).map_or("?", |instance| &instance.alias)
+    }
+
+    pub fn name(&self, id: UnitId) -> &str {
+        self.instance(id)
+            .map_or("Appareil absent", |instance| &instance.name)
+    }
+
+    pub fn find_alias(&self, alias: &str) -> Option<UnitId> {
+        self.units()
+            .find(|&id| self.alias(id).eq_ignore_ascii_case(alias))
+    }
+
+    pub fn patch_pairs(&self, id: UnitId) -> usize {
+        match self.instance(id).map(|instance| instance.kind) {
+            Some(UnitKind::Patchbay { pairs }) => pairs,
+            _ => 0,
+        }
+    }
+
+    pub fn is_bay(&self, id: UnitId) -> bool {
+        self.patch_pairs(id) > 0
+    }
+
+    fn validate_name(&self, name: &str, except: Option<UnitId>) -> Result<(), String> {
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("Nom d'appareil vide ou non affichable".into());
+        }
+        if self.units().any(|id| {
+            Some(id) != except
+                && (self.name(id).eq_ignore_ascii_case(name)
+                    || self.alias(id).eq_ignore_ascii_case(name))
+        }) {
+            return Err("Ce nom est deja utilise dans le parc".into());
+        }
+        Ok(())
+    }
+
+    pub fn rename(&mut self, id: UnitId, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        self.validate_name(name, Some(id))?;
+        self.instances.get_mut(&id).ok_or("Appareil absent")?.name = name.into();
+        Ok(())
+    }
+
+    fn add_instance(&mut self, instance: Instance) -> Result<UnitId, String> {
+        let serial = self.next_unit.checked_add(1).ok_or("Trop d'appareils")?;
+        let id = UnitId(serial);
+        self.instances.insert(id, instance);
+        self.next_unit = serial;
+        Ok(id)
+    }
+
+    pub fn install(
+        &mut self,
+        library_key: &str,
+        name: String,
+        definition: Definition,
+    ) -> Result<UnitId, String> {
+        let name = name.trim();
+        self.validate_name(name, None)?;
+        definition.validate()?;
+        let number = self.next_unit.checked_add(1).ok_or("Trop d'appareils")?;
+        self.add_instance(Instance {
+            alias: format!("M-{number:02}"),
+            name: name.into(),
+            kind: UnitKind::Hardware,
+            definition,
+            library_key: library_key.into(),
+        })
+    }
+
+    pub fn install_patchbay(&mut self, pairs: usize) -> Result<UnitId, String> {
+        if !(1..=256).contains(&pairs) {
+            return Err("Choisir de 1 a 256 paires".into());
+        }
+        let mut number = self.next_bay;
+        let alias = loop {
+            number = number.checked_add(1).ok_or("Trop de patchbays")?;
+            let alias = format!("PB-{number:02}");
+            if self.validate_name(&alias, None).is_ok() {
+                break alias;
+            }
+        };
+        let id = self.add_instance(Instance {
+            name: alias.clone(),
+            alias,
+            kind: UnitKind::Patchbay { pairs },
+            definition: Definition::trs_patchbay("Patchbay TRS", pairs),
+            library_key: String::new(),
+        })?;
+        self.next_bay = number;
+        Ok(id)
+    }
+
+    pub fn apply_definition(&mut self, id: UnitId, definition: Definition) -> Result<(), String> {
+        if self.is_bay(id) {
+            return Err("Definition de patchbay reservee".into());
+        }
+        let current = self.device(id).ok_or("Appareil absent")?;
+        definition.validate()?;
+        for end in self
+            .cables
+            .values()
+            .flat_map(Cable::ends)
+            .filter(|end| end.unit == id)
+        {
+            let old = current
+                .sockets
+                .iter()
+                .find(|socket| socket.id == end.socket)
+                .ok_or("Prise cablee absente")?;
+            if !definition
+                .sockets
+                .iter()
+                .any(|s| s.id == old.id && s.role == old.role && s.connector == old.connector)
+            {
+                return Err(format!("Prise cablee a conserver : {}", old.label));
+            }
+        }
+        self.instances.get_mut(&id).unwrap().definition = definition;
+        Ok(())
+    }
+
+    pub fn remove_unit(&mut self, id: UnitId) -> Option<RemovedUnit> {
+        let instance = self.instances.remove(&id)?;
+        let cable_ids: Vec<_> = self
+            .cables
+            .iter()
+            .filter(|(_, cable)| cable.ends().any(|end| end.unit == id))
+            .map(|(&id, _)| id)
+            .collect();
+        let cables = cable_ids
+            .into_iter()
+            .map(|id| (id, self.cables.remove(&id).unwrap()))
+            .collect();
+        let mut modes = Vec::new();
+        self.normal_modes.retain(|&(unit, pair), mode| {
+            if unit == id {
+                modes.push((pair, *mode));
+            }
+            unit != id
+        });
+        let mut labels = Vec::new();
+        self.patch_label_overrides.retain(|end, label| {
+            if end.unit == id {
+                labels.push((end.clone(), label.clone()));
+            }
+            end.unit != id
+        });
+        Some(RemovedUnit {
+            id,
+            instance,
+            cables,
+            modes,
+            labels,
+        })
+    }
+
+    pub fn restore_unit(&mut self, value: RemovedUnit) -> Result<UnitId, Box<RemovedUnit>> {
+        if self.instance(value.id).is_some()
+            || self.find_alias(&value.instance.alias).is_some()
+            || self.validate_name(&value.instance.name, None).is_err()
+            || value.cables.iter().any(|(id, cable)| {
+                self.cables.contains_key(id)
+                    || cable.ends().any(|end| {
+                        end.unit != value.id && (self.socket(end).is_none() || self.occupied(end))
+                    })
+            })
+        {
+            return Err(Box::new(value));
+        }
+        self.next_unit = self.next_unit.max(value.id.0);
+        if let Some(last) = value.cables.iter().map(|(id, _)| *id).max() {
+            self.next = self.next.max(last);
+        }
+        self.instances.insert(value.id, value.instance);
+        self.cables.extend(value.cables);
+        self.normal_modes.extend(
+            value
+                .modes
+                .into_iter()
+                .map(|(pair, mode)| ((value.id, pair), mode)),
+        );
+        self.patch_label_overrides.extend(value.labels);
+        Ok(value.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::PatchColor;
+
+    #[test]
+    fn empty_document_accepts_independent_hardware_and_variable_bays() {
+        let mut doc = Document::empty();
+        assert!(doc.units().next().is_none());
+        assert!(doc.device(UnitId(1)).is_none());
+        assert!(doc.rename(UnitId(1), "Absent").is_err());
+        assert!(doc
+            .apply_definition(UnitId(1), Definition::new("Absent"))
+            .is_err());
+        assert!(!doc.set_normal_mode(UnitId(1), 1, Some(NormalMode::Thru)));
+        assert!(doc.install_patchbay(0).is_err());
+        let a = doc.install_patchbay(32).unwrap();
+        let b = doc.install_patchbay(2).unwrap();
+        let source = End::new(a, "rear-top-32");
+        let target = End::new(b, "rear-bottom-2");
+        assert_eq!(
+            doc.resolve_patch_address("PB01T32", false),
+            Ok(source.clone())
+        );
+        assert!(doc.resolve_patch_address("PB02T03", false).is_err());
+        assert_eq!(doc.device(a).unwrap().sockets.len(), 128);
+        assert_eq!(doc.device(b).unwrap().sockets.len(), 8);
+        let ids = doc
+            .connect_range(std::slice::from_ref(&source), &target, false)
+            .unwrap();
+        assert!(doc.set_normal_mode(a, 32, Some(NormalMode::Normal)));
+        doc.rename(a, "Rack gauche").unwrap();
+        assert_eq!(
+            doc.resolve_patch_address("Rack gauche T32", false),
+            Ok(source.clone())
+        );
+        assert_eq!(
+            doc.resolve_patch_address("PB01T32", false),
+            Ok(source.clone())
+        );
+        doc.patch_label_overrides.insert(
+            source.clone(),
+            PatchLabelOverride {
+                label: "Retour gauche".into(),
+                group: "Mix".into(),
+                color: PatchColor::Blue,
+            },
+        );
+        let previous = doc.remove_unit(a).unwrap();
+        assert_eq!(doc.units().collect::<Vec<_>>(), [b]);
+        assert!(!doc.occupied(&target));
+        assert_eq!(doc.normal_mode(a, 32), None);
+        assert!(doc.patch_label_overrides.is_empty());
+        let next = doc.install_patchbay(12).unwrap();
+        assert!(next.0 > b.0);
+        assert_eq!(doc.alias(next), "PB-03");
+        assert!(matches!(doc.restore_unit(previous), Ok(id) if id == a));
+        assert_eq!(doc.attached(&source), Some(ids[0]));
+        assert_eq!(doc.normal_mode(a, 32), Some(NormalMode::Normal));
+        assert_eq!(doc.patch_label(&source).unwrap().label, "Retour gauche");
+    }
+
+    #[test]
+    fn a_range_cannot_plan_two_cords_through_the_same_jack() {
+        let mut doc = Document::empty();
+        let bay = doc.install_patchbay(3).unwrap();
+        let ports = [End::new(bay, "rear-top-1"), End::new(bay, "rear-top-2")];
+        assert!(doc.connect_range(&ports, &ports[1], false).is_err());
+        assert!(doc.cables.is_empty());
+    }
+}

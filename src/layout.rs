@@ -1,15 +1,26 @@
-use crate::document::{Document, End, Role, BAYS, PATCH_PAIRS};
+use crate::document::{Document, End, Role, BAYS};
 use crate::instance::UnitId;
 use std::collections::BTreeMap;
 
 pub const GLYPH: f64 = 6.;
+pub const CONNECTOR_ATLAS: &[u8] = include_bytes!("render/assets/connectors.rgba-indexed");
+pub const CONNECTOR_SIZE: i32 = u16::from_le_bytes([CONNECTOR_ATLAS[2], CONNECTOR_ATLAS[3]]) as i32;
+pub const CONNECTOR_RADIUS: u16 = CONNECTOR_SIZE as u16 / 2;
+
+pub fn connector_icon_fits(enabled: bool, pitch: f64) -> bool {
+    enabled && pitch >= f64::from(CONNECTOR_SIZE + 4)
+}
+
 pub const REAR_BAY_HEIGHT: f64 = 148.;
 const FRONT_BAY_HEIGHT: f64 = 168.;
 pub const FRONT_MODES_TOP: f64 = 84.;
 pub const FRONT_MODES_BOTTOM: f64 = 103.;
-pub const SIDEBAR: i32 = 174;
-pub const HEADER: i32 = 62;
+pub const SIDEBAR: i32 = 160;
+pub const MENU_BAR: i32 = 28;
+pub const HEADER: i32 = 56;
 pub const FOOT: i32 = 26;
+const RACK_COLUMN: f64 = 1080.;
+const RACK_STEP: f64 = 112.;
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct P {
     pub x: f64,
@@ -114,11 +125,34 @@ pub struct Block {
     pub size: P,
     pub pins: Vec<Pin>,
     pub horizontal: bool,
+    pub patch_pairs: usize,
 }
 impl Block {
+    pub fn pin_pitch(&self, pin: &Pin) -> f64 {
+        if self.horizontal {
+            (self.size.x - 16.) / pin.count as f64
+        } else {
+            16.
+        }
+    }
+
+    pub fn ports_visible(&self, camera: &Camera) -> bool {
+        self.size.y * camera.zoom >= 23.
+            && (self.patch_pairs == 0
+                || self
+                    .pins
+                    .first()
+                    .is_some_and(|pin| self.pin_pitch(pin) * camera.zoom >= 5.))
+    }
+
+    pub fn modes_visible(&self, camera: &Camera) -> bool {
+        self.ports_visible(camera) && (FRONT_MODES_BOTTOM - FRONT_MODES_TOP) * camera.zoom >= 8.
+    }
+
     fn new(doc: &Document, u: UnitId, pos: P, horizontal: bool, front: bool) -> Self {
-        let bay = u.is_bay();
-        let dev = doc.device(u);
+        let patch_pairs = doc.patch_pairs(u);
+        let bay = patch_pairs > 0;
+        let dev = doc.device(u).unwrap();
         let visible = || {
             dev.sockets
                 .iter()
@@ -143,14 +177,15 @@ impl Block {
         let mut pitch = [24_f64; 2];
         for s in visible() {
             let row = far(s) as usize;
-            pitch[row] = pitch[row].max(s.label.len() as f64 * GLYPH + 12.);
+            pitch[row] = pitch[row].max(s.label.chars().count() as f64 * GLYPH + 12.);
         }
         let title = if bay {
-            format!("{u} / S-PATCH PLUS")
+            format!("{} / {}", doc.alias(u), dev.name)
         } else {
             doc.name(u).to_uppercase()
         };
-        let width = (title.len() as f64 * GLYPH + 24.).max(
+        let title_width = title.chars().count() as f64 * GLYPH + 24.;
+        let width = title_width.max(
             (0..2)
                 .map(|row| totals[row] as f64 * pitch[row] + 16.)
                 .fold(0., f64::max),
@@ -167,7 +202,7 @@ impl Block {
                 },
             )
         } else {
-            let heading = (title.len() as f64 * GLYPH + 24.).max(20. * GLYPH + 24.);
+            let heading = title_width.max(20. * GLYPH + 24.);
             p(
                 heading.max(pitch.iter().sum::<f64>() + 16.),
                 64. + 16. * totals.into_iter().max().unwrap_or(0) as f64,
@@ -203,11 +238,12 @@ impl Block {
             size,
             pins,
             horizontal,
+            patch_pairs,
         }
     }
 
     pub fn pair_span(&self, pair: usize) -> (f64, f64) {
-        let pitch = (self.size.x - 16.) / PATCH_PAIRS as f64;
+        let pitch = (self.size.x - 16.) / self.patch_pairs as f64;
         (8. + (pair - 1) as f64 * pitch, 8. + pair as f64 * pitch)
     }
 
@@ -216,7 +252,7 @@ impl Block {
         if !(FRONT_MODES_TOP..FRONT_MODES_BOTTOM).contains(&q.y) {
             return None;
         }
-        (1..=PATCH_PAIRS).find(|&pair| {
+        (1..=self.patch_pairs).find(|&pair| {
             let (left, right) = self.pair_span(pair);
             (left..right).contains(&q.x)
         })
@@ -228,10 +264,15 @@ pub struct Layout {
 impl Layout {
     pub fn studio(doc: &Document) -> Self {
         let mut blocks = BTreeMap::new();
-        for (u, y) in BAYS.into_iter().zip([384., 1312., 2016.]) {
-            blocks.insert(u.into(), Block::new(doc, u.into(), p(0., y), true, false));
+        for (alias, y) in BAYS.into_iter().zip([240., 784., 1232.]) {
+            if let Some(unit) = doc.find_alias(alias).filter(|&unit| {
+                doc.device(unit)
+                    .is_some_and(|definition| definition.name == "Samson S-Patch Plus")
+            }) {
+                blocks.insert(unit, Block::new(doc, unit, p(0., y), true, false));
+            }
         }
-        for (i, u) in [
+        for (i, alias) in [
             "PRE73",
             "5050",
             "231SP",
@@ -249,22 +290,27 @@ impl Layout {
         .into_iter()
         .enumerate()
         {
-            blocks.insert(
-                u.into(),
-                Block::new(doc, u.into(), p(1512., 192. * i as f64), true, false),
-            );
+            if let Some(unit) = doc.find_alias(alias) {
+                blocks.insert(
+                    unit,
+                    Block::new(doc, unit, p(RACK_COLUMN, RACK_STEP * i as f64), true, false),
+                );
+            }
         }
-        for u in doc.units().filter(|u| u.serial != 0) {
-            Self::place_hardware(&mut blocks, doc, u);
+        let mut layout = Self { blocks };
+        for unit in doc.units() {
+            if !layout.blocks.contains_key(&unit) {
+                layout.append(doc, unit, false);
+            }
         }
-        Self { blocks }
+        layout
     }
     pub fn front(doc: &Document) -> Self {
-        let blocks = BAYS
-            .into_iter()
+        let blocks = doc
+            .units()
+            .filter(|&unit| doc.is_bay(unit))
             .enumerate()
-            .map(|(i, name)| {
-                let unit = name.into();
+            .map(|(i, unit)| {
                 (
                     unit,
                     Block::new(doc, unit, p(0., 194. * i as f64), true, true),
@@ -273,18 +319,19 @@ impl Layout {
             .collect();
         Self { blocks }
     }
-    pub fn append_hardware(&mut self, doc: &Document, u: UnitId) {
-        Self::place_hardware(&mut self.blocks, doc, u);
-    }
-    fn place_hardware(blocks: &mut BTreeMap<UnitId, Block>, doc: &Document, u: UnitId) {
-        let bottom = blocks
-            .values()
+    pub fn append(&mut self, doc: &Document, unit: UnitId, front: bool) {
+        let bay = doc.is_bay(unit);
+        let bottom = self
+            .blocks
+            .iter()
+            .filter(|&(&id, _)| doc.is_bay(id) == bay)
+            .map(|(_, block)| block)
             .map(|b| b.pos.y + b.size.y)
-            .fold(0., f64::max);
-        blocks.insert(
-            u,
-            Block::new(doc, u, p(1512., bottom + 112.).snap(), true, false),
-        );
+            .reduce(f64::max);
+        let x = if bay { 0. } else { RACK_COLUMN };
+        let y = bottom.map_or(0., |bottom| bottom + 32.);
+        self.blocks
+            .insert(unit, Block::new(doc, unit, p(x, y).snap(), true, front));
     }
     pub fn rebuild_device(&mut self, doc: &Document, u: UnitId) {
         let old = &self.blocks[&u];
@@ -303,6 +350,10 @@ impl Layout {
         b.pos + b.pins.iter().find(|pin| pin.end == *e).unwrap().offset
     }
     pub fn fit(&self, c: &mut Camera) {
+        if self.blocks.is_empty() {
+            *c = Camera::new(c.viewport);
+            return;
+        }
         let mut lo = p(f64::INFINITY, f64::INFINITY);
         let mut hi = p(f64::NEG_INFINITY, f64::NEG_INFINITY);
         for b in self.blocks.values() {

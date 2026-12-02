@@ -1,0 +1,119 @@
+{ "frames": [
+   {
+    "filename": "icones_workspace 0.aseprite",
+    "frame": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 1.aseprite",
+    "frame": { "x": 10, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 2.aseprite",
+    "frame": { "x": 20, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 3.aseprite",
+    "frame": { "x": 30, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 4.aseprite",
+    "frame": { "x": 40, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 5.aseprite",
+    "frame": { "x": 50, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 6.aseprite",
+    "frame": { "x": 60, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 7.aseprite",
+    "frame": { "x": 70, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 8.aseprite",
+    "frame": { "x": 80, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   },
+   {
+    "filename": "icones_workspace 9.aseprite",
+    "frame": { "x": 90, "y": 0, "w": 10, "h": 10 },
+    "rotated": false,
+    "trimmed": false,
+    "spriteSourceSize": { "x": 0, "y": 0, "w": 10, "h": 10 },
+    "sourceSize": { "w": 10, "h": 10 },
+    "duration": 100
+   }
+ ],
+ "meta": {
+  "app": "http://www.aseprite.org/",
+  "version": "1.x-dev",
+  "image": "icones_workspace.png",
+  "format": "RGBA8888",
+  "size": { "w": 100, "h": 10 },
+  "scale": "1",
+  "frameTags": [
+   { "name": "xlr_fem_off", "from": 0, "to": 0, "direction": "forward", "color": "#000000ff" },
+   { "name": "xl_fem_on", "from": 1, "to": 1, "direction": "forward", "color": "#000000ff" },
+   { "name": "xlr_mal_off", "from": 2, "to": 2, "direction": "forward", "color": "#000000ff" },
+   { "name": "xlr_mal_on", "from": 3, "to": 3, "direction": "forward", "color": "#000000ff" },
+   { "name": "ts_off", "from": 4, "to": 4, "direction": "forward", "color": "#000000ff" },
+   { "name": "ts_on", "from": 5, "to": 5, "direction": "forward", "color": "#000000ff" },
+   { "name": "trs_off", "from": 6, "to": 6, "direction": "forward", "color": "#000000ff" },
+   { "name": "trs_on", "from": 7, "to": 7, "direction": "forward", "color": "#000000ff" },
+   { "name": "rca_off", "from": 8, "to": 8, "direction": "forward", "color": "#000000ff" },
+   { "name": "rca_on", "from": 9, "to": 9, "direction": "forward", "color": "#000000ff" }
+  ],
+  "layers": [
+   { "name": "Layer 1", "opacity": 255, "blendMode": "normal" },
+   { "name": "Layer 2", "opacity": 255, "blendMode": "screen" }
+  ],
+  "slices": [
+  ]
+ }
+}

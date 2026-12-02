@@ -23,6 +23,11 @@ pub enum EditorTab {
     Routing,
 }
 pub const ROW_H: i32 = 19;
+pub const PORT_ROW_H: i32 = if crate::layout::CONNECTOR_SIZE + 2 > ROW_H {
+    crate::layout::CONNECTOR_SIZE + 2
+} else {
+    ROW_H
+};
 pub const LIST_Y: i32 = 110;
 pub const CONNECTORS: [&str; 5] = ["TRS", "TS", "XLRF", "XLRM", "RCA (genre a verifier)"];
 pub struct Editor {
@@ -68,6 +73,9 @@ impl Editor {
     }
     pub fn rows(height: i32) -> usize {
         ((height - LIST_Y - 190) / ROW_H).max(1) as usize
+    }
+    pub fn port_rows(height: i32) -> usize {
+        ((height - LIST_Y - 190) / PORT_ROW_H).max(1) as usize
     }
     pub fn start(&mut self, field: Field) {
         let socket = self
@@ -136,7 +144,11 @@ impl Editor {
                 self.input.pop();
             }
             0x61 | 0x41 if ctrl => self.input.clear(),
-            32..=126 if !ctrl => self.input.push(char::from_u32(sym).unwrap()),
+            _ if !ctrl => {
+                if let Some(c) = crate::commands::character(sym) {
+                    self.input.push(c);
+                }
+            }
             _ => (),
         }
         true
@@ -175,17 +187,13 @@ impl App {
                 Err(error) => ed.notice = error,
             }
         } else if ed.field == Some(Field::InstanceName) && matches!(sym, 0xff0d | 0xff8d) {
-            match self.doc.install(
-                ed.target.unwrap_or_else(|| "USER".into()),
-                ed.input.clone(),
-                ed.draft.clone(),
-            ) {
+            match self
+                .doc
+                .install(&ed.library_key, ed.input.clone(), ed.draft.clone())
+            {
                 Ok(u) => {
-                    self.doc.library_keys.insert(u, ed.library_key.clone());
-                    self.layout.append_hardware(&self.doc, u);
                     self.editor = None;
-                    self.sidebar_offset = self.doc.count().saturating_sub(self.sidebar_rows());
-                    self.focus(u);
+                    self.place_unit(u);
                 }
                 Err(message) => ed.notice = message,
             }
@@ -195,15 +203,11 @@ impl App {
     }
     pub fn open_editor(&mut self) {
         if let Selection::Unit(u) = self.sel {
-            if !u.is_bay() {
+            if let Some(instance) = self.doc.instance(u).filter(|_| !self.doc.is_bay(u)) {
                 self.editor = Some(Editor::new(
                     Some(u),
-                    self.doc
-                        .library_keys
-                        .get(&u)
-                        .cloned()
-                        .unwrap_or_else(|| u.model.into()),
-                    self.doc.device(u).clone(),
+                    instance.library_key.clone(),
+                    instance.definition.clone(),
                 ));
                 return;
             }
@@ -214,7 +218,11 @@ impl App {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
-        let rows = Editor::rows(self.height);
+        let rows = if ed.relations.is_some() {
+            Editor::rows(self.height)
+        } else {
+            Editor::port_rows(self.height)
+        };
         let len = match &ed.relations {
             None => ed.draft.sockets.len(),
             Some(r) if r.page == crate::relations::RelationPage::List => ed.draft.relations.len(),
@@ -295,6 +303,7 @@ impl App {
                         {
                             self.layout.rebuild_device(&self.doc, u);
                             self.editor = None;
+                            self.refresh_signal();
                             self.focus(u);
                         } else {
                             ed.notice =
@@ -334,7 +343,7 @@ impl App {
             return;
         }
         if y < self.height - 100 {
-            let row = (y - LIST_Y) / ROW_H;
+            let row = (y - LIST_Y) / PORT_ROW_H;
             if row >= 0 && (row as usize) < rows {
                 ed.select_ports(ed.scroll + row as usize, shift, ctrl);
             }

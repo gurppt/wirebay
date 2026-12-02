@@ -1,0 +1,143 @@
+use super::App;
+use crate::{
+    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    document::{End, PatchColor, PatchLabelOverride},
+    layout::{Viewport, P},
+};
+
+pub const LABEL_COLORS: [PatchColor; 4] = [
+    PatchColor::Teal,
+    PatchColor::Amber,
+    PatchColor::Violet,
+    PatchColor::Blue,
+];
+
+pub struct LabelEditor {
+    pub end: End,
+    pub value: PatchLabelOverride,
+    pub field: usize,
+}
+
+pub struct LabelPanel {
+    pub bounds: Viewport,
+    pub close: Viewport,
+    pub fields: [Viewport; 2],
+    pub colors: [Viewport; LABEL_COLORS.len()],
+    pub actions: [Viewport; 2],
+}
+
+impl LabelPanel {
+    pub fn new(width: i32, height: i32) -> Self {
+        let w = (width - 24).clamp(1, 520);
+        let b = Viewport {
+            x: (width - w) / 2,
+            y: (height - 160) / 2,
+            width: w,
+            height: 160,
+        };
+        let row = |x, y, width| Viewport {
+            x: b.x + x,
+            y: b.y + y,
+            width,
+            height: 22,
+        };
+        Self {
+            bounds: b,
+            close: row(w - 72, 2, 68),
+            fields: [row(100, 39, w - 112), row(100, 68, w - 112)],
+            colors: std::array::from_fn(|i| row(100 + i as i32 * 33, 99, 27)),
+            actions: [row(12, 129, 128), row(w - 140, 129, 128)],
+        }
+    }
+}
+
+impl App {
+    pub(super) fn label_port(&self) -> Option<End> {
+        let port = self.connection_source()?;
+        if !self.doc.is_bay(port.unit) {
+            return None;
+        }
+        let mut end = port.clone();
+        if let Some(position) = port.socket.strip_prefix("front-") {
+            end.socket = format!("rear-{position}");
+        }
+        self.doc.socket(&end)?;
+        Some(end)
+    }
+
+    pub(super) fn open_label_editor(&mut self) {
+        let Some(end) = self.label_port() else { return };
+        let value = self.doc.patch_label(&end).map_or_else(
+            || PatchLabelOverride {
+                label: String::new(),
+                group: String::new(),
+                color: PatchColor::Teal,
+            },
+            |p| PatchLabelOverride {
+                label: p.label,
+                group: p.group,
+                color: p.color,
+            },
+        );
+        self.reset_edit();
+        self.label_editor = Some(LabelEditor {
+            end,
+            value,
+            field: 0,
+        });
+    }
+
+    fn finish_label(&mut self, apply: bool) {
+        let editor = self.label_editor.take().unwrap();
+        let value = apply.then(|| PatchLabelOverride {
+            label: editor.value.label.trim().into(),
+            group: editor.value.group.trim().into(),
+            color: editor.value.color,
+        });
+        self.edit_label(editor.end, value);
+        self.status = if apply {
+            "Étiquette personnalisée"
+        } else {
+            "Étiquette automatique restaurée"
+        }
+        .into();
+    }
+
+    pub(super) fn label_press(&mut self, at: P) {
+        let panel = LabelPanel::new(self.width, self.height);
+        let ed = self.label_editor.as_mut().unwrap();
+        if panel.close.contains(at) || !panel.bounds.contains(at) {
+            self.label_editor = None;
+        } else if let Some(field) = panel.fields.iter().position(|v| v.contains(at)) {
+            ed.field = field;
+        } else if let Some(index) = panel.colors.iter().position(|v| v.contains(at)) {
+            ed.value.color = LABEL_COLORS[index];
+        } else if let Some(index) = panel.actions.iter().position(|v| v.contains(at)) {
+            self.finish_label(index == 1);
+        }
+    }
+
+    pub(super) fn label_key(&mut self, chord: Chord, sym: u32) {
+        let editor = self.label_editor.as_mut().unwrap();
+        let input = if editor.field == 0 {
+            &mut editor.value.label
+        } else {
+            &mut editor.value.group
+        };
+        match chord.key() {
+            ESC => self.label_editor = None,
+            ENTER => self.finish_label(true),
+            0xff09 => editor.field = 1 - editor.field,
+            0xff08 => {
+                input.pop();
+            }
+            0x61 if chord.modifiers() == CTRL => input.clear(),
+            _ if chord.modifiers() & !SHIFT == 0 && input.chars().count() < 48 => {
+                if let Some(ch) = character(sym) {
+                    input.push(ch);
+                }
+            }
+            _ => (),
+        }
+    }
+}

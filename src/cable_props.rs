@@ -25,10 +25,11 @@ impl App {
         let Some(first) = ids.first() else { return };
         let cable = &self.doc.cables[first];
         let group = cable.group.clone();
-        let length = cable.length_mm;
+        let length = self.doc.physical_cable_length(*first);
         let mixed = [
             ids.iter().any(|id| self.doc.cables[id].group != group),
-            ids.iter().any(|id| self.doc.cables[id].length_mm != length),
+            ids.iter()
+                .any(|&id| self.doc.physical_cable_length(id) != length),
         ];
         let same_a = ids
             .iter()
@@ -101,7 +102,12 @@ impl App {
                 text.pop();
             }
             0x61 | 0x41 if ctrl => text.clear(),
-            32..=126 if !ctrl => text.push(char::from_u32(sym).unwrap()),
+            _ if !ctrl => {
+                let Some(c) = crate::commands::character(sym) else {
+                    return;
+                };
+                text.push(c);
+            }
             _ => return,
         }
         ed.changed[index] = true;
@@ -129,6 +135,15 @@ impl App {
         let Some(ed) = self.cable_props.as_mut() else {
             return;
         };
+        if ed.changed[1]
+            && ed
+                .ids
+                .iter()
+                .any(|id| self.doc.multipair_for(*id).is_some())
+        {
+            ed.notice = "Régler la longueur commune dans Câblage → Multipaire".into();
+            return;
+        }
         let length = if ed.changed[1] && !ed.length.trim().is_empty() {
             match ed.length.trim().parse::<u32>() {
                 Ok(mm) if mm > 0 => Some(mm),
@@ -201,7 +216,10 @@ mod tests {
         a.cable_props_key(0xff0d, false);
         let from = a.doc.cables[&1].a.clone();
         a.doc
-            .drop_end(&from, End::new("PB-01", "rear-top-18"))
+            .drop_end(
+                &from,
+                End::new(crate::document::reference_unit("PB-01"), "rear-top-18"),
+            )
             .unwrap();
         assert_eq!(a.doc.cables[&1].length_mm, Some(1250));
     }

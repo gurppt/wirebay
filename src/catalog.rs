@@ -1,7 +1,7 @@
 //! Native hardware library. Embedded models and explicit local copies share one picker.
 use crate::{
     app::App,
-    document::Definition,
+    document::{Definition, Document},
     editor::{Editor, Field},
     library,
 };
@@ -43,11 +43,11 @@ impl App {
             }
             Err(error) => error,
         };
-        for unit in self.doc.units().filter(|unit| !unit.is_bay()) {
-            if seen.insert(unit.model.to_string()) {
+        for (key, definition) in Document::reference_hardware() {
+            if seen.insert(key.to_string()) {
                 entries.push(CatalogEntry {
-                    key: unit.model.into(),
-                    definition: self.doc.device(unit).clone(),
+                    key: key.into(),
+                    definition,
                     local: false,
                 });
             }

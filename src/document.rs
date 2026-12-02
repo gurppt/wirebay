@@ -1,8 +1,20 @@
 //! Physical identities. Positions, selection and X11 resources live elsewhere.
+mod address;
+mod definition;
 mod fixtures;
+pub mod inventory;
+pub mod multipair;
+mod presets;
+pub mod project;
+mod rows;
+mod stikbay;
+mod units;
 use crate::instance::{Instance, UnitId};
+pub use fixtures::reference_unit;
+pub use presets::PatchState;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+pub use units::RemovedUnit;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Role {
@@ -61,7 +73,9 @@ pub struct Definition {
     #[serde(default)]
     pub last_socket_serial: u32,
     #[serde(default)]
-    pub relations: Vec<crate::relations::Relation>,
+    pub relations: Vec<crate::model_relation::Relation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series_inserts: Vec<crate::model_relation::SeriesInsert>,
     pub name: String,
     pub sockets: Vec<Socket>,
 }
@@ -71,6 +85,7 @@ impl Definition {
             last_socket_serial: 0,
             name: name.into(),
             relations: vec![],
+            series_inserts: vec![],
             sockets: Vec::new(),
         }
     }
@@ -97,14 +112,14 @@ impl Definition {
         self.sockets.last_mut().unwrap()
     }
 }
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Serialize, Deserialize)]
 pub struct End {
     pub unit: UnitId,
     pub socket: String,
 }
 impl End {
     pub fn is_front(&self) -> bool {
-        self.unit.is_bay() && self.socket.starts_with("front-")
+        self.socket.starts_with("front-")
     }
 
     pub fn new(unit: impl Into<UnitId>, socket: impl Into<String>) -> Self {
@@ -114,14 +129,14 @@ impl End {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin {
     Studio,
     Demo,
     Stress,
     Session,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Plug {
     XlrMale,
     XlrFemale,
@@ -176,13 +191,21 @@ impl Termination {
     }
     fn fits(self, socket: &Socket) -> bool {
         let required = Self::inferred(socket).plug;
-        self.plug == Plug::Unknown || required == Plug::Unknown || self.plug == required
+        self.plug == Plug::Unknown
+            || required == Plug::Unknown
+            || self.plug == required
+            || self.mono_in_trs(socket)
+    }
+    pub fn mono_in_trs(self, socket: &Socket) -> bool {
+        self.plug == Plug::Ts
+            && socket.connector_kind() == ConnectorKind::Trs
+            && socket.role != Role::Insert
     }
     pub fn label(self) -> String {
         format!("{} / {}", self.plug.label(), self.evidence.label())
     }
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InsertY {
     pub return_end: End,
     pub return_plug: Termination,
@@ -192,13 +215,19 @@ pub enum InsertConductor {
     TipSend,
     RingReturn,
 }
+#[derive(Clone, Copy)]
+pub enum InsertTerminal {
+    Insert,
+    Send,
+    Return,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogicalPath<'a> {
     pub from: &'a End,
     pub to: &'a End,
     pub conductor: InsertConductor,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cable {
     pub group: String,
     pub length_mm: Option<u32>,
@@ -211,6 +240,7 @@ pub struct Cable {
     pub insert_y: Option<InsertY>,
 }
 impl Cable {
+    pub const COLOR_COUNT: usize = 4;
     pub fn is_front(&self) -> bool {
         self.a.is_front()
     }
@@ -264,8 +294,8 @@ impl Cable {
     }
 }
 pub const BAYS: [&str; 3] = ["PB-01", "PB-02", "PB-03"];
-pub const PATCH_PAIRS: usize = 24;
-pub const HARDWARE: [(&str, &str); 13] = [
+const SAMSON_PAIRS: usize = 24;
+const HARDWARE: [(&str, &str); 13] = [
     ("CR1604", "Mackie CR1604"),
     ("UMC1820", "Behringer UMC1820"),
     ("OCTOPRE", "Focusrite OctoPre"),
@@ -280,21 +310,21 @@ pub const HARDWARE: [(&str, &str); 13] = [
     ("112MK2", "Tascam 112 MKII"),
     ("SVP01", "Audolici SVP-01"),
 ];
-fn stock_units() -> impl DoubleEndedIterator<Item = &'static str> {
-    BAYS.into_iter().chain(HARDWARE.iter().map(|x| x.0))
-}
+#[derive(Clone, Default)]
 pub struct Document {
-    instances: Vec<Instance>,
-    pub names: BTreeMap<UnitId, String>,
-    pub library_keys: BTreeMap<UnitId, String>,
-    pub overrides: BTreeMap<UnitId, Definition>,
-    definitions: BTreeMap<&'static str, Definition>,
+    instances: BTreeMap<UnitId, Instance>,
+    presets: BTreeMap<String, PatchState>,
+    stock: BTreeMap<inventory::CableSpec, u32>,
+    multipairs: BTreeMap<u32, multipair::Multipair>,
+    last_multipair: u32,
+    next_unit: u32,
+    next_bay: u32,
     pub cables: BTreeMap<u32, Cable>,
     pub patch_label_overrides: BTreeMap<End, PatchLabelOverride>,
     normal_modes: BTreeMap<(UnitId, usize), NormalMode>,
     next: u32,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NormalMode {
     Thru,
     HalfNormal,
@@ -349,18 +379,65 @@ pub struct PatchLabel {
     pub peer: UnitId,
     pub automatic: bool,
 }
+pub struct PatchBadge<'a> {
+    pub role: &'a str,
+    pub group: &'a str,
+    pub color: PatchColor,
+    pub peer: UnitId,
+    pub automatic: bool,
+}
+
+pub struct CabledPorts<'a> {
+    document: &'a Document,
+    cords: HashMap<&'a End, &'a Cable>,
+}
+
+impl CabledPorts<'_> {
+    pub fn occupied(&self, end: &End) -> bool {
+        self.cords.contains_key(end)
+    }
+
+    pub fn patch_badge(&self, end: &End) -> Option<PatchBadge<'_>> {
+        if !self.document.is_bay(end.unit) {
+            return None;
+        }
+        let rear;
+        let end = if let Some(position) = end.socket.strip_prefix("front-") {
+            rear = End::new(end.unit, format!("rear-{position}"));
+            &rear
+        } else {
+            end
+        };
+        self.document.badge_from(end, self.cords.get(end).copied())
+    }
+}
+
 impl Document {
+    pub fn cabled_ports(&self) -> CabledPorts<'_> {
+        let mut cords = HashMap::with_capacity(self.cables.len().saturating_mul(2));
+        for cable in self.cables.values() {
+            cords.extend(cable.ends().map(|end| (end, cable)));
+        }
+        CabledPorts {
+            document: self,
+            cords,
+        }
+    }
+
     pub fn normal_mode(&self, unit: UnitId, pair: usize) -> Option<NormalMode> {
         self.normal_modes.get(&(unit, pair)).copied()
     }
 
-    pub fn set_normal_mode(&mut self, unit: UnitId, pair: usize, mode: Option<NormalMode>) {
-        assert!(unit.is_bay() && unit.serial == 0 && (1..=PATCH_PAIRS).contains(&pair));
+    pub fn set_normal_mode(&mut self, unit: UnitId, pair: usize, mode: Option<NormalMode>) -> bool {
+        if !(1..=self.patch_pairs(unit)).contains(&pair) {
+            return false;
+        }
         if let Some(mode) = mode {
             self.normal_modes.insert((unit, pair), mode);
         } else {
             self.normal_modes.remove(&(unit, pair));
         }
+        true
     }
 
     /// Continuity from Rear Top to Rear Bottom. Insertion alone opens the
@@ -374,8 +451,8 @@ impl Document {
         })
     }
 
-    pub fn unit_patch_color(unit: UnitId) -> PatchColor {
-        match unit.model {
+    pub fn unit_patch_color(&self, unit: UnitId) -> PatchColor {
+        match self.alias(unit) {
             "CR1604" | "DPR404" => PatchColor::Teal,
             "DL241" | "OCTOPRE" => PatchColor::Amber,
             "3630" | "UMC1820" => PatchColor::Violet,
@@ -383,145 +460,49 @@ impl Document {
         }
     }
     pub fn patch_label(&self, end: &End) -> Option<PatchLabel> {
-        if !end.unit.is_bay() {
+        if !self.is_bay(end.unit) || self.socket(end).is_none() {
             return None;
         }
         if let Some(position) = end.socket.strip_prefix("front-") {
             return self.patch_label(&End::new(end.unit, format!("rear-{position}")));
         }
-        let id = self.attached(end)?;
-        let cable = &self.cables[&id];
-        let peer = cable.ends().find(|candidate| *candidate != end)?;
+        let badge = self.badge_from(end, self.attached(end).map(|id| &self.cables[&id]))?;
+        Some(PatchLabel {
+            label: if badge.automatic {
+                format!("{} {}", self.alias(badge.peer), badge.role)
+            } else {
+                badge.role.into()
+            },
+            group: badge.group.into(),
+            color: badge.color,
+            peer: badge.peer,
+            automatic: badge.automatic,
+        })
+    }
+
+    fn badge_from(&self, end: &End, cable: Option<&Cable>) -> Option<PatchBadge<'_>> {
+        let peer = cable.and_then(|cable| cable.ends().find(|candidate| *candidate != end));
         if let Some(value) = self.patch_label_overrides.get(end) {
-            return Some(PatchLabel {
-                label: value.label.clone(),
-                group: value.group.clone(),
+            return Some(PatchBadge {
+                role: &value.label,
+                group: &value.group,
                 color: value.color,
-                peer: peer.unit,
+                peer: peer.map_or(end.unit, |peer| peer.unit),
                 automatic: false,
             });
         }
+        let peer = peer?;
         let socket = self.socket(peer)?;
-        Some(PatchLabel {
-            label: format!("{} {}", peer.unit, socket.label),
-            group: socket.group.clone(),
-            color: Self::unit_patch_color(peer.unit),
+        Some(PatchBadge {
+            role: &socket.label,
+            group: &socket.group,
+            color: self.unit_patch_color(peer.unit),
             peer: peer.unit,
             automatic: true,
         })
     }
-    pub fn units(&self) -> impl DoubleEndedIterator<Item = UnitId> + '_ {
-        stock_units()
-            .map(UnitId::from)
-            .chain(self.instances.iter().map(|i| i.id))
-    }
-    pub fn count(&self) -> usize {
-        BAYS.len() + HARDWARE.len() + self.instances.len()
-    }
-    pub fn device(&self, unit: impl Into<UnitId>) -> &Definition {
-        let u = unit.into();
-        self.overrides
-            .get(&u)
-            .unwrap_or_else(|| &self.definitions[if u.is_bay() { "samson" } else { u.model }])
-    }
-    pub fn name(&self, u: UnitId) -> &str {
-        if let Some(name) = self.names.get(&u) {
-            return name;
-        }
-        if u.serial == 0 {
-            &self.device(u).name
-        } else {
-            &self.instances[u.serial as usize - 1].name
-        }
-    }
-    pub fn rename(&mut self, unit: UnitId, name: &str) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() || !name.bytes().all(|b| (32..127).contains(&b)) {
-            return Err("Nom d'appareil vide ou non affichable".into());
-        }
-        if self
-            .units()
-            .any(|other| other != unit && self.name(other).eq_ignore_ascii_case(name))
-        {
-            return Err("Ce nom est deja utilise dans le parc".into());
-        }
-        self.names.insert(unit, name.into());
-        if unit.serial != 0 {
-            self.instances[unit.serial as usize - 1].name = name.into();
-        }
-        Ok(())
-    }
-    pub fn install(
-        &mut self,
-        model: UnitId,
-        name: String,
-        def: Definition,
-    ) -> Result<UnitId, String> {
-        if model.is_bay() {
-            return Err("Choisir un modele hardware".into());
-        }
-        if name.trim().is_empty() || !name.bytes().all(|b| (32..127).contains(&b)) {
-            return Err("Nom d'appareil vide ou non affichable".into());
-        }
-        if self
-            .units()
-            .any(|u| self.name(u).eq_ignore_ascii_case(name.trim()))
-        {
-            return Err("Ce nom est deja utilise dans le parc".into());
-        }
-        def.validate()?;
-        let id = UnitId {
-            model: model.model,
-            serial: u32::try_from(self.instances.len() + 1).map_err(|_| "Trop d'appareils")?,
-        };
-        self.instances.push(Instance {
-            id,
-            name: name.trim().into(),
-        });
-        self.overrides.insert(id, def);
-        Ok(id)
-    }
-    pub fn apply_definition(
-        &mut self,
-        unit: impl Into<UnitId>,
-        def: Definition,
-    ) -> Result<(), String> {
-        let unit = unit.into();
-        if unit.is_bay() {
-            return Err("Definition de patchbay reservee".into());
-        }
-        def.validate()?;
-        for c in self.cables.values() {
-            for end in c.ends() {
-                if end.unit != unit {
-                    continue;
-                }
-                let old = self.socket(end).unwrap();
-                let compatible = def
-                    .sockets
-                    .iter()
-                    .any(|s| s.id == old.id && s.role == old.role && s.connector == old.connector);
-                if !compatible {
-                    return Err(format!("Prise cablee a conserver : {}", old.label));
-                }
-            }
-        }
-        self.overrides.insert(unit, def);
-        Ok(())
-    }
     pub fn socket(&self, end: &End) -> Option<&Socket> {
-        self.overrides
-            .get(&end.unit)
-            .or_else(|| {
-                if end.unit.serial != 0 {
-                    return None;
-                }
-                self.definitions.get(if end.unit.is_bay() {
-                    "samson"
-                } else {
-                    end.unit.model
-                })
-            })?
+        self.device(end.unit)?
             .sockets
             .iter()
             .find(|p| p.id == end.socket)
@@ -533,7 +514,16 @@ impl Document {
     }
     pub fn connect(&mut self, a: End, b: End) -> Result<u32, &'static str> {
         self.validate_link(&a, &b, None)?;
+        self.ensure_cable_ids(1)?;
         Ok(self.insert(a, b))
+    }
+
+    fn ensure_cable_ids(&self, count: usize) -> Result<(), &'static str> {
+        u32::try_from(count)
+            .ok()
+            .and_then(|n| self.next.checked_add(n))
+            .map(|_| ())
+            .ok_or("Numerotation des cordons epuisee")
     }
     fn insert(&mut self, a: End, b: End) -> u32 {
         let plug_a = Termination::inferred(self.socket(&a).unwrap());
@@ -562,6 +552,17 @@ impl Document {
             .map(|(&id, _)| id)
     }
     fn validate_link(&self, a: &End, b: &End, except: Option<u32>) -> Result<(), &'static str> {
+        self.validate_link_shape(a, b)?;
+        if [a, b]
+            .iter()
+            .any(|e| self.attached(e).is_some_and(|id| Some(id) != except))
+        {
+            return Err("Prise occupee");
+        }
+        Ok(())
+    }
+
+    fn validate_link_shape(&self, a: &End, b: &End) -> Result<(), &'static str> {
         let first = self.socket(a).ok_or("Prise inconnue")?;
         let second = self.socket(b).ok_or("Prise inconnue")?;
         if a.is_front() != b.is_front() {
@@ -569,12 +570,6 @@ impl Document {
         }
         if a == b {
             return Err("Meme prise");
-        }
-        if [a, b]
-            .iter()
-            .any(|e| self.attached(e).is_some_and(|id| Some(id) != except))
-        {
-            return Err("Prise occupee");
         }
         if first.role == second.role && matches!(first.role, Role::Input | Role::Output) {
             return Err("Roles incompatibles");
@@ -587,12 +582,26 @@ impl Document {
         }
         if let Some(id) = self.attached(from) {
             let c = &self.cables[&id];
-            let other = if c.a == *from { &c.b } else { &c.a };
             let termination = c.termination_at(from).unwrap();
             if from == to {
                 return Err("Prise d'origine");
             }
-            self.validate_link(other, to, Some(id))?;
+            if c.insert_y.is_some() {
+                if c.ends().any(|e| e == to) || self.occupied(to) {
+                    return Err("Prise occupee");
+                }
+                let position = if &c.a == from {
+                    InsertTerminal::Insert
+                } else if &c.b == from {
+                    InsertTerminal::Send
+                } else {
+                    InsertTerminal::Return
+                };
+                self.validate_insert_terminal(to, position)?;
+            } else {
+                let other = if c.a == *from { &c.b } else { &c.a };
+                self.validate_link(other, to, Some(id))?;
+            }
             if !termination.fits(self.socket(to).unwrap()) {
                 return Err("Fiche differente");
             }
@@ -608,6 +617,7 @@ impl Document {
 
             Ok(id)
         } else {
+            self.ensure_cable_ids(1)?;
             Ok(self.insert(from.clone(), to))
         }
     }
@@ -617,30 +627,9 @@ impl Document {
         send: End,
         return_end: End,
     ) -> Result<u32, &'static str> {
-        let insert_socket = self.socket(&insert).ok_or("Prise inconnue")?;
-        let send_socket = self.socket(&send).ok_or("Prise inconnue")?;
-        let return_socket = self.socket(&return_end).ok_or("Prise inconnue")?;
-        if insert_socket.role != Role::Insert
-            || insert_socket.connector_kind() != ConnectorKind::Trs
-        {
-            return Err("Insert TRS requis");
-        }
-        if send_socket.role != Role::Input || return_socket.role != Role::Output {
-            return Err("Send vers entree et Return depuis sortie requis");
-        }
-        if [Plug::Ts, Plug::Ts]
-            .into_iter()
-            .zip([send_socket, return_socket])
-            .any(|(plug, socket)| {
-                !Termination {
-                    plug,
-                    evidence: Evidence::Confirmed,
-                }
-                .fits(socket)
-            })
-        {
-            return Err("Fiche TS incompatible");
-        }
+        self.validate_insert_terminal(&insert, InsertTerminal::Insert)?;
+        self.validate_insert_terminal(&send, InsertTerminal::Send)?;
+        self.validate_insert_terminal(&return_end, InsertTerminal::Return)?;
         if insert == send || insert == return_end || send == return_end {
             return Err("Prises distinctes requises");
         }
@@ -650,6 +639,7 @@ impl Document {
         {
             return Err("Prise occupee");
         }
+        self.ensure_cable_ids(1)?;
         self.next += 1;
         let confirmed = |plug| Termination {
             plug,
@@ -674,13 +664,53 @@ impl Document {
         );
         Ok(self.next)
     }
+    pub fn validate_insert_terminal(
+        &self,
+        end: &End,
+        position: InsertTerminal,
+    ) -> Result<(), &'static str> {
+        if end.is_front() {
+            return Err("Insert Y reserve aux prises arriere");
+        }
+        let socket = self.socket(end).ok_or("Prise inconnue")?;
+        let kind = socket.connector_kind();
+        if matches!(position, InsertTerminal::Insert) {
+            return if socket.role == Role::Insert && kind == ConnectorKind::Trs {
+                Ok(())
+            } else {
+                Err("Insert TRS requis")
+            };
+        }
+        if !matches!(kind, ConnectorKind::Ts | ConnectorKind::Trs) {
+            return Err("Fiche TS incompatible");
+        }
+        match (position, socket.role) {
+            (_, Role::Passive)
+            | (InsertTerminal::Send, Role::Input)
+            | (InsertTerminal::Return, Role::Output) => Ok(()),
+            (InsertTerminal::Send, _) => Err("Send : choisir une entree ou une prise passive"),
+            _ => Err("Return : choisir une sortie ou une prise passive"),
+        }
+    }
+
+    pub fn jack_warning(&self, id: u32) -> bool {
+        self.cables.get(&id).is_some_and(|cable| {
+            cable.ends().any(|end| {
+                cable
+                    .termination_at(end)
+                    .zip(self.socket(end))
+                    .is_some_and(|(plug, socket)| plug.mono_in_trs(socket))
+            })
+        })
+    }
     pub fn plan_range(
         &self,
         src: &[End],
         start: &End,
         skip: bool,
     ) -> Result<(Vec<End>, usize), &'static str> {
-        if src.is_empty() || !start.unit.is_bay() {
+        let pairs = self.patch_pairs(start.unit);
+        if src.is_empty() || pairs == 0 {
             return Err("Choisir une rangee de patchbay");
         }
         let (row, n) = start
@@ -691,19 +721,29 @@ impl Document {
             return Err("Rangee arriere requise");
         }
         let first: usize = n.parse().map_err(|_| "Numero de prise invalide")?;
-        if !(1..=24).contains(&first) {
+        if !(1..=pairs).contains(&first) {
             return Err("Numero de prise invalide");
         }
         let origin = &src[0];
         let first_source = self.socket(origin).ok_or("Prise inconnue")?;
-        if origin.unit.is_bay() {
-            return Err("Choisir un groupe hardware");
+        if origin.is_front() {
+            return Err("Prises arriere requises");
         }
+        let source_row = self
+            .is_bay(origin.unit)
+            .then(|| origin.socket.rsplit_once('-').map(|(row, _)| row))
+            .flatten();
         let mut ordered = self
             .device(origin.unit)
+            .ok_or("Appareil absent")?
             .sockets
             .iter()
-            .filter(|s| s.group == first_source.group && s.role == first_source.role);
+            .filter(|s| {
+                s.group == first_source.group
+                    && s.role == first_source.role
+                    && source_row
+                        .is_none_or(|row| s.id.rsplit_once('-').is_some_and(|(own, _)| own == row))
+            });
         for source in src {
             if source.unit != origin.unit || !ordered.any(|s| s.id == source.socket) {
                 return Err("Selectionner un groupe dans son ordre physique");
@@ -711,16 +751,20 @@ impl Document {
         }
         let mut dest = Vec::new();
         let mut skipped = 0;
-        for i in first..=24 {
+        for i in first..=pairs {
             let e = End::new(start.unit, format!("{row}-{i}"));
             if self.occupied(&e) && skip {
                 skipped += 1;
                 continue;
             }
-            let source = &src[dest.len()];
-            self.validate_link(source, &e, None)?;
             dest.push(e);
             if dest.len() == src.len() {
+                if src.iter().any(|source| dest.contains(source)) {
+                    return Err("Les prises de depart et d'arrivee se recouvrent");
+                }
+                for (source, target) in src.iter().zip(&dest) {
+                    self.validate_link(source, target, None)?;
+                }
                 return Ok((dest, skipped));
             }
         }
@@ -733,6 +777,7 @@ impl Document {
         skip: bool,
     ) -> Result<Vec<u32>, &'static str> {
         let (dest, _) = self.plan_range(src, start, skip)?;
+        self.ensure_cable_ids(src.len())?;
         Ok(src
             .iter()
             .cloned()
@@ -745,7 +790,7 @@ impl Document {
 #[cfg(test)]
 #[test]
 fn samson_normal_continuity_follows_front_occupancy() {
-    let bay = UnitId::from("PB-01");
+    let bay = crate::document::reference_unit("PB-01");
     for (mode, expected) in [
         (NormalMode::Thru, [false, false, false, false]),
         (NormalMode::HalfNormal, [true, true, false, false]),
@@ -759,7 +804,10 @@ fn samson_normal_continuity_follows_front_occupancy() {
                 if mask & (1 << bit) != 0 {
                     doc.connect(
                         End::new(bay, format!("front-{row}-1")),
-                        End::new("PB-02", format!("front-{row}-24")),
+                        End::new(
+                            crate::document::reference_unit("PB-02"),
+                            format!("front-{row}-24"),
+                        ),
                     )
                     .unwrap();
                 }
@@ -777,7 +825,7 @@ mod tests {
         let mut d = Document::studio();
         assert_eq!(d.cables.len(), 82);
         for u in d.units() {
-            let dev = d.device(u);
+            let dev = d.device(u).unwrap();
             assert_eq!(
                 dev.sockets.len(),
                 dev.sockets
@@ -787,8 +835,14 @@ mod tests {
                     .len()
             );
         }
-        assert_eq!(d.device("PB-01").sockets.len(), 96);
-        let cr = d.device("CR1604");
+        assert_eq!(
+            d.device(crate::document::reference_unit("PB-01"))
+                .unwrap()
+                .sockets
+                .len(),
+            96
+        );
+        let cr = d.device(crate::document::reference_unit("CR1604")).unwrap();
         assert_eq!(cr.sockets.len(), 53);
         assert_eq!(cr.relations.len(), 96);
         assert!(cr
@@ -804,15 +858,28 @@ mod tests {
             .iter()
             .any(|r| r.from == "return4L" && r.to == "mainR"));
         cr.validate().unwrap();
-        let a = End::new("PB-01", "rear-top-2");
+        let a = End::new(crate::document::reference_unit("PB-01"), "rear-top-2");
         let id = d
-            .connect(a.clone(), End::new("CR1604", "return1L"))
+            .connect(
+                a.clone(),
+                End::new(crate::document::reference_unit("CR1604"), "return1L"),
+            )
             .unwrap();
         assert!(d
-            .connect(a.clone(), End::new("CR1604", "return1R"))
+            .connect(
+                a.clone(),
+                End::new(crate::document::reference_unit("CR1604"), "return1R")
+            )
             .is_err());
         d.cables.remove(&id);
-        assert!(d.connect(a, End::new("CR1604", "return1R")).unwrap() > id);
+        assert!(
+            d.connect(
+                a,
+                End::new(crate::document::reference_unit("CR1604"), "return1R")
+            )
+            .unwrap()
+                > id
+        );
     }
 
     #[test]
@@ -827,7 +894,7 @@ mod tests {
             ConnectorKind::Rca
         );
         assert_eq!(ConnectorKind::from_name("Jack 1/4"), ConnectorKind::Unknown);
-        let socket = |unit: &'static str, id: &str| d.socket(&End::new(unit, id)).unwrap();
+        let socket = |unit: &str, id: &str| d.socket(&End::new(reference_unit(unit), id)).unwrap();
         assert_eq!(
             Termination::inferred(socket("DL241", "in1")),
             Termination {
@@ -849,7 +916,7 @@ mod tests {
         );
         let rca = d
             .units()
-            .flat_map(|unit| d.device(unit).sockets.iter())
+            .flat_map(|unit| d.device(unit).unwrap().sockets.iter())
             .find(|socket| socket.connector.starts_with("RCA"))
             .unwrap();
         assert_eq!(
@@ -868,14 +935,15 @@ mod tests {
             Evidence::Confirmed
         );
 
-        let from = End::new("DL241", "in1");
+        let from = End::new(crate::document::reference_unit("DL241"), "in1");
         let id = d.attached(&from).unwrap();
-        let compatible = End::new("PRE73", "in2");
+        let compatible = End::new(crate::document::reference_unit("PRE73"), "in2");
         assert!(d.validate_drop(&from, &compatible).is_ok());
         let incompatible = d
             .units()
             .flat_map(|unit| {
                 d.device(unit)
+                    .unwrap()
                     .sockets
                     .iter()
                     .filter(|socket| socket.connector == "XLRM")
@@ -895,9 +963,9 @@ mod tests {
     #[test]
     fn insert_y_is_one_physical_cable_with_two_logical_paths() {
         let mut d = Document::studio();
-        let insert = End::new("CR1604", "busL");
-        let send = End::new("MICROVERB", "in1");
-        let return_end = End::new("MICROVERB", "out1");
+        let insert = End::new(crate::document::reference_unit("CR1604"), "busL");
+        let send = End::new(crate::document::reference_unit("MICROVERB"), "in1");
+        let return_end = End::new(crate::document::reference_unit("MICROVERB"), "out1");
         let id = d
             .connect_insert_y(insert.clone(), send.clone(), return_end.clone())
             .unwrap();
@@ -918,14 +986,22 @@ mod tests {
         assert_eq!(paths[1].to, &insert);
         assert_eq!(paths[1].conductor, InsertConductor::RingReturn);
 
-        let replacement = End::new("MICROVERB", "out2");
+        let replacement = End::new(crate::document::reference_unit("MICROVERB"), "out2");
         d.drop_end(&return_end, replacement.clone()).unwrap();
         assert_eq!(d.attached(&replacement), Some(id));
+        d.drop_end(
+            &replacement,
+            End::new(crate::document::reference_unit("PRE73"), "out1"),
+        )
+        .unwrap();
+        assert!(d.jack_warning(id));
         let before = d.cables.clone();
-        assert_eq!(
-            d.drop_end(&replacement, End::new("PRE73", "out1")),
-            Err("Fiche differente")
-        );
+        assert!(d
+            .drop_end(
+                &send,
+                End::new(crate::document::reference_unit("MICROVERB"), "out2")
+            )
+            .is_err());
         assert_eq!(d.cables, before);
     }
 
@@ -936,12 +1012,12 @@ mod tests {
             .cables
             .values()
             .flat_map(|cable| cable.ends())
-            .find(|end| end.unit.is_bay())
+            .find(|end| d.is_bay(end.unit))
             .unwrap()
             .clone();
         let automatic = d.patch_label(&end).unwrap();
         assert!(automatic.automatic);
-        assert!(automatic.label.starts_with(automatic.peer.model));
+        assert!(automatic.label.starts_with(d.alias(automatic.peer)));
         assert!(!automatic.group.is_empty());
         d.patch_label_overrides.insert(
             end.clone(),

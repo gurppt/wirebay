@@ -1,0 +1,353 @@
+use crate::app::Menu;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub const SHIFT: u8 = 1;
+pub const CTRL: u8 = 2;
+pub const ALT: u8 = 4;
+pub const SUPER: u8 = 8;
+pub const ESC: u32 = 0xff1b;
+pub const F10: u32 = 0xffc7;
+pub const ENTER: u32 = 0xff0d;
+
+pub fn config_directory() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|path| PathBuf::from(path).join(".config")))
+        .map(|path| path.join("wirebay"))
+}
+
+pub fn character(sym: u32) -> Option<char> {
+    let value = match sym {
+        0x20..=0xff => sym,
+        0x13bc => 0x152, // Œ des claviers X11 historiques
+        0x13bd => 0x153,
+        0xffb0..=0xffb9 => sym - 0xffb0 + u32::from(b'0'),
+        0x01000000..=0x0110ffff => sym & 0x00ffffff,
+        _ => return None,
+    };
+    char::from_u32(value).filter(|ch| !ch.is_control())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chord {
+    key: u32,
+    modifiers: u8,
+}
+
+impl Chord {
+    pub const fn new(key: u32, modifiers: u8) -> Self {
+        Self { key, modifiers }
+    }
+
+    pub fn from_event(base: u32, shifted: u32, modifiers: u8) -> Self {
+        if modifiers == SHIFT && (b'1' as u32..=b'9' as u32).contains(&shifted) && base != shifted {
+            return Self::new(shifted, 0);
+        }
+        let key = match base {
+            0xff8d => ENTER,
+            0xffb0..=0xffb9 => base - 0xffb0 + b'0' as u32,
+            0x41..=0x5a => base + 32,
+            _ => base,
+        };
+        Self::new(key, modifiers)
+    }
+
+    pub fn key(self) -> u32 {
+        self.key
+    }
+
+    pub fn modifiers(self) -> u8 {
+        self.modifiers
+    }
+
+    fn assignable(self) -> bool {
+        self.modifiers <= 15
+            && !matches!(self.key, ESC | F10)
+            && (character(self.key).is_some()
+                || matches!(self.key,
+                0xff08 | 0xff09 | ENTER | 0xffff | 0xff50..=0xff57 | 0xff63 | 0xffbe..=0xffe0))
+    }
+
+    pub fn label(self) -> String {
+        let mut label = String::new();
+        for (mask, prefix) in [
+            (CTRL, "Ctrl+"),
+            (ALT, "Alt+"),
+            (SHIFT, "Maj+"),
+            (SUPER, "Super+"),
+        ] {
+            if self.modifiers & mask != 0 {
+                label.push_str(prefix);
+            }
+        }
+        let key = match self.key {
+            ESC => "Echap",
+            ENTER => "Entree",
+            0xff08 => "Retour",
+            0xff09 => "Tab",
+            0xffff => "Suppr",
+            0xff50 => "Debut",
+            0xff57 => "Fin",
+            0xff63 => "Inser",
+            0xff51 => "Gauche",
+            0xff52 => "Haut",
+            0xff53 => "Droite",
+            0xff54 => "Bas",
+            0xff55 => "Page prec.",
+            0xff56 => "Page suiv.",
+            32 => "Espace",
+            0xffbe..=0xffe0 => return format!("{label}F{}", self.key - 0xffbd),
+            key => {
+                if let Some(ch) = character(key) {
+                    label.extend(ch.to_uppercase());
+                    return label;
+                }
+                "?"
+            }
+        };
+        label.push_str(key);
+        label
+    }
+}
+
+macro_rules! commands {
+    ($( $name:ident => ($section:literal, $label:literal, $binding:expr); )*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Command { $( $name, )* }
+
+        impl Command {
+            pub const ALL: &'static [Self] = &[$(Self::$name,)*];
+            pub fn label(self) -> &'static str { match self { $(Self::$name => $label,)* } }
+            pub fn section(self) -> &'static str { match self { $(Self::$name => $section,)* } }
+            pub fn default_chord(self) -> Option<Chord> { match self { $(Self::$name => $binding,)* } }
+        }
+    };
+}
+commands! {
+    Catalog => ("Fichier", "Bibliotheque", Some(Chord::new(0xff63, 0)));
+    Shortcuts => ("Fichier", "Raccourcis clavier", Some(Chord::new(b'k' as u32, CTRL)));
+    About => ("Fichier", "À propos de Wirebay", None);
+    OpenProject => ("Fichier", "Ouvrir une installation…", None);
+    SaveProject => ("Fichier", "Enregistrer", None);
+    SaveProjectAs => ("Fichier", "Enregistrer sous…", None);
+    Quit => ("Fichier", "Quitter", None);
+    Undo => ("Edition", "Annuler", Some(Chord::new(b'z' as u32, CTRL)));
+    Redo => ("Edition", "Retablir", Some(Chord::new(b'z' as u32, CTRL | SHIFT)));
+    Delete => ("Edition", "Supprimer la selection", Some(Chord::new(0xffff, 0)));
+    NewModule => ("Module", "Nouveau module", None);
+    NewPatchbay => ("Module", "Ajouter une patchbay TRS", None);
+    EditModule => ("Module", "Editer le module", Some(Chord::new(0xffbf, 0)));
+    EditRouting => ("Module", "Routage interne", None);
+    RenameModule => ("Module", "Renommer le module", None);
+    Duplicate => ("Module", "Dupliquer le module", Some(Chord::new(b'd' as u32, CTRL)));
+    SaveModel => ("Module", "Enregistrer comme modele", None);
+    ModuleMenu => ("Module", "Ouvrir le menu Module", Some(Chord::new(b'm' as u32, ALT)));
+    CycleColor => ("Module", "Couleur de module suivante", Some(Chord::new(b'c' as u32, 0)));
+    CableProps => ("Cablage", "Proprietes des cordons", Some(Chord::new(0xffc0, 0)));
+    Inventory => ("Inventaire", "Inventaire et stock", None);
+    EditPatchLabel => ("Inventaire", "Éditer l’étiquette visée", None);
+    ExportStikbay => ("Inventaire", "Exporter les étiquettes Stikbay", None);
+    ExportCsv => ("Inventaire", "Exporter le câblage CSV", None);
+    EditMultipair => ("Cablage", "Assembler / éditer un multipaire", None);
+    ListMultipairs => ("Inventaire", "Multipaires physiques", None);
+    PatchPresets => ("Cablage", "Presets de façade", None);
+    InsertY => ("Cablage", "Creer un insert en Y", Some(Chord::new(b'y' as u32, 0)));
+    ConnectTo => ("Cablage", "Connecter a une adresse", Some(Chord::new(b'j' as u32, 0)));
+    RangePolicy => ("Cablage", "Plage libre / contigue", Some(Chord::new(b'g' as u32, 0)));
+    CommitRange => ("Cablage", "Valider la plage", Some(Chord::new(ENTER, 0)));
+    CableColor1 => ("Cablage", "Couleur turquoise", Some(Chord::new(b'1' as u32, 0)));
+    CableColor2 => ("Cablage", "Couleur violette", Some(Chord::new(b'2' as u32, 0)));
+    CableColor3 => ("Cablage", "Couleur bleue", Some(Chord::new(b'3' as u32, 0)));
+    CableColor4 => ("Cablage", "Couleur ambre", Some(Chord::new(b'4' as u32, 0)));
+    Overview => ("Vue", "Vue globale", Some(Chord::new(b'f' as u32, 0)));
+    ToggleLinks => ("Vue", "Afficher / masquer les liens", Some(Chord::new(b'l' as u32, 0)));
+    ToggleConnectorIcons => ("Vue", "Icônes de connectique", None);
+    Rear => ("Vue", "Arriere", None);
+    Front => ("Vue", "Facades de patchbay", None);
+    Rotate => ("Vue", "Pivoter le module", Some(Chord::new(b'r' as u32, 0)));
+    Split => ("Vue", "Basculer le split", None);
+    SplitSide => ("Vue", "Split cote a cote", None);
+    SplitStack => ("Vue", "Split haut / bas", None);
+    AddSignalSource => ("Simulation", "Ajouter une source factice", None);
+    AddQuadSource => ("Simulation", "Ajouter une source 4 voies", None);
+    ToggleSignalSource => ("Simulation", "Activer / retirer la sortie visee", Some(Chord::new(b's' as u32, 0)));
+    ToggleSignal => ("Simulation", "Demarrer / arreter la simulation", Some(Chord::new(b's' as u32, SHIFT)));
+    AnimateSignal => ("Simulation", "Animer les signaux Front", None);
+    ClearSignalSources => ("Simulation", "Effacer les sources", None);
+    PathTests => ("Simulation", "Tests de trajet", None);
+}
+
+use Command::*;
+
+pub fn menu_entries(menu: Menu) -> &'static [Command] {
+    match menu {
+        Menu::File => &[
+            Catalog,
+            Shortcuts,
+            OpenProject,
+            SaveProject,
+            SaveProjectAs,
+            About,
+            Quit,
+        ],
+        Menu::Edit => &[Undo, Redo, Delete, CableProps],
+        Menu::Module => &[
+            Catalog,
+            NewModule,
+            EditModule,
+            RenameModule,
+            Duplicate,
+            SaveModel,
+            CycleColor,
+            NewPatchbay,
+        ],
+        Menu::Cable => &[
+            CableProps,
+            InsertY,
+            ConnectTo,
+            RangePolicy,
+            CommitRange,
+            CableColor1,
+            CableColor2,
+            CableColor3,
+            CableColor4,
+            PatchPresets,
+            EditMultipair,
+        ],
+        Menu::View => &[
+            Overview,
+            Rear,
+            Front,
+            Rotate,
+            SplitSide,
+            SplitStack,
+            ToggleLinks,
+            ToggleConnectorIcons,
+        ],
+        Menu::Simulation => &[
+            AddSignalSource,
+            ToggleSignalSource,
+            ToggleSignal,
+            ClearSignalSources,
+            PathTests,
+            AnimateSignal,
+            AddQuadSource,
+        ],
+        Menu::Inventory => &[
+            Inventory,
+            CableProps,
+            ExportCsv,
+            ExportStikbay,
+            EditPatchLabel,
+            ListMultipairs,
+        ],
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Keymap(BTreeMap<Command, Option<Chord>>);
+
+#[derive(Serialize, Deserialize)]
+struct Profile {
+    version: u8,
+    bindings: BTreeMap<Command, Option<Chord>>,
+}
+
+impl Keymap {
+    pub fn chord(&self, command: Command) -> Option<Chord> {
+        self.0
+            .get(&command)
+            .copied()
+            .unwrap_or_else(|| command.default_chord())
+    }
+
+    pub fn lookup(&self, chord: Chord) -> Option<Command> {
+        Command::ALL
+            .iter()
+            .copied()
+            .find(|&command| self.chord(command) == Some(chord))
+    }
+
+    pub fn set(&mut self, command: Command, chord: Option<Chord>) {
+        if command.default_chord() == chord {
+            self.0.remove(&command);
+        } else {
+            self.0.insert(command, chord);
+        }
+    }
+
+    pub fn stage(&self, command: Command, chord: Chord) -> Result<Option<Command>, &'static str> {
+        if !chord.assignable() {
+            return Err("Touche reservee ou non prise en charge");
+        }
+        Ok(self.lookup(chord).filter(|&other| other != command))
+    }
+
+    pub fn config_path() -> Option<PathBuf> {
+        config_directory().map(|path| path.join("shortcuts.json"))
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        use std::io::Read;
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut bytes = Vec::new();
+        file.take(32_769)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 32_768 {
+            return Err("Fichier de raccourcis trop volumineux".into());
+        }
+        let p: Profile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if p.version != 1 {
+            return Err("Version de raccourcis inconnue".into());
+        }
+        let map = Self(p.bindings);
+        let mut seen = Vec::new();
+        for &command in Command::ALL {
+            if let Some(chord) = map.chord(command) {
+                if !chord.assignable() || seen.contains(&chord) {
+                    return Err("Raccourci reserve ou conflit dans les preferences".into());
+                }
+                seen.push(chord);
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let dir = path.parent().ok_or("Dossier des preferences inconnu")?;
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let data = serde_json::to_vec_pretty(&Profile {
+            version: 1,
+            bindings: self.0.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let result = file.write_all(&data).and_then(|_| file.sync_all());
+        drop(file);
+        let result = result.and_then(|_| fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result.map_err(|e| e.to_string())
+    }
+}

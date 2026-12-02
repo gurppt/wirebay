@@ -1,74 +1,12 @@
 //! Explicit, versioned user copies. Opening a studio never silently reloads a model.
-use crate::document::{Definition, Role, Socket};
+use crate::document::Definition;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
 };
 
-impl Definition {
-    pub fn validate(&self) -> Result<(), String> {
-        let text = |s: &str| !s.trim().is_empty() && s.bytes().all(|b| (32..127).contains(&b));
-        if !text(&self.name) {
-            return Err("Nom de modele vide ou non affichable".into());
-        }
-        let mut ids = BTreeSet::new();
-        for p in &self.sockets {
-            if !text(&p.id) || p.id.starts_with("front-") || !ids.insert(&p.id) {
-                return Err("Identifiant de prise invalide ou duplique".into());
-            }
-            if ![&p.group, &p.label, &p.connector]
-                .into_iter()
-                .all(|s| text(s))
-            {
-                return Err("Groupe, label ou connecteur invalide".into());
-            }
-        }
-        let mut paths = BTreeSet::new();
-        for r in &self.relations {
-            self.check_relation(r)?;
-            if !paths.insert((&r.from, &r.to)) {
-                return Err("Chemin interne duplique".into());
-            }
-        }
-        Ok(())
-    }
-    pub fn add_series(
-        &mut self,
-        group: &str,
-        count: usize,
-        role: Role,
-        connector: &str,
-    ) -> Result<(), String> {
-        if group.trim().is_empty() || count == 0 || count > 256 {
-            return Err("Saisir un groupe et 1 a 256 prises par operation".into());
-        }
-        let last = self
-            .sockets
-            .iter()
-            .filter_map(|s| s.id.strip_prefix("user-")?.parse::<u32>().ok())
-            .max()
-            .unwrap_or(0)
-            .max(self.last_socket_serial);
-        let end = last
-            .checked_add(count as u32)
-            .ok_or("Numerotation des prises epuisee")?;
-        for i in 1..=count {
-            let id = format!("user-{}", last + i as u32);
-            self.sockets.push(Socket {
-                id,
-                label: format!("{group} {i:02}"),
-                group: group.into(),
-                connector: connector.into(),
-                role,
-            });
-        }
-        self.last_socket_serial = end;
-        Ok(())
-    }
-}
 #[derive(Serialize, Deserialize)]
 struct Entry {
     schema_version: u32,
@@ -147,11 +85,12 @@ pub fn save(path: &Path, unit: &str, def: &Definition) -> Result<(), String> {
 }
 pub fn load(path: &Path, unit: &str) -> Result<Definition, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
-    let entry: Entry =
+    let mut entry: Entry =
         serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
     if entry.schema_version != 1 || entry.model != unit {
         return Err("Version ou modele incompatible".into());
     }
+    entry.definition.upgrade_original_inserts();
     entry.definition.validate()?;
     Ok(entry.definition)
 }
@@ -167,11 +106,13 @@ mod tests {
     #[test]
     fn local_copy_roundtrip_rejects_bad_schema_without_touching_studio() {
         let mut a = App::new(1000, 532);
-        let u = "DL241";
-        let mut d = a.doc.device(u).clone();
+        let key = "DL241";
+        let u = crate::document::reference_unit(key);
+        let mut d = a.doc.device(u).unwrap().clone();
         let endpoints = a.doc.cables.clone();
-        let width = a.layout.blocks[&u.into()].size.x;
-        d.add_series("AUX RETURN", 8, Role::Input, "TRS").unwrap();
+        let width = a.layout.blocks[&u].size.x;
+        d.add_series("AUX RETURN", 8, crate::document::Role::Input, "TRS")
+            .unwrap();
         let e = End::new(u, "in1");
         d.sockets
             .iter_mut()
@@ -180,40 +121,61 @@ mod tests {
             .label = "LINE SOURCE A".into();
         let file =
             std::env::temp_dir().join(format!("wirebay-model-test-{}.json", std::process::id()));
-        save(&file, u, &d).unwrap();
-        let restored = load(&file, u).unwrap();
+        save(&file, key, &d).unwrap();
+        let restored = load(&file, key).unwrap();
         assert!(load(&file, "3630").is_err());
         let mut corrupt = restored.clone();
         corrupt.sockets.retain(|s| s.id != "in1");
         assert!(a.doc.apply_definition(u, corrupt).is_err());
         a.doc.apply_definition(u, restored).unwrap();
-        a.layout.rebuild_device(&a.doc, u.into());
-        assert!(a.layout.blocks[&u.into()].size.x > width);
+        a.layout.rebuild_device(&a.doc, u);
+        assert!(a.layout.blocks[&u].size.x > width);
         assert_eq!(a.doc.socket(&e).unwrap().label, "LINE SOURCE A");
         assert_eq!(a.doc.cables, endpoints);
-        assert_eq!(Document::studio().device(u).sockets.len(), 4);
+        assert_eq!(Document::studio().device(u).unwrap().sockets.len(), 4);
         fs::write(&file, b"{\"schema_version\":99}").unwrap();
-        assert!(load(&file, u).is_err());
+        assert!(load(&file, key).is_err());
         fs::remove_file(file).unwrap();
     }
     #[test]
     fn editor_discards_draft_and_applies_once() {
         let mut a = App::new(1000, 532);
-        a.focus("DL241");
+        a.focus(crate::document::reference_unit("DL241"));
         a.open_editor();
         let controls = a.height - 95;
         a.press(1, p(190., controls as f64), false, false);
         a.press(1, p(680., controls as f64), false, false);
-        assert_eq!(a.doc.device("DL241").sockets.len(), 4);
+        assert_eq!(
+            a.doc
+                .device(crate::document::reference_unit("DL241"))
+                .unwrap()
+                .sockets
+                .len(),
+            4
+        );
         a.editor_press(1, 970, 18, false, false);
         assert!(a.editor.is_none());
-        assert_eq!(a.doc.device("DL241").sockets.len(), 4);
+        assert_eq!(
+            a.doc
+                .device(crate::document::reference_unit("DL241"))
+                .unwrap()
+                .sockets
+                .len(),
+            4
+        );
         a.open_editor();
         a.editor_press(1, 190, controls, false, false);
         a.editor_press(1, 680, controls, false, false);
         a.editor_press(1, 100, 55, false, false);
         a.editor_press(1, 700, a.height - 65, false, false);
         assert!(a.editor.is_none());
-        assert_eq!(a.doc.device("DL241").sockets.len(), 12);
+        assert_eq!(
+            a.doc
+                .device(crate::document::reference_unit("DL241"))
+                .unwrap()
+                .sockets
+                .len(),
+            12
+        );
     }
 }

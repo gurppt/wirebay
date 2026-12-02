@@ -1,66 +1,7 @@
-//! Declarative internal paths for ordinary input/output terminals. Simulation consumes these in M5.
+//! Presentation and interactions for declarative paths.
 use crate::document::{Definition, Role};
-use serde::{Deserialize, Serialize};
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Behavior {
-    Through,
-    Split,
-    Mix,
-    Switch,
-    Control,
-}
-impl Behavior {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Through => Self::Split,
-            Self::Split => Self::Mix,
-            Self::Mix => Self::Switch,
-            Self::Switch => Self::Control,
-            Self::Control => Self::Through,
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Through => "Passage",
-            Self::Split => "Derivation",
-            Self::Mix => "Mixage",
-            Self::Switch => "Route commutable",
-            Self::Control => "Controle (sans audio)",
-        }
-    }
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Relation {
-    pub from: String,
-    pub to: String,
-    pub behavior: Behavior,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub condition: String,
-    #[serde(default)]
-    pub enabled: bool,
-}
-impl Definition {
-    pub fn check_relation(&self, r: &Relation) -> Result<(), String> {
-        for (id, role) in [(&r.from, Role::Input), (&r.to, Role::Output)] {
-            if !self.sockets.iter().any(|s| &s.id == id && s.role == role) {
-                return Err(format!("Terminal incompatible ou absent : {id}"));
-            }
-        }
-        Ok(())
-    }
-    pub fn add_relation(&mut self, r: Relation) -> Result<(), String> {
-        self.check_relation(&r)?;
-        if self
-            .relations
-            .iter()
-            .any(|other| other.from == r.from && other.to == r.to)
-        {
-            return Err("Ce chemin existe deja".into());
-        }
-        self.relations.push(r);
-        Ok(())
-    }
-}
+pub use wirebay::model_relation::Behavior;
+use wirebay::model_relation::Relation;
 #[derive(Clone, Copy, PartialEq)]
 pub enum RelationPage {
     List,
@@ -181,7 +122,10 @@ mod tests {
     #[test]
     fn internal_path_menu_preserves_terminal_keys_across_rename_and_reload() {
         let doc = Document::studio();
-        let mut model = doc.device("DL241").clone();
+        let mut model = doc
+            .device(crate::document::reference_unit("DL241"))
+            .unwrap()
+            .clone();
         let mut menu = RelationEditor::default();
         for action in [0, 1] {
             menu.action(&mut model, action).unwrap();
@@ -211,6 +155,10 @@ mod tests {
         assert!(loaded.relations.is_empty());
         model.sockets.retain(|p| p.id != r.from);
         assert!(model.validate().is_err());
-        assert!(doc.device("DL241").relations.is_empty());
+        assert!(doc
+            .device(crate::document::reference_unit("DL241"))
+            .unwrap()
+            .relations
+            .is_empty());
     }
 }

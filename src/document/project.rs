@@ -1,0 +1,581 @@
+//! A versioned studio snapshot. File data is validated before it becomes a document.
+use super::{
+    inventory::CableSpec, multipair::Multipair, rows, Cable, ConnectorKind, Document, End,
+    InsertTerminal, NormalMode, PatchLabelOverride, PatchState, Role,
+};
+use crate::{
+    instance::{Instance, UnitId, UnitKind},
+    simulation::{PathTest, Terminal},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    hash::{DefaultHasher, Hasher},
+    io::{self, Read, Write},
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const VERSION: u32 = 3;
+const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+pub const MODULE_COLOR_COUNT: usize = 10;
+
+pub struct Project {
+    pub document: Document,
+    pub sources: Vec<Terminal>,
+    pub tests: Vec<PathTest>,
+    pub layout: ProjectLayout,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Placement {
+    pub position: [f64; 2],
+    pub horizontal: bool,
+    pub color: Option<usize>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct CameraState {
+    pub origin: [f64; 2],
+    pub zoom: f64,
+    pub auto_fit: bool,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum ProjectFace {
+    #[default]
+    Rear,
+    Front,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum ProjectSplit {
+    #[default]
+    SideBySide,
+    Stacked,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectLayout {
+    #[serde(with = "rows")]
+    pub rear: BTreeMap<UnitId, Placement>,
+    #[serde(with = "rows")]
+    pub front: BTreeMap<UnitId, [f64; 2]>,
+    pub face: ProjectFace,
+    pub split: Option<ProjectSplit>,
+    pub last_split: ProjectSplit,
+    pub split_ratio: f64,
+    pub rear_camera: Option<CameraState>,
+    pub front_camera: Option<CameraState>,
+    pub show_rear_links: bool,
+    pub show_connector_icons: bool,
+}
+
+impl Default for ProjectLayout {
+    fn default() -> Self {
+        Self {
+            rear: BTreeMap::new(),
+            front: BTreeMap::new(),
+            face: ProjectFace::Rear,
+            split: None,
+            last_split: ProjectSplit::default(),
+            split_ratio: 0.5,
+            rear_camera: None,
+            front_camera: None,
+            show_rear_links: true,
+            show_connector_icons: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    schema_version: u32,
+    #[serde(with = "rows")]
+    instances: BTreeMap<UnitId, Instance>,
+    #[serde(with = "rows")]
+    cables: BTreeMap<u32, Cable>,
+    #[serde(with = "rows")]
+    normal_modes: BTreeMap<(UnitId, usize), NormalMode>,
+    #[serde(with = "rows")]
+    labels: BTreeMap<End, PatchLabelOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "rows")]
+    presets: BTreeMap<String, PatchState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "rows")]
+    stock: BTreeMap<CableSpec, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "rows")]
+    multipairs: BTreeMap<u32, Multipair>,
+    #[serde(default)]
+    last_multipair: u32,
+    last_instance: u32,
+    last_patchbay: u32,
+    last_cable: u32,
+    sources: Vec<Terminal>,
+    tests: Vec<PathTest>,
+    #[serde(default)]
+    layout: ProjectLayout,
+}
+
+impl From<&Project> for Stored {
+    fn from(project: &Project) -> Self {
+        let doc = &project.document;
+        Self {
+            schema_version: VERSION,
+            instances: doc.instances.clone(),
+            cables: doc.cables.clone(),
+            normal_modes: doc.normal_modes.clone(),
+            labels: doc.patch_label_overrides.clone(),
+            presets: doc.presets.clone(),
+            stock: doc.stock.clone(),
+            multipairs: doc.multipairs.clone(),
+            last_multipair: doc.last_multipair,
+            last_instance: doc.next_unit,
+            last_patchbay: doc.next_bay,
+            last_cable: doc.next,
+            sources: project.sources.clone(),
+            tests: project.tests.clone(),
+            layout: project.layout.clone(),
+        }
+    }
+}
+
+impl Project {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let mut bytes = Vec::new();
+        File::open(path)
+            .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("Fichier d’installation trop volumineux".into());
+        }
+        let mut data: Stored = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("JSON d’installation illisible ({error})"))?;
+        if !(1..=VERSION).contains(&data.schema_version) {
+            return Err(format!(
+                "Version d’installation non prise en charge ({})",
+                data.schema_version
+            ));
+        }
+        for instance in data.instances.values_mut() {
+            if instance.kind == UnitKind::Hardware {
+                instance.definition.upgrade_original_inserts();
+            }
+        }
+        let project = Self {
+            document: Document {
+                instances: data.instances,
+                presets: data.presets,
+                stock: data.stock,
+                multipairs: data.multipairs,
+                last_multipair: data.last_multipair,
+                next_unit: data.last_instance,
+                next_bay: data.last_patchbay,
+                cables: data.cables,
+                patch_label_overrides: data.labels,
+                normal_modes: data.normal_modes,
+                next: data.last_cable,
+            },
+            sources: data.sources,
+            tests: data.tests,
+            layout: data.layout,
+        };
+        project.validate()?;
+        Ok(project)
+    }
+
+    pub fn save(&self, path: &Path, replace: bool) -> Result<(), String> {
+        self.validate()?;
+        let mut bytes =
+            serde_json::to_vec_pretty(&Stored::from(self)).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("Fichier d’installation trop volumineux".into());
+        }
+        atomic_write(path, &bytes, replace).map_err(|error| error.to_string())
+    }
+
+    pub fn revision(&self) -> Result<u64, serde_json::Error> {
+        // The camera is persisted as a convenience, but navigation alone isn't a document edit.
+        let mut saved = Stored::from(self);
+        saved.layout.rear_camera = None;
+        saved.layout.front_camera = None;
+        let mut hash = DefaultHasher::new();
+        hash.write(&serde_json::to_vec(&saved)?);
+        Ok(hash.finish())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let doc = &self.document;
+        let text = |value: &str| !value.trim().is_empty() && !value.chars().any(char::is_control);
+        let mut aliases = BTreeSet::new();
+        for (&id, instance) in &doc.instances {
+            if !(1..=doc.next_unit).contains(&id.0)
+                || !text(&instance.alias)
+                || !text(&instance.name)
+                || !aliases.insert(instance.alias.to_ascii_lowercase())
+            {
+                return Err(format!("Identité d’appareil invalide ({})", id.0));
+            }
+            match instance.kind {
+                UnitKind::Hardware => instance.definition.validate()?,
+                UnitKind::Patchbay { pairs } => {
+                    if !(1..=256).contains(&pairs)
+                        || !text(&instance.definition.name)
+                        || !instance.definition.relations.is_empty()
+                        || !instance.definition.series_inserts.is_empty()
+                    {
+                        return Err(format!("Modèle de patchbay invalide ({})", instance.alias));
+                    }
+                    let standard = super::Definition::trs_patchbay("Patchbay TRS", pairs);
+                    let sockets = &instance.definition.sockets;
+                    if sockets.len() != standard.sockets.len()
+                        || sockets
+                            .iter()
+                            .zip(&standard.sockets)
+                            .any(|(actual, expected)| {
+                                actual.id != expected.id
+                                    || actual.role != Role::Passive
+                                    || actual.connector_kind() != ConnectorKind::Trs
+                                    || !text(&actual.label)
+                                    || !text(&actual.group)
+                            })
+                    {
+                        return Err(format!("Prises de patchbay invalides ({})", instance.alias));
+                    }
+                }
+            }
+        }
+        let mut occupied = BTreeSet::new();
+        for (&id, cable) in &doc.cables {
+            doc.validate_cable_properties(id, cable)?;
+            if let Some(y) = &cable.insert_y {
+                for (port, leg) in [
+                    (&cable.a, InsertTerminal::Insert),
+                    (&cable.b, InsertTerminal::Send),
+                    (&y.return_end, InsertTerminal::Return),
+                ] {
+                    doc.validate_insert_terminal(port, leg)
+                        .map_err(|error| format!("C{id:03} / {error}"))?;
+                }
+            } else {
+                doc.validate_link_shape(&cable.a, &cable.b)
+                    .map_err(|error| format!("C{id:03} / {error}"))?;
+            }
+            for end in cable.ends() {
+                if !occupied.insert(end) {
+                    return Err(format!("Prise occupée plusieurs fois (C{id:03})"));
+                }
+                if !cable
+                    .termination_at(end)
+                    .zip(doc.socket(end))
+                    .is_some_and(|(plug, socket)| plug.fits(socket))
+                {
+                    return Err(format!("Fiche incompatible (C{id:03})"));
+                }
+            }
+        }
+        for &(unit, pair) in doc.normal_modes.keys() {
+            if !(1..=doc.patch_pairs(unit)).contains(&pair) {
+                return Err(format!("Paire inexistante pour la normalisation ({pair})"));
+            }
+        }
+        for end in doc.patch_label_overrides.keys() {
+            if !doc.is_bay(end.unit) || end.is_front() || doc.socket(end).is_none() {
+                return Err("Étiquette associée à une prise de patchbay invalide".into());
+            }
+        }
+        if doc
+            .stock
+            .iter()
+            .any(|(spec, &count)| !spec.valid() || count == 0)
+        {
+            return Err("Référence de stock invalide".into());
+        }
+        let mut members = BTreeSet::new();
+        for (&id, pair) in doc.multipairs() {
+            if !(1..=doc.last_multipair).contains(&id) {
+                return Err("Identifiant de multipaire invalide".into());
+            }
+            doc.check_multipair(pair, &mut members)?;
+        }
+        for (name, state) in doc.presets() {
+            if !PatchState::valid_name(name) {
+                return Err("Nom de preset invalide".into());
+            }
+            state
+                .check_structure(doc)
+                .map_err(|error| format!("{name} / {error}"))?;
+        }
+        for test in &self.tests {
+            if !text(&test.name) {
+                return Err("Nom de test de trajet invalide".into());
+            }
+        }
+        let terminals = self
+            .tests
+            .iter()
+            .flat_map(|test| {
+                std::iter::once(&test.source)
+                    .chain(&test.via)
+                    .chain(std::iter::once(&test.destination))
+            })
+            .chain(&self.sources);
+        for terminal in terminals {
+            // A previously issued port can have been deleted. Keep the named test and its diagnostic.
+            if !(1..=doc.next_unit).contains(&terminal.end.unit.0)
+                || !text(&terminal.end.socket)
+                || !terminal.end.socket.is_ascii()
+            {
+                return Err("Terminal de simulation invalide".into());
+            }
+        }
+        self.layout.validate(doc)
+    }
+}
+
+impl ProjectLayout {
+    fn validate(&self, doc: &Document) -> Result<(), String> {
+        let point = |coords: [f64; 2]| coords.iter().all(|v| v.abs() <= f64::from(i32::MAX) / 4.);
+        if self.rear.iter().any(|(&id, placement)| {
+            doc.instance(id).is_none()
+                || !point(placement.position)
+                || placement
+                    .color
+                    .is_some_and(|color| color >= MODULE_COLOR_COUNT)
+        }) || self
+            .front
+            .iter()
+            .any(|(&id, &pos)| !doc.is_bay(id) || !point(pos))
+        {
+            return Err("Placement ou couleur d’appareil invalide".into());
+        }
+        if !(0. ..=1.).contains(&self.split_ratio)
+            || [self.rear_camera, self.front_camera]
+                .into_iter()
+                .flatten()
+                .any(|camera| !point(camera.origin) || !(0.06..=3.).contains(&camera.zoom))
+        {
+            return Err("Cadrage invalide".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn atomic_write(path: &Path, data: &[u8], replace: bool) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (mut file, temporary) = loop {
+        let n = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".wirebay-{}-{n}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (file, temporary),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+    };
+    let written = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| {
+        if replace {
+            fs::rename(&temporary, path)
+        } else {
+            fs::hard_link(&temporary, path)
+        }
+    });
+    if result.is_err() || !replace {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    File::open(parent)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::{reference_unit, PatchColor},
+        simulation::Contact,
+    };
+
+    fn test_directory() -> std::path::PathBuf {
+        let serial = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("wirebay-project-{}-{serial}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn standalone_round_trip_preserves_the_dense_studio_and_identifier_counters() {
+        let mut document = Document::dense_console();
+        let bay = document.install_patchbay(4).unwrap();
+        let bus = End::new(reference_unit("CR1604"), "busL");
+        let send = End::new(bay, "rear-top-2");
+        let receive = End::new(bay, "rear-bottom-3");
+        let y = document
+            .connect_insert_y(bus.clone(), send.clone(), receive)
+            .unwrap();
+        document.cables.get_mut(&y).unwrap().length_mm = Some(1200);
+        document.cables.get_mut(&y).unwrap().group = "Insert bus".into();
+        let top = End::new(bay, "front-top-1");
+        let bottom = End::new(bay, "front-bottom-4");
+        let front = document.connect(top.clone(), bottom.clone()).unwrap();
+        let retired = document
+            .connect(End::new(bay, "rear-top-1"), End::new(bay, "rear-bottom-4"))
+            .unwrap();
+        document.cables.remove(&retired);
+        let retired_unit = document.install_patchbay(8).unwrap();
+        document.remove_unit(retired_unit).unwrap();
+        document.set_normal_mode(bay, 3, Some(NormalMode::HalfNormal));
+        document.patch_label_overrides.insert(
+            send.clone(),
+            PatchLabelOverride {
+                label: "Départ insert".into(),
+                group: "Mix".into(),
+                color: PatchColor::Blue,
+            },
+        );
+        let source = Terminal {
+            end: bus,
+            contact: Contact::Send,
+        };
+        let project = Project {
+            document,
+            sources: vec![source.clone()],
+            tests: vec![PathTest {
+                name: "Essai d’écoute".into(),
+                source,
+                via: vec![Terminal::jack(send.clone())],
+                destination: Terminal::jack(bottom.clone()),
+            }],
+            layout: ProjectLayout {
+                rear: [(
+                    bay,
+                    Placement {
+                        position: [-72., 144.],
+                        horizontal: false,
+                        color: Some(5),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                front: [(bay, [4., 640.])].into_iter().collect(),
+                face: ProjectFace::Front,
+                split: Some(ProjectSplit::Stacked),
+                ..ProjectLayout::default()
+            },
+        };
+        let directory = test_directory();
+        let path = directory.join("atelier.wirebay.json");
+        project.save(&path, false).unwrap();
+        let mut read = Project::load(&path).unwrap();
+        assert_eq!(read.revision().unwrap(), project.revision().unwrap());
+        assert_eq!(read.document.cables, project.document.cables);
+        assert_eq!(read.document.attached(&top), Some(front));
+        assert_eq!(
+            read.document.normal_mode(bay, 3),
+            Some(NormalMode::HalfNormal)
+        );
+        assert_eq!(
+            read.document.patch_label(&send).unwrap().label,
+            "Départ insert"
+        );
+        assert_eq!(read.sources, project.sources);
+        assert_eq!(read.tests[0].name, "Essai d’écoute");
+        assert_eq!(read.tests[0].via[0].end, send);
+        assert!(read.document.install_patchbay(1).unwrap() > retired_unit);
+        assert!(
+            read.document
+                .connect(End::new(bay, "rear-top-1"), End::new(bay, "rear-bottom-4"))
+                .unwrap()
+                > retired
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_and_tampered_files_preserve_integrity() {
+        let project = Project {
+            document: Document::studio(),
+            sources: Vec::new(),
+            tests: Vec::new(),
+            layout: ProjectLayout::default(),
+        };
+        let directory = test_directory();
+        let path = directory.join("atelier.wirebay.json");
+        project.save(&path, false).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert!(project.save(&path, false).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        let corrupted_path = directory.join("corrompu.json");
+        let original: serde_json::Value = serde_json::from_slice(&original).unwrap();
+
+        let mut legacy = original.clone();
+        legacy["schema_version"] = 1.into();
+        let console = reference_unit("CR1604");
+        let instances = legacy["instances"].as_array_mut().unwrap();
+        let old_model = instances
+            .iter_mut()
+            .find(|row| row[0] == console.0)
+            .unwrap();
+        old_model[1]["definition"]
+            .as_object_mut()
+            .unwrap()
+            .remove("series_inserts");
+        fs::write(&corrupted_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let migrated = Project::load(&corrupted_path).unwrap();
+        assert!(migrated.document.presets().is_empty());
+        assert!(migrated.document.stock.is_empty());
+        assert_eq!(migrated.document.cables.len(), 82);
+        assert_eq!(
+            migrated
+                .document
+                .device(console)
+                .unwrap()
+                .series_inserts
+                .len(),
+            10
+        );
+
+        let mut bad = original.clone();
+        bad["schema_version"] = 99.into();
+        fs::write(&corrupted_path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Project::load(&corrupted_path)
+            .err()
+            .unwrap()
+            .contains("Version"));
+
+        let mut bad = original.clone();
+        bad["cables"][1] = bad["cables"][0].clone();
+        fs::write(&corrupted_path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Project::load(&corrupted_path)
+            .err()
+            .unwrap()
+            .contains("double"));
+
+        let mut bad = original.clone();
+        bad["cables"][0][1]["a"]["socket"] = "fantôme".into();
+        fs::write(&corrupted_path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Project::load(&corrupted_path)
+            .err()
+            .unwrap()
+            .contains("Prise inconnue"));
+
+        let mut invalid = project;
+        invalid.document.cables.get_mut(&1).unwrap().color = Some(usize::MAX);
+        assert!(invalid.save(&path, true).is_err());
+        assert_eq!(Project::load(&path).unwrap().document.cables.len(), 82);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

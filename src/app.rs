@@ -1,6 +1,36 @@
+mod about;
+mod command_dispatch;
+pub use about::About;
+mod connect_to;
+mod files;
+mod inventory;
+mod multipairs;
+pub use files::FileDialog;
+pub use inventory::{ACTIONS as INVENTORY_ACTIONS, PANEL_WIDTH as INVENTORY_WIDTH};
+pub use multipairs::{MultPanel, MULTIPAIR_ACTIONS, MULTIPAIR_WIDTH};
+mod patch_labels;
+mod patchbay;
+pub use patch_labels::{LabelPanel, LABEL_COLORS};
+mod paths;
+mod presets;
+pub use paths::{outcome_label, PathPanel};
+pub use presets::ACTIONS as PRESET_ACTIONS;
+mod table_panel;
+pub use table_panel::TablePanel;
+mod rear;
+pub use connect_to::ConnectTo;
+pub use patchbay::BayDialog;
+pub use rear::{badge_width, DevicePair};
+#[cfg(test)]
+mod instance_tests;
+mod shortcuts;
+mod signal;
 mod split;
+pub(crate) use command_dispatch::{MENU_PADDING, MENU_ROW};
+pub use shortcuts::{ShortcutEditor, ShortcutLayout};
 pub use split::SplitAxis;
 
+use crate::commands::{Command, Keymap};
 use crate::instance::UnitId;
 use crate::{
     document::{Document, End},
@@ -8,10 +38,11 @@ use crate::{
 };
 use crate::{editing::History, selection::Rect};
 use std::collections::BTreeSet;
-pub const LIST_START: i32 = 104;
+pub const LIST_START: i32 = HEADER + 33;
 #[derive(Clone, PartialEq)]
 pub enum Selection {
     Unit(UnitId),
+    Units(BTreeSet<UnitId>),
     Cable(u32),
     Group(BTreeSet<u32>),
     Ports(Vec<End>),
@@ -43,6 +74,7 @@ pub enum Hit {
     Pin(End),
     Unit(UnitId),
     Mode(UnitId, usize),
+    Relation(DevicePair),
 }
 pub enum Drag {
     Divider,
@@ -66,6 +98,10 @@ pub enum Drag {
     Block {
         unit: UnitId,
         offset: P,
+    },
+    Blocks {
+        start: P,
+        origins: Vec<(UnitId, P)>,
     },
 }
 pub struct App {
@@ -95,6 +131,29 @@ pub struct App {
     pub skip_busy: bool,
     pub insert_y: Option<Vec<End>>,
     pub menu: Option<Menu>,
+    pub menu_row: usize,
+    pub keymap: Keymap,
+    keymap_error: Option<String>,
+    pub shortcuts: Option<shortcuts::ShortcutEditor>,
+    pub connect_to: Option<ConnectTo>,
+    pub bay_dialog: Option<BayDialog>,
+    port_context: Option<End>,
+    last_address: String,
+    pub show_rear_links: bool,
+    pub show_connector_icons: bool,
+    pub about: Option<About>,
+    pub signal_sources: Vec<wirebay::simulation::Terminal>,
+    pub signal: Option<wirebay::simulation::Simulation>,
+    pub animate_signal: bool,
+    pub signal_frame: u64,
+    pub paths: paths::Paths,
+    pub presets: Option<presets::Presets>,
+    pub inventory: Option<inventory::InventoryPanel>,
+    pub multipair_panel: Option<multipairs::MultPanel>,
+    pub shown_multipair: Option<u32>,
+    pub label_editor: Option<patch_labels::LabelEditor>,
+    pub files: files::Files,
+    pub rear_links: std::collections::BTreeMap<DevicePair, BTreeSet<u32>>,
     pub context_menu: Option<ModuleMenu>,
     pub module_colors: std::collections::BTreeMap<UnitId, usize>,
 }
@@ -106,6 +165,7 @@ impl App {
         let layout = Layout::studio(&doc);
         let front_layout = Layout::front(&doc);
         let viewport = Viewport::studio(width, height);
+        let rear_links = rear::groups(&doc);
         let mut a = Self {
             editor: None,
             catalog: None,
@@ -128,6 +188,29 @@ impl App {
             skip_busy: true,
             insert_y: None,
             menu: None,
+            menu_row: 0,
+            keymap: Keymap::default(),
+            keymap_error: None,
+            shortcuts: None,
+            connect_to: None,
+            bay_dialog: None,
+            port_context: None,
+            last_address: String::new(),
+            show_rear_links: true,
+            show_connector_icons: true,
+            about: None,
+            signal_sources: Vec::new(),
+            signal: None,
+            animate_signal: false,
+            signal_frame: 0,
+            paths: paths::Paths::default(),
+            presets: None,
+            inventory: None,
+            multipair_panel: None,
+            shown_multipair: None,
+            label_editor: None,
+            files: files::Files::default(),
+            rear_links,
             context_menu: None,
             module_colors: std::collections::BTreeMap::new(),
             view: View::Rear,
@@ -138,12 +221,15 @@ impl App {
         };
         a.update_viewports();
         a.overview();
+        a.set_file_baseline();
         a
     }
     pub fn step(&self) -> i32 {
-        ((self.height - LIST_START - FOOT - 12) / 16).clamp(13, 23)
+        ((self.sidebar_library().y - LIST_START - 6) / 16).clamp(14, 20)
     }
     pub fn toggle_menu(&mut self, menu: Menu) {
+        self.menu_row = 0;
+        self.context_menu = None;
         self.menu = if self.menu == Some(menu) {
             None
         } else {
@@ -176,7 +262,7 @@ impl App {
 
     pub fn module_color_index(&self, unit: UnitId) -> usize {
         self.module_colors.get(&unit).copied().unwrap_or_else(|| {
-            match crate::document::Document::unit_patch_color(unit) {
+            match self.doc.unit_patch_color(unit) {
                 crate::document::PatchColor::Teal => 0,
                 crate::document::PatchColor::Amber => 1,
                 crate::document::PatchColor::Blue => 2,
@@ -185,85 +271,20 @@ impl App {
         })
     }
 
+    pub const MODULE_ACTIONS: [Command; 7] = [
+        Command::EditModule,
+        Command::EditRouting,
+        Command::RenameModule,
+        Command::Rotate,
+        Command::Duplicate,
+        Command::SaveModel,
+        Command::Delete,
+    ];
     fn context_action(&mut self, unit: UnitId, index: usize) {
         self.context_menu = None;
         self.focus(unit);
-        match index {
-            0 => self.open_editor(),
-            1 => {
-                self.open_editor();
-                if let Some(editor) = &mut self.editor {
-                    editor.tab = crate::editor::EditorTab::Routing;
-                    editor.relations = Some(Default::default());
-                }
-            }
-            2 => {
-                self.open_editor();
-                if let Some(editor) = &mut self.editor {
-                    editor.tab = crate::editor::EditorTab::Definition;
-                    editor.start(crate::editor::Field::RenameInstance);
-                    editor.input = self.doc.name(unit).into();
-                    editor.notice = "Nom de l'instance, puis Entree pour valider".into();
-                }
-            }
-            3 => self.rotate(),
-            4 => self.duplicate_selected_unit(),
-            5 => {
-                self.open_editor();
-                if let Some(editor) = &mut self.editor {
-                    editor.tab = crate::editor::EditorTab::Definition;
-                    editor.start(crate::editor::Field::LibraryKey);
-                }
-            }
-            _ => (),
-        }
-    }
-
-    fn menu_action(&mut self, menu: Menu, index: usize) {
-        self.menu = None;
-        let enabled = match menu {
-            Menu::File => index == 0,
-            Menu::Simulation => false,
-            Menu::Inventory => index == 0,
-            _ => true,
-        };
-        if !enabled {
-            return;
-        }
-        match menu {
-            Menu::Module => self.module_menu_action(index),
-            Menu::File => {
-                if index == 0 {
-                    self.open_catalog()
-                }
-            }
-            Menu::Edit => match index {
-                0 => self.undo(false),
-                1 => self.undo(true),
-                2 => self.delete(),
-                3 => self.open_cable_props(),
-                _ => (),
-            },
-            Menu::Cable => match index {
-                0 => self.open_cable_props(),
-                1 => self.toggle_insert_y(),
-                _ => (),
-            },
-            Menu::View => match index {
-                0 => self.overview(),
-                1 => self.show(View::Rear),
-                2 => self.show(View::Front),
-                3 => self.rotate(),
-                4 => self.set_split(Some(SplitAxis::SideBySide)),
-                5 => self.set_split(Some(SplitAxis::Stacked)),
-                _ => (),
-            },
-            Menu::Simulation => (),
-            Menu::Inventory => {
-                if index == 0 {
-                    self.open_cable_props()
-                }
-            }
+        if let Some(&command) = Self::MODULE_ACTIONS.get(index) {
+            self.execute(command);
         }
     }
 
@@ -272,57 +293,46 @@ impl App {
             self.status = "Selectionner un module a dupliquer".into();
             return;
         };
-        if unit.is_bay() {
-            self.status = "La duplication de patchbay appartient a l'editeur Front M4".into();
+        let Some(instance) = self.doc.instance(unit) else {
             return;
-        }
-        let definition = self.doc.device(unit).clone();
+        };
         let name = format!("{} copie {}", self.doc.name(unit), self.doc.count() + 1);
-        match self.doc.install(unit, name, definition) {
+        let key = instance.library_key.clone();
+        match self.doc.install(&key, name, instance.definition.clone()) {
             Ok(copy) => {
-                self.layout.append_hardware(&self.doc, copy);
-                self.sidebar_offset = self
-                    .visible_units()
-                    .count()
-                    .saturating_sub(self.sidebar_rows());
-                self.focus(copy);
+                self.place_unit(copy);
             }
             Err(error) => self.status = error,
         }
     }
 
-    fn module_menu_action(&mut self, index: usize) {
-        self.menu = None;
-        match index {
-            0 | 6 => self.open_catalog(),
-            1 => {
-                self.editor = Some(crate::editor::Editor::new(
-                    None,
-                    String::new(),
-                    crate::document::Definition::new("Nouveau modele"),
-                ));
-            }
-            2 => {
-                self.open_catalog();
-                if let Some(catalog) = &mut self.catalog {
-                    catalog.notice =
-                        "Choisir un modele de patchbay ; editeur specialise prevu en M4".into();
-                }
-            }
-            3 => self.open_editor(),
-            4 => self.duplicate_selected_unit(),
-            5 => {
-                self.open_editor();
-                if let Some(editor) = &mut self.editor {
-                    editor.tab = crate::editor::EditorTab::Definition;
-                    editor.start(crate::editor::Field::LibraryKey);
-                }
-            }
-            _ => (),
+    pub(crate) fn place_unit(&mut self, unit: UnitId) {
+        self.layout.append(&self.doc, unit, false);
+        if self.doc.is_bay(unit) {
+            self.front_layout.append(&self.doc, unit, true);
+        } else if self.view == View::Front {
+            self.show(View::Rear);
         }
+        self.update_viewports();
+        self.sidebar_offset = self
+            .visible_units()
+            .count()
+            .saturating_sub(self.sidebar_rows());
+        self.focus(unit);
+        self.record_placement(unit);
+        self.refresh_signal();
     }
+
     pub fn sidebar_rows(&self) -> usize {
-        ((self.height - FOOT - LIST_START) / self.step()).max(1) as usize
+        ((self.sidebar_library().y - LIST_START - 6) / self.step()).max(0) as usize
+    }
+    pub fn sidebar_library(&self) -> Viewport {
+        Viewport {
+            x: 8,
+            y: self.height - FOOT - 34,
+            width: SIDEBAR - 18,
+            height: 24,
+        }
     }
     pub fn active_layout(&self) -> &Layout {
         self.layout_for(self.view)
@@ -351,7 +361,7 @@ impl App {
     pub fn visible_units(&self) -> impl DoubleEndedIterator<Item = UnitId> + '_ {
         self.doc
             .units()
-            .filter(|u| self.view == View::Rear || u.is_bay())
+            .filter(|&u| self.view == View::Rear || self.doc.is_bay(u))
     }
     fn show(&mut self, view: View) {
         if self.split.is_some() {
@@ -378,8 +388,7 @@ impl App {
             .into();
         }
     }
-    pub fn focus(&mut self, u: impl Into<UnitId>) {
-        let u = u.into();
+    pub fn focus(&mut self, u: UnitId) {
         let Some(b) = self.active_layout().blocks.get(&u) else {
             return;
         };
@@ -404,22 +413,57 @@ impl App {
             self.select_unit(u);
         }
     }
+    pub fn unit_selected(&self, unit: UnitId) -> bool {
+        match &self.sel {
+            Selection::Unit(selected) => *selected == unit,
+            Selection::Units(units) => units.contains(&unit),
+            _ => false,
+        }
+    }
+
+    fn toggle_unit(&mut self, unit: UnitId) {
+        let mut units = match std::mem::replace(&mut self.sel, Selection::None) {
+            Selection::Unit(unit) => BTreeSet::from([unit]),
+            Selection::Units(units) => units,
+            _ => BTreeSet::new(),
+        };
+        if !units.insert(unit) {
+            units.remove(&unit);
+        }
+        self.reset_edit();
+        self.sel = match units.len() {
+            0 => Selection::None,
+            1 => Selection::Unit(*units.first().unwrap()),
+            _ => Selection::Units(units),
+        };
+        let count = match &self.sel {
+            Selection::Unit(_) => 1,
+            Selection::Units(units) => units.len(),
+            _ => 0,
+        };
+        self.status = format!("{count} module(s) / Ctrl+clic : ajuster / Glisser : déplacer");
+    }
+
     fn select_unit(&mut self, u: UnitId) {
+        self.port_context = None;
         self.sel = Selection::Unit(u);
-        self.status = format!(
-            "{}  /  {} prises physiques  /  {}",
-            self.doc.name(u),
-            self.doc.device(u).sockets.len(),
-            if self.doc.overrides.contains_key(&u) {
-                "Definition personnelle"
-            } else if u.model == "CR1604" {
-                "Manuel CR1604 originale"
-            } else if u.is_bay() {
-                "24 paires"
-            } else {
-                "Donnees du tableur a verifier"
-            }
-        );
+        let Some(device) = self.doc.device(u) else {
+            return;
+        };
+        self.status = if self.doc.is_bay(u) {
+            format!(
+                "{} / {} / {} paires",
+                self.doc.name(u),
+                device.name,
+                self.doc.patch_pairs(u)
+            )
+        } else {
+            format!(
+                "{} / {} prises physiques",
+                self.doc.name(u),
+                device.sockets.len()
+            )
+        };
     }
     pub fn resize(&mut self, w: i32, h: i32) {
         if self.width == w && self.height == h {
@@ -439,7 +483,9 @@ impl App {
             View::Rear => self.layout.fit(&mut self.camera),
             View::Front => self.front_layout.fit(&mut self.front_camera),
         }
-        self.status = if self.view == View::Rear {
+        self.status = if self.layout.blocks.is_empty() {
+            "Ajouter un module ou une patchbay pour commencer"
+        } else if self.view == View::Rear {
             "Survol : identifier le cable / Rectangle : selection / Maj : prises / Milieu : pan"
         } else {
             "Relier deux prises libres / Milieu : pan"
@@ -452,22 +498,29 @@ impl App {
         }
         if let Selection::Unit(u) = self.sel {
             self.layout.rotate(&self.doc, u);
-            self.status = format!("{u}  /  Orientation modifiee");
+            self.status = format!("{}  /  Orientation modifiee", self.doc.alias(u));
         }
     }
     pub(crate) fn reset_edit(&mut self) {
+        self.shown_multipair = None;
         self.pending = None;
         self.range_start = None;
         self.range_targets.clear();
         self.drag = None;
         self.hover = None;
         self.insert_y = None;
+        self.port_context = None;
         self.sel = Selection::None;
     }
     pub(crate) fn in_canvas(&self, s: P) -> bool {
         self.active_camera().viewport.contains(s)
     }
     pub fn cancel(&mut self) {
+        if let Some(Drag::Blocks { origins, .. }) = &self.drag {
+            for &(unit, origin) in origins {
+                self.layout.blocks.get_mut(&unit).unwrap().pos = origin;
+            }
+        }
         self.reset_edit();
         self.status = "Selection annulee".into();
     }
@@ -488,7 +541,18 @@ impl App {
     }
     pub fn cable_label(&self, id: u32) -> String {
         let c = &self.doc.cables[&id];
-        let label = |e: &End| format!("{} / {}", e.unit, self.doc.socket(e).unwrap().label);
+        let label = |e: &End| {
+            format!(
+                "{} / {}",
+                self.doc.alias(e.unit),
+                self.doc.socket(e).unwrap().label
+            )
+        };
+        let warning = if self.doc.jack_warning(id) {
+            "   /   TS dans TRS : signal a verifier"
+        } else {
+            ""
+        };
         if let Some(paths) = c.insert_paths() {
             let leg = |path: crate::document::LogicalPath<'_>| {
                 format!(
@@ -502,13 +566,13 @@ impl App {
                 )
             };
             return format!(
-                "C{id:03}   INSERT Y   {}   /   {}",
+                "C{id:03}   INSERT Y{warning}   /   {}   /   {}",
                 leg(paths[0]),
                 leg(paths[1])
             );
         }
         format!(
-            "C{id:03}   {}   <>   {}   [{}]",
+            "C{id:03}   {}   <>   {}   [{}]{warning}",
             label(&c.a),
             label(&c.b),
             match c.origin {
@@ -519,11 +583,19 @@ impl App {
             },
         )
     }
+    pub(crate) fn update_rear_links(&mut self) {
+        self.rear_links = rear::groups(&self.doc);
+        self.refresh_signal();
+        if matches!(self.hover, Some(Hit::Relation(pair)) if !self.rear_links.contains_key(&pair)) {
+            self.hover = None;
+        }
+    }
     fn select_cable(&mut self, id: u32) {
         self.sel = Selection::Cable(id);
         self.status = format!("{}   |   Suppr : retirer", self.cable_label(id));
     }
     fn pin(&mut self, e: End) {
+        self.port_context = Some(e.clone());
         if self.insert_y.is_some() {
             self.insert_y_pin(e);
             return;
@@ -545,7 +617,9 @@ impl App {
             let s = self.doc.socket(&e).unwrap();
             self.status = format!(
                 "{} / {}  {}  >  Choisir une prise libre  /  Echap : annuler",
-                e.unit, s.label, s.connector
+                self.doc.alias(e.unit),
+                s.label,
+                s.connector
             );
             self.sel = Selection::None;
             self.pending = Some(e);
@@ -561,31 +635,18 @@ impl App {
     }
     fn insert_y_pin(&mut self, end: End) {
         let selected = self.insert_y.as_ref().unwrap();
-        let socket = self.doc.socket(&end).unwrap();
-        let valid = !self.doc.occupied(&end)
-            && !selected.contains(&end)
-            && match selected.len() {
-                0 => {
-                    socket.role == crate::document::Role::Insert
-                        && socket.connector_kind() == crate::document::ConnectorKind::Trs
-                }
-                1 => {
-                    socket.role == crate::document::Role::Input
-                        && socket.connector_kind() == crate::document::ConnectorKind::Ts
-                }
-                2 => {
-                    socket.role == crate::document::Role::Output
-                        && socket.connector_kind() == crate::document::ConnectorKind::Ts
-                }
-                _ => false,
-            };
-        if !valid {
-            self.status = match selected.len() {
-                0 => "Insert Y : choisir une prise Insert TRS libre",
-                1 => "Insert Y : choisir une entree TS libre pour Send",
-                _ => "Insert Y : choisir une sortie TS libre pour Return",
-            }
-            .into();
+        use crate::document::InsertTerminal;
+        let position = [
+            InsertTerminal::Insert,
+            InsertTerminal::Send,
+            InsertTerminal::Return,
+        ][selected.len()];
+        if self.doc.occupied(&end) || selected.contains(&end) {
+            self.status = "Insert Y / Prise occupee ou deja choisie".into();
+            return;
+        }
+        if let Err(error) = self.doc.validate_insert_terminal(&end, position) {
+            self.status = format!("Insert Y / {error}");
             return;
         }
         self.insert_y.as_mut().unwrap().push(end);
@@ -615,6 +676,51 @@ impl App {
         }
     }
     pub fn press(&mut self, button: u8, s: P, shift: bool, ctrl: bool) {
+        if self.files.dialog.is_some() {
+            self.file_press(button, s);
+            return;
+        }
+        if self.paths.open {
+            self.path_press(button, s);
+            return;
+        }
+        if self.label_editor.is_some() {
+            if button == 1 {
+                self.label_press(s);
+            }
+            return;
+        }
+        if self.multipair_panel.is_some() {
+            self.multipair_press(button, s);
+            return;
+        }
+        if self.inventory.is_some() {
+            self.inventory_press(button, s);
+            return;
+        }
+        if self.presets.is_some() {
+            self.preset_press(button, s);
+            return;
+        }
+        if self.about.is_some() {
+            let bounds = About::bounds(self.width, self.height);
+            if button == 1 && (About::close_button(bounds).contains(s) || !bounds.contains(s)) {
+                self.about = None;
+            }
+            return;
+        }
+        if self.bay_dialog.is_some() {
+            self.bay_press(button, s);
+            return;
+        }
+        if self.connect_to.is_some() {
+            self.connect_press(button, s);
+            return;
+        }
+        if self.shortcuts.is_some() {
+            self.shortcuts_press(button, s);
+            return;
+        }
         if self.cable_props.is_some() {
             if button == 1 {
                 self.cable_props_press(s.x as i32, s.y as i32);
@@ -652,10 +758,11 @@ impl App {
             self.context_menu = None;
         }
         if let Some(menu) = self.menu {
-            let menu_x = f64::from(self.menu_x(menu));
-            if button == 1 && (menu_x..menu_x + 240.).contains(&s.x) && (28.0..174.0).contains(&s.y)
-            {
-                let index = ((s.y as i32 - 34).max(0) / 20) as usize;
+            let area = self.menu_bounds(menu);
+            if button == 1 && area.contains(s) {
+                let Some(index) = self.menu_at(menu, s) else {
+                    return;
+                };
                 self.menu_action(menu, index);
                 return;
             }
@@ -667,7 +774,7 @@ impl App {
         self.hover = None;
         if s.y < f64::from(HEADER) {
             if button == 1 {
-                if s.y < 28. {
+                if s.y < f64::from(MENU_BAR) {
                     let menu = if (104.0..160.0).contains(&s.x) {
                         Some(Menu::File)
                     } else if (160.0..216.0).contains(&s.x) {
@@ -691,29 +798,21 @@ impl App {
                     return;
                 }
                 if (8.0..84.0).contains(&s.x) {
-                    self.open_catalog();
+                    self.execute(Command::Catalog);
                     return;
                 }
                 if (90.0..154.0).contains(&s.x) {
-                    self.open_catalog();
-                    if let Some(catalog) = &mut self.catalog {
-                        catalog.notice =
-                            "Ajouter une patchbay : choisir son modele physique".into();
-                    }
+                    self.execute(Command::NewPatchbay);
                     return;
                 }
                 if (160.0..232.0).contains(&s.x) {
-                    self.show(View::Rear);
+                    self.execute(Command::Rear);
                 } else if (238.0..310.0).contains(&s.x) {
-                    self.show(View::Front);
+                    self.execute(Command::Front);
                 } else if (316.0..388.0).contains(&s.x) {
-                    if self.split.is_some() {
-                        self.show(self.view);
-                    } else {
-                        self.set_split(Some(self.last_split));
-                    }
+                    self.execute(Command::Split);
                 } else if s.x >= f64::from(self.width - 52) {
-                    self.overview();
+                    self.execute(Command::Overview);
                 }
             }
             return;
@@ -722,12 +821,7 @@ impl App {
             return;
         }
         if s.x < f64::from(SIDEBAR) {
-            if button == 1
-                && s.x >= 8.
-                && s.x < f64::from(SIDEBAR - 10)
-                && s.y >= f64::from(self.height - FOOT - 36)
-                && s.y < f64::from(self.height - FOOT - 10)
-            {
+            if button == 1 && self.sidebar_library().contains(s) {
                 self.open_catalog();
                 return;
             }
@@ -741,12 +835,16 @@ impl App {
                 };
                 return;
             }
-            if button == 1 && y >= 0 {
+            if button == 1 && (0..self.sidebar_rows() as i32 * self.step()).contains(&y) {
                 let picked = self
                     .visible_units()
                     .nth(self.sidebar_offset + (y / self.step()) as usize);
                 if let Some(u) = picked {
-                    self.focus(u);
+                    if ctrl && !shift && self.view == View::Rear {
+                        self.toggle_unit(u);
+                    } else {
+                        self.focus(u);
+                    }
                 }
             }
             return;
@@ -758,6 +856,10 @@ impl App {
             return;
         };
         self.activate(view);
+        if button == 1 && self.paths.draft.is_some() {
+            self.capture_path(s, shift);
+            return;
+        }
         let w = self.active_camera().world(s);
         match button {
             4 | 5 => {
@@ -774,6 +876,13 @@ impl App {
                 return;
             }
             3 => {
+                if self.insert_y.is_none() {
+                    if let Ok(Some(end)) = self.pick_pin(s, None) {
+                        self.port_context = Some(end);
+                        self.execute(Command::ConnectTo);
+                        return;
+                    }
+                }
                 let unit = match (self.view == View::Rear).then(|| self.hit(s)).flatten() {
                     Some(Hit::Unit(unit)) => Some(unit),
                     Some(Hit::Pin(end)) => Some(end.unit),
@@ -802,6 +911,12 @@ impl App {
             ports,
             toggle: ctrl,
         };
+        if ctrl && !shift && self.view == View::Rear {
+            if let Some(Hit::Unit(unit)) = self.hit(s) {
+                self.toggle_unit(unit);
+                return;
+            }
+        }
         if (shift && self.view == View::Rear) || ctrl {
             self.drag = Some(rectangle(shift && self.view == View::Rear));
             return;
@@ -812,7 +927,7 @@ impl App {
         }
         match self.hit(s) {
             Some(Hit::Pin(e)) => {
-                if matches!(self.sel, Selection::Ports(_)) && e.unit.is_bay() {
+                if matches!(self.sel, Selection::Ports(_)) && self.doc.is_bay(e.unit) {
                     self.range_start = Some(e);
                     self.range_preview();
                 } else {
@@ -827,6 +942,16 @@ impl App {
                 }
             }
             Some(Hit::Unit(unit)) => {
+                if let Selection::Units(units) = &self.sel {
+                    if self.view == View::Rear && units.contains(&unit) {
+                        let origins = units
+                            .iter()
+                            .map(|&u| (u, self.layout.blocks[&u].pos))
+                            .collect();
+                        self.drag = Some(Drag::Blocks { start: w, origins });
+                        return;
+                    }
+                }
                 self.select_unit(unit);
                 if self.view == View::Rear {
                     let offset = w - self.layout.blocks[&unit].pos;
@@ -834,6 +959,16 @@ impl App {
                 }
             }
             Some(Hit::Mode(unit, pair)) => self.cycle_normal_mode(unit, pair),
+            Some(Hit::Relation(pair)) => {
+                let ids = self.rear_links[&pair].clone();
+                self.status = format!(
+                    "{} / {} / {} cordons",
+                    self.doc.alias(pair.0),
+                    self.doc.alias(pair.1),
+                    ids.len()
+                );
+                self.sel = Selection::Group(ids);
+            }
             None => {
                 self.drag = Some(rectangle(false));
             }
@@ -849,7 +984,10 @@ impl App {
         let world = self.active_camera().world(s);
         if self.view == View::Front {
             for (&unit, block) in &self.front_layout.blocks {
-                if let Some(pair) = block.mode_at(world) {
+                if let Some(pair) = block
+                    .mode_at(world)
+                    .filter(|_| block.modes_visible(&self.front_camera))
+                {
                     return Some(Hit::Mode(unit, pair));
                 }
             }
@@ -865,12 +1003,33 @@ impl App {
                 .contains(world)
             })
             .map(Hit::Unit)
+            .or_else(|| self.rear_hit(s).map(Hit::Relation))
     }
     pub fn clear_hover(&mut self) -> bool {
         self.hover.take().is_some()
     }
     pub fn motion(&mut self, s: P) -> bool {
-        if self.editor.is_some() || self.catalog.is_some() || self.cable_props.is_some() {
+        if self.files.dialog.is_some()
+            || self.paths.open
+            || self.presets.is_some()
+            || self.inventory.is_some()
+            || self.multipair_panel.is_some()
+            || self.label_editor.is_some()
+            || self.about.is_some()
+            || self.bay_dialog.is_some()
+            || self.connect_to.is_some()
+            || self.shortcuts.is_some()
+            || self.editor.is_some()
+            || self.catalog.is_some()
+            || self.cable_props.is_some()
+        {
+            return false;
+        }
+        if let Some(menu) = self.menu {
+            if let Some(row) = self.menu_at(menu, s).filter(|&row| row != self.menu_row) {
+                self.menu_row = row;
+                return true;
+            }
             return false;
         }
         let w = self.active_camera().world(s);
@@ -916,7 +1075,12 @@ impl App {
                 );
             }
             None => {
-                let hit = self.hit(s);
+                let hit = match self.view_at(s) {
+                    Some(view) if view != self.view => {
+                        self.pick_pin_in(view, s, None).ok().flatten().map(Hit::Pin)
+                    }
+                    _ => self.hit(s),
+                };
                 if hit == self.hover {
                     return false;
                 }
@@ -938,12 +1102,43 @@ impl App {
                     self.layout.blocks.get_mut(&unit).unwrap().pos = pos;
                 }
             }
+            Some(Drag::Blocks { start, ref origins }) => {
+                let delta = (w - start).snap();
+                for &(unit, origin) in origins {
+                    let block = self.layout.blocks.get_mut(&unit).unwrap();
+                    if block.pos != origin + delta {
+                        self.camera.auto_fit = false;
+                        block.pos = origin + delta;
+                    }
+                }
+            }
         }
         true
     }
+    fn commit_drop(&mut self, from: &End, to: End) -> Result<(), &'static str> {
+        let old = self.snapshot(self.doc.attached(from));
+        let id = self.doc.drop_end(from, to.clone())?;
+        if old.is_empty() {
+            self.created(&[id]);
+        } else {
+            self.record(old);
+        }
+        self.pending = None;
+        self.port_context = Some(to);
+        self.select_cable(id);
+        Ok(())
+    }
+
     pub fn release(&mut self) {
         match self.drag.take() {
             Some(Drag::Block { .. }) => self.status = "Module place".into(),
+            Some(Drag::Blocks { origins, .. }) => {
+                self.status = format!(
+                    "{} modules / Ctrl+Z : annuler le déplacement",
+                    origins.len()
+                );
+                self.record_positions(origins);
+            }
             Some(Drag::Box {
                 rect,
                 ports,
@@ -958,18 +1153,8 @@ impl App {
                 error: None,
                 ..
             }) => {
-                let old = self.snapshot(self.doc.attached(&from));
-                match self.doc.drop_end(&from, to) {
-                    Ok(id) => {
-                        if old.is_empty() {
-                            self.created(&[id]);
-                        } else {
-                            self.record(old);
-                        }
-                        self.pending = None;
-                        self.select_cable(id)
-                    }
-                    Err(e) => self.status = e.into(),
+                if let Err(error) = self.commit_drop(&from, to) {
+                    self.status = error.into();
                 }
             }
             Some(Drag::Plug { error, .. }) => self.status = error.unwrap_or("Depot annule").into(),
@@ -981,6 +1166,111 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::{Chord, Command, CTRL, ENTER, ESC};
+
+    #[test]
+    fn connector_icons_toggle_and_rollover_tracks_the_other_split_pane() {
+        let mut a = App::new(1024, 600);
+        assert!(a.show_connector_icons);
+        a.execute(Command::ToggleConnectorIcons);
+        assert!(!a.show_connector_icons);
+        a.execute(Command::ToggleConnectorIcons);
+        assert!(a.show_connector_icons);
+
+        a.execute(Command::SplitSide);
+        let end = End::new(crate::document::reference_unit("PB-01"), "front-top-1");
+        let at = a.front_camera.screen(a.front_layout.anchor(&end));
+        a.front_camera.scale(at, 1.);
+        let half = f64::from(CONNECTOR_RADIUS);
+        let edge = p(at.x.round() + half - 1., at.y.round() + half - 1.);
+        assert!(a.motion(edge));
+        assert_eq!(a.view, View::Rear);
+        assert!(a.hover == Some(Hit::Pin(end)));
+        a.execute(Command::ToggleConnectorIcons);
+        if (edge - at).x.hypot((edge - at).y) > 8. {
+            assert!(a.motion(edge));
+            assert!(a.hover.is_none());
+        }
+    }
+
+    #[test]
+    fn about_dismisses_without_changing_the_canvas_or_running_shortcuts() {
+        let mut a = App::new(1024, 600);
+        a.execute(Command::About);
+        assert!(a.about.is_some());
+        let overview = Command::Overview.default_chord().unwrap();
+        a.focus(crate::document::reference_unit("DL241"));
+        let zoom = a.camera.zoom;
+        a.dispatch_key(overview, overview.key());
+        assert_eq!(a.camera.zoom, zoom);
+        a.dispatch_key(Chord::new(ESC, 0), ESC);
+        assert!(a.about.is_none());
+    }
+
+    #[test]
+    fn shortcut_capture_stages_conflicts_and_escape_discards_the_draft() {
+        let mut a = App::new(1024, 600);
+        let undo = Command::Undo.default_chord().unwrap();
+        let catalog = Command::Catalog.default_chord();
+        let shortcuts = Chord::new(b'k' as u32, CTRL);
+        a.dispatch_key(shortcuts, shortcuts.key());
+        let selected = a.shortcuts.as_ref().unwrap().selected;
+        assert_eq!(selected, Command::Catalog);
+        a.dispatch_key(Chord::new(ENTER, 0), ENTER);
+        a.dispatch_key(undo, undo.key());
+        let draft = &a.shortcuts.as_ref().unwrap().draft;
+        assert_eq!(draft.lookup(undo), Some(Command::Undo));
+        a.dispatch_key(Chord::new(ENTER, 0), ENTER);
+        let draft = &a.shortcuts.as_ref().unwrap().draft;
+        assert_eq!(draft.lookup(undo), Some(Command::Catalog));
+        assert!(draft.chord(Command::Undo).is_none());
+        a.dispatch_key(Chord::new(ESC, 0), ESC);
+        assert!(a.shortcuts.is_none());
+        assert_eq!(a.keymap.chord(Command::Catalog), catalog);
+        assert_eq!(a.keymap.lookup(undo), Some(Command::Undo));
+    }
+
+    #[test]
+    fn connect_by_address_repatches_in_one_undo_and_reuses_the_input() {
+        let mut a = App::new(1024, 600);
+        let from = End::new(crate::document::reference_unit("PB-01"), "rear-top-1");
+        let to = End::new(crate::document::reference_unit("PB-01"), "rear-top-17");
+        let id = a.doc.attached(&from).unwrap();
+        a.port_context = Some(from.clone());
+        a.execute(Command::ConnectTo);
+        for key in b"PB01T17" {
+            a.dispatch_key(Chord::new(u32::from(*key), 0), u32::from(*key));
+        }
+        a.dispatch_key(Chord::new(ENTER, 0), ENTER);
+        assert!(a.connect_to.is_none(), "adresse de repatch non validée");
+        assert_eq!(a.doc.attached(&to), Some(id));
+        assert_eq!(a.doc.attached(&from), None);
+        a.undo(false);
+        assert_eq!(a.doc.attached(&from), Some(id));
+        assert_eq!(a.doc.attached(&to), None);
+        a.port_context = Some(from);
+        a.execute(Command::ConnectTo);
+        assert_eq!(a.connect_to.as_ref().unwrap().input, "PB01T17");
+    }
+
+    #[test]
+    fn aggregate_counts_follow_the_dense_studio_and_cable_history() {
+        let mut a = App::with_document(1024, 600, Document::dense_console());
+        let total: usize = a.rear_links.values().map(BTreeSet::len).sum();
+        assert_eq!(total, 116);
+        let (&pair, ids) = a.rear_links.first_key_value().unwrap();
+        a.sel = Selection::Group(ids.clone());
+        a.hover = Some(Hit::Relation(pair));
+        a.delete();
+        assert!(!a.rear_links.contains_key(&pair));
+        assert!(a.hover.is_none());
+        a.undo(false);
+        assert_eq!(
+            a.rear_links.values().map(BTreeSet::len).sum::<usize>(),
+            total
+        );
+    }
+
     #[test]
     fn split_resizes_and_routes_gestures_to_each_independent_pane() {
         let mut a = App::new(1024, 600);
@@ -1023,10 +1313,11 @@ mod tests {
     #[test]
     fn front_pair_switch_can_be_undone_and_redone() {
         let mut a = App::new(1024, 600);
-        let unit = UnitId::from("PB-01");
+        let unit = crate::document::reference_unit("PB-01");
         a.press(1, p(265., 44.), false, false);
         let block = &a.front_layout.blocks[&unit];
         let (left, right) = block.pair_span(4);
+        let world = block.pos + p((left + right) / 2., 94.);
         let at = a
             .front_camera
             .screen(block.pos + p((left + right) / 2., 94.));
@@ -1052,12 +1343,17 @@ mod tests {
             a.doc.normal_mode(unit, 4),
             Some(crate::document::NormalMode::Thru)
         );
+        a.front_camera.scale(at, 0.14);
+        assert!(!matches!(
+            a.hit(a.front_camera.screen(world)),
+            Some(Hit::Mode(..))
+        ));
     }
     #[test]
     fn rear_identifies_ends_and_rotates_without_changing_cables() {
         let mut a = App::new(1024, 600);
-        a.focus("PB-01");
-        let end = End::new("PB-01", "rear-top-1");
+        a.focus(crate::document::reference_unit("PB-01"));
+        let end = End::new(crate::document::reference_unit("PB-01"), "rear-top-1");
         let id = a.doc.attached(&end).unwrap();
         let at = a.camera.screen(a.layout.anchor(&end));
         a.motion(at);
@@ -1066,12 +1362,18 @@ mod tests {
         a.release();
         assert_eq!(a.selected_ids(), [id].into_iter().collect());
         let cables = a.doc.cables.clone();
-        a.focus("PB-01");
-        let front_anchor = a.front_layout.anchor(&End::new("PB-01", "front-top-1"));
+        a.focus(crate::document::reference_unit("PB-01"));
+        let front_anchor = a.front_layout.anchor(&End::new(
+            crate::document::reference_unit("PB-01"),
+            "front-top-1",
+        ));
         a.rotate();
-        assert!(!a.layout.blocks[&"PB-01".into()].horizontal);
+        assert!(!a.layout.blocks[&crate::document::reference_unit("PB-01")].horizontal);
         assert_eq!(
-            a.front_layout.anchor(&End::new("PB-01", "front-top-1")),
+            a.front_layout.anchor(&End::new(
+                crate::document::reference_unit("PB-01"),
+                "front-top-1"
+            )),
             front_anchor
         );
         assert_eq!(a.doc.cables, cables);
@@ -1080,10 +1382,10 @@ mod tests {
     #[test]
     fn front_patches_share_labels_and_history_but_keep_their_own_camera() {
         let mut a = App::new(1024, 600);
-        let rear = End::new("PB-01", "rear-top-1");
-        let top = End::new("PB-01", "front-top-1");
-        let bottom = End::new("PB-02", "front-bottom-1");
-        let moved_to = End::new("PB-02", "front-bottom-2");
+        let rear = End::new(crate::document::reference_unit("PB-01"), "rear-top-1");
+        let top = End::new(crate::document::reference_unit("PB-01"), "front-top-1");
+        let bottom = End::new(crate::document::reference_unit("PB-02"), "front-bottom-1");
+        let moved_to = End::new(crate::document::reference_unit("PB-02"), "front-bottom-2");
         let label = a.doc.patch_label(&rear).unwrap().label;
         let initial = a.doc.cables.clone();
         let rear_origin = a.camera.origin;
@@ -1101,13 +1403,16 @@ mod tests {
         assert_eq!(a.doc.attached(&bottom), Some(id));
         assert!(a
             .doc
-            .drop_end(&top, End::new("PB-03", "rear-top-17"))
+            .drop_end(
+                &top,
+                End::new(crate::document::reference_unit("PB-03"), "rear-top-17")
+            )
             .is_err());
         assert!(a
             .doc
             .connect(
-                End::new("PB-03", "front-top-17"),
-                End::new("PB-03", "rear-top-17")
+                End::new(crate::document::reference_unit("PB-03"), "front-top-17"),
+                End::new(crate::document::reference_unit("PB-03"), "rear-top-17")
             )
             .is_err());
 
@@ -1134,7 +1439,7 @@ mod tests {
     #[test]
     fn module_menu_opens_and_duplicate_is_a_real_action() {
         let mut a = App::new(1000, 532);
-        a.focus("DL241");
+        a.focus(crate::document::reference_unit("DL241"));
         let before = a.doc.count();
         a.press(1, p(238., 15.), false, false);
         assert_eq!(a.menu, Some(Menu::Module));
@@ -1146,7 +1451,7 @@ mod tests {
     #[test]
     fn module_context_palette_and_cycle_are_instance_local() {
         let mut a = App::new(1000, 532);
-        let unit: UnitId = "DL241".into();
+        let unit = crate::document::reference_unit("DL241");
         a.focus(unit);
         a.cycle_module_color();
         assert_eq!(a.module_colors[&unit], 2);
@@ -1173,9 +1478,9 @@ mod tests {
     #[test]
     fn insert_y_gesture_commits_three_ports_and_one_selectable_cable() {
         let mut a = App::with_document(1200, 700, Document::studio());
-        let insert = End::new("CR1604", "busL");
-        let send = End::new("MICROVERB", "in1");
-        let return_end = End::new("MICROVERB", "out1");
+        let insert = End::new(crate::document::reference_unit("CR1604"), "busL");
+        let send = End::new(crate::document::reference_unit("MICROVERB"), "in1");
+        let return_end = End::new(crate::document::reference_unit("MICROVERB"), "out1");
         a.toggle_insert_y();
         for end in [&insert, &send, &return_end] {
             a.pin(end.clone());

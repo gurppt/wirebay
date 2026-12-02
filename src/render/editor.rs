@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     document::Role,
-    editor::{Editor, EditorTab, BUTTON_H, CONNECTORS, LIST_Y, ROW_H},
+    editor::{Editor, EditorTab, BUTTON_H, CONNECTORS, LIST_Y, PORT_ROW_H, ROW_H},
 };
 
 impl Surface<'_> {
@@ -128,9 +128,7 @@ impl Surface<'_> {
             WHITE,
             &format!(
                 "{}  /  Brouillon",
-                ed.target
-                    .map(|u| u.to_string())
-                    .unwrap_or_else(|| "Bibliotheque".into())
+                ed.target.map_or("Bibliotheque", |u| a.doc.alias(u))
             ),
         )?;
         self.rect(w - 100, 7, 90, 24, PANEL)?;
@@ -329,22 +327,23 @@ impl Surface<'_> {
             .iter()
             .enumerate()
             .skip(ed.scroll)
-            .take(Editor::rows(h))
+            .take(Editor::port_rows(h))
         {
-            let y = LIST_Y + (i - ed.scroll) as i32 * ROW_H;
+            let y = LIST_Y + (i - ed.scroll) as i32 * PORT_ROW_H;
+            let baseline = y + PORT_ROW_H / 2 + 4;
             let col = if ed.selected.contains(&i) {
                 AMBER
             } else {
                 WHITE
             };
             if ed.selected.contains(&i) {
-                self.rect(12, y, w - 24, ROW_H, SELECTED)?;
+                self.rect(12, y, w - 24, PORT_ROW_H, SELECTED)?;
             }
-            self.text(20, y + 14, MUTED, &format!("{:02}", i + 1))?;
-            self.text(72, y + 14, col, &sock.label)?;
+            self.text(20, baseline, MUTED, &format!("{:02}", i + 1))?;
+            self.text(72, baseline, col, &sock.label)?;
             self.text(
                 w * 42 / 100,
-                y + 14,
+                baseline,
                 col,
                 if sock.role == Role::Input {
                     "IN"
@@ -353,15 +352,23 @@ impl Surface<'_> {
                 },
             )?;
             let connector_x = w * 56 / 100;
-            self.connector_icon(
-                Point {
-                    x: (connector_x + 5) as i16,
-                    y: (y + 9) as i16,
-                },
-                sock.connector_kind(),
+            if let Some(frame) = super::bitmap::connector_frame(sock.connector_kind(), false) {
+                self.draw_connector(
+                    Point {
+                        x: (connector_x + CONNECTOR_SIZE / 2) as i16,
+                        y: (y + PORT_ROW_H / 2) as i16,
+                    },
+                    frame,
+                    self.window_viewport(),
+                )?;
+            }
+            self.text(
+                connector_x + CONNECTOR_SIZE + 4,
+                baseline,
+                col,
+                sock.connector_kind().short(),
             )?;
-            self.text(connector_x + 14, y + 14, col, sock.connector_kind().short())?;
-            self.text(w * 72 / 100, y + 14, MUTED, &sock.group)?;
+            self.text(w * 72 / 100, baseline, MUTED, &sock.group)?;
         }
         let controls_y = h - 100;
         let preview_y = controls_y - 76;
