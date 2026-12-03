@@ -64,6 +64,63 @@ fn wait_for_frame(c: &RustConnection, _: Instant) -> Result<Option<Event>> {
     Ok(Some(c.wait_for_event()?))
 }
 
+#[derive(Default)]
+struct Pointer {
+    down: Option<u8>,
+}
+
+impl Pointer {
+    fn press(&mut self, button: u8, state: KeyButMask, app: &mut App) -> bool {
+        if let Some(down) = self.down {
+            let masks = [
+                KeyButMask::BUTTON1,
+                KeyButMask::BUTTON2,
+                KeyButMask::BUTTON3,
+            ];
+            if state.contains(masks[usize::from(down - 1)]) {
+                return false;
+            }
+            self.cancel(app, "missing release");
+        }
+        if (1..=3).contains(&button) {
+            self.down = Some(button);
+        }
+        true
+    }
+
+    fn release(&mut self, button: u8) -> bool {
+        if self.down != Some(button) {
+            return false;
+        }
+        self.down = None;
+        true
+    }
+
+    fn cancel(&mut self, app: &mut App, reason: &str) {
+        let had_button = self.down.take().is_some();
+        #[cfg(debug_assertions)]
+        if had_button {
+            trace_input(reason);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = (had_button, reason);
+        app.abort_pointer_gesture();
+    }
+}
+
+#[cfg(debug_assertions)]
+fn trace_input(event: &str) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REMAINING: AtomicUsize = AtomicUsize::new(64);
+    if std::env::var_os("WIREBAY_TRACE_INPUT").is_some()
+        && REMAINING
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+    {
+        eprintln!("wirebay input: {event}");
+    }
+}
+
 fn main() -> Result<()> {
     let started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -140,6 +197,7 @@ fn main() -> Result<()> {
         b"wirebay\0Wirebay\0",
     )?;
     let mut keyboard = keys(&c)?;
+    let new_project = opened.is_none();
     let mut app = if let Some((path, project)) = opened {
         App::from_project(w.into(), h.into(), path, project)
     } else if args.iter().any(|arg| arg == "--dense-console") {
@@ -152,6 +210,10 @@ fn main() -> Result<()> {
         App::new(w.into(), h.into())
     };
     if !bench {
+        if new_project {
+            app.execute(crate::commands::Command::SplitSide);
+            app.set_file_baseline();
+        }
         app.load_shortcuts();
         app.load_preferences();
     }
@@ -237,14 +299,16 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let mut pressed_button = None;
+    let mut pointer = Pointer::default();
     let mut visible = true;
     let mut next_frame = Instant::now();
     let mut caret = None;
     let mut focused = true;
     loop {
         let deadline = [
-            (visible && app.animation_visible()).then_some(next_frame),
+            (visible && (app.animation_visible() || app.ribbon_transition.is_some()))
+                .then_some(next_frame),
+            app.ribbon_transition.as_ref().map(|t| t.expires),
             app.flash.as_ref().map(|flash| flash.expires),
             caret.filter(|_| cfg!(unix) && focused && visible && app.connect_to.is_some()),
         ]
@@ -274,20 +338,23 @@ fn main() -> Result<()> {
                     focused = true;
                     dirty = true;
                 }
-                Event::FocusOut(_) => {
+                Event::FocusOut(e)
+                    if matches!(e.mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED) =>
+                {
                     focused = false;
+                    pointer.cancel(&mut app, "focus lost");
                     dirty = true;
                 }
-                Event::UnmapNotify(_) => visible = false,
+                Event::UnmapNotify(_) => {
+                    visible = false;
+                    pointer.cancel(&mut app, "window unmapped");
+                }
                 Event::MapNotify(_) => visible = true,
                 Event::ConfigureNotify(e) => {
                     app.resize(e.width.into(), e.height.into());
                     dirty = true;
                 }
-                Event::ButtonPress(e) if pressed_button.is_none() => {
-                    if e.detail <= 3 {
-                        pressed_button = Some(e.detail);
-                    }
+                Event::ButtonPress(e) if pointer.press(e.detail, e.state, &mut app) => {
                     app.press(
                         e.detail,
                         p(e.event_x.into(), e.event_y.into()),
@@ -297,8 +364,7 @@ fn main() -> Result<()> {
                     dirty = true;
                 }
                 Event::ButtonRelease(e) => {
-                    if pressed_button == Some(e.detail) {
-                        pressed_button = None;
+                    if pointer.release(e.detail) {
                         let at = p(e.event_x.into(), e.event_y.into());
                         if e.detail == 1 {
                             app.release_editor_route(at);
@@ -314,6 +380,9 @@ fn main() -> Result<()> {
                     event = c.poll_for_event()?;
                     if app.editor.is_none()
                         && app.catalog.is_none()
+                        && !app.parc_search
+                        && app.frame_name.is_none()
+                        && app.studio_edit.is_none()
                         && app.cable_props.is_none()
                         && app.bay_dialog.is_none()
                         && app.connect_to.is_none()
@@ -390,10 +459,21 @@ fn main() -> Result<()> {
             dirty |= app.motion(pos);
         }
         let now = Instant::now();
-        if visible && app.animation_visible() && now >= next_frame {
-            app.signal_frame = app.signal_frame.wrapping_add(1);
+        let animate_signal = visible && app.animation_visible();
+        if visible && (animate_signal || app.ribbon_transition.is_some()) && now >= next_frame {
+            if animate_signal {
+                app.signal_frame = app.signal_frame.wrapping_add(1);
+            }
             next_frame = now + Duration::from_millis(60);
             dirty = true;
+        }
+        if app
+            .ribbon_transition
+            .as_ref()
+            .is_some_and(|t| t.expires <= now)
+        {
+            app.ribbon_transition = None;
+            dirty |= visible;
         }
         if app.flash.as_ref().is_some_and(|flash| flash.expires <= now) {
             app.flash = None;
@@ -413,4 +493,43 @@ fn main() -> Result<()> {
             caret = None;
         }
     }
+}
+
+#[test]
+fn missed_release_and_focus_loss_keep_rear_canvas_interactive() {
+    use crate::{
+        app::{Drag, Selection},
+        commands::Command,
+        document::Document,
+    };
+    let mut app = App::with_document(1024, 600, Document::empty());
+    let bay = app.doc.install_patchbay(4).unwrap();
+    app.place_unit(bay);
+    app.execute(Command::PathTests);
+    let b = crate::app::PathPanel::new(1024, 600).actions[0];
+    app.press(1, p(f64::from(b.x + 5), f64::from(b.y + 5)), false, false);
+    assert!(app.paths.draft.is_some());
+    let pos = p(900., 530.);
+    let mut pointer = Pointer::default();
+    assert!(pointer.press(1, KeyButMask::default(), &mut app));
+    app.press(1, pos, false, false);
+    assert!(matches!(app.drag, Some(Drag::Box { .. })));
+    assert!(app.paths.draft.is_none());
+    assert!(pointer.press(1, KeyButMask::default(), &mut app));
+    assert!(app.drag.is_none());
+    let center = {
+        let b = &app.layout.blocks[&bay];
+        app.camera.screen(b.pos + b.size * 0.5)
+    };
+    app.press(1, center, false, false);
+    let origin = app.layout.blocks[&bay].pos;
+    app.motion(center + p(30., 25.));
+    assert_ne!(app.layout.blocks[&bay].pos, origin);
+    pointer.cancel(&mut app, "test");
+    assert_eq!(app.layout.blocks[&bay].pos, origin);
+    assert!(app.sel == Selection::Unit(bay));
+    assert!(!pointer.release(1));
+    assert!(pointer.press(1, KeyButMask::default(), &mut app));
+    app.press(1, center, false, false);
+    assert!(matches!(app.drag, Some(Drag::Block { .. })));
 }

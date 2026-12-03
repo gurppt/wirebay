@@ -52,7 +52,7 @@ impl std::ops::Sub for P {
         p(self.x - b.x, self.y - b.y)
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Viewport {
     pub x: i32,
     pub y: i32,
@@ -235,9 +235,14 @@ impl Block {
             rows[row] += 1;
             let count = totals[row];
             let step = (size.x - 16.) / count.max(1) as f64;
+            let display_slot = if bay && !front && horizontal {
+                count - 1 - slot
+            } else {
+                slot
+            };
             let offset = if horizontal {
                 p(
-                    8. + (slot as f64 + 0.5) * step,
+                    8. + (display_slot as f64 + 0.5) * step,
                     if side { size.y } else { 0. },
                 )
             } else {
@@ -355,6 +360,45 @@ impl Layout {
         self.blocks
             .insert(unit, Block::new(doc, unit, p(x, y).snap(), true, front));
     }
+    pub fn try_place_in_view(&mut self, unit: UnitId, camera: &Camera) -> bool {
+        let block = &self.blocks[&unit];
+        let size = block.size;
+        let area = camera.viewport;
+        let start = camera.world(p(f64::from(area.x + 16), f64::from(area.y + 16)));
+        let end = camera.world(p(
+            f64::from(area.right() - 16),
+            f64::from(area.bottom() - 16),
+        ));
+        let space = end - start - size;
+        if space.x < 0. || space.y < 0. {
+            return false;
+        }
+        let fits = |at: P| {
+            self.blocks
+                .iter()
+                .filter(|(id, _)| **id != unit)
+                .all(|(_, other)| {
+                    let end = at + size + p(12., 12.);
+                    let extent = other.pos + other.size + p(12., 12.);
+                    end.x <= other.pos.x
+                        || extent.x <= at.x
+                        || end.y <= other.pos.y
+                        || extent.y <= at.y
+                })
+        };
+        let candidates = (0..=8).flat_map(|row| {
+            (0..=8).map(move |col| {
+                p(space.x * f64::from(col) / 8., space.y * f64::from(row) / 8.) + start
+            })
+        });
+        if let Some(at) = candidates.map(P::snap).find(|&at| fits(at)) {
+            self.blocks.get_mut(&unit).unwrap().pos = at;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn rebuild_bay(&mut self, doc: &Document, u: UnitId, horizontal: bool, front: bool) {
         let pos = self.blocks[&u].pos;
         self.blocks
@@ -376,6 +420,17 @@ impl Layout {
     pub fn anchor(&self, e: &End) -> P {
         let b = &self.blocks[&e.unit];
         b.pos + b.pins.iter().find(|pin| pin.end == *e).unwrap().offset
+    }
+    pub fn terminal(&self, e: &End) -> (P, P) {
+        let block = &self.blocks[&e.unit];
+        let pin = block.pins.iter().find(|pin| pin.end == *e).unwrap();
+        let outward = if pin.far_side { 1. } else { -1. };
+        let direction = if block.horizontal {
+            p(0., outward)
+        } else {
+            p(outward, 0.)
+        };
+        (block.pos + pin.offset, direction)
     }
     pub fn fit(&self, c: &mut Camera) {
         if self.blocks.is_empty() {

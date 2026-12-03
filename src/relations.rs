@@ -1,7 +1,7 @@
 //! Presentation and interactions for declarative paths.
 use crate::{
     document::{Definition, Role},
-    layout::{p, Viewport, P},
+    layout::{p, P},
 };
 pub use wirebay::model_relation::Behavior;
 use wirebay::model_relation::Relation;
@@ -19,7 +19,8 @@ pub struct RelationEditor {
     pub to: Option<String>,
     pub behavior: Behavior,
     pub enabled: bool,
-    pub graph_offset: [usize; 2],
+    pub condition: String,
+    pub undo: Vec<Vec<Relation>>,
     pub drag_from: bool,
 }
 impl Default for RelationEditor {
@@ -31,113 +32,68 @@ impl Default for RelationEditor {
             from: None,
             to: None,
             behavior: Behavior::Through,
-            enabled: false,
-            graph_offset: [0; 2],
+            enabled: true,
+            condition: String::new(),
+            undo: Vec::new(),
             drag_from: false,
         }
     }
 }
 impl RelationEditor {
-    pub fn graph_area(width: i32, height: i32) -> Viewport {
-        let x = width * 38 / 100;
-        Viewport {
-            x,
-            y: 82,
-            width: width - x - 228,
-            height: (height - 145).max(28),
+    pub fn graph_wire(from: P, to: P, horizontal: bool, index: usize) -> [P; 4] {
+        let offset = (index as f64 % 7. - 3.) * 4.;
+        if horizontal {
+            let rail = (from.y + to.y) * 0.5 + offset;
+            [from, p(from.x, rail), p(to.x, rail), to]
+        } else {
+            let rail = (from.x + to.x) * 0.5 + offset;
+            [from, p(rail, from.y), p(rail, to.y), to]
         }
     }
 
-    pub fn graph_ports<'a>(
-        &self,
-        d: &'a Definition,
-        area: Viewport,
-        side: usize,
-    ) -> impl Iterator<Item = (P, &'a crate::document::Socket)> {
-        let n = ((area.height - 42) / 17).max(1) as usize;
-        let x = if side == 0 {
-            area.x + 98
-        } else {
-            area.right() - 98
-        };
-        let role = if side == 0 { Role::Input } else { Role::Output };
-        d.sockets
-            .iter()
-            .filter(move |s| s.role == role)
-            .skip(self.graph_offset[side])
-            .take(n)
-            .enumerate()
-            .map(move |(i, s)| (p(f64::from(x), f64::from(area.y + 35) + i as f64 * 17.), s))
-    }
-
-    pub fn graph_wire(from: P, to: P, index: usize) -> [P; 4] {
-        let rail = (from.x + to.x) * 0.5 + (index as f64 % 7. - 3.) * 4.;
-        [from, p(rail, from.y), p(rail, to.y), to]
-    }
-
-    pub fn graph_pick(
+    pub fn pick_port(
         &mut self,
-        d: &mut Definition,
-        area: Viewport,
-        at: P,
+        model: &mut Definition,
+        id: &str,
+        role: Role,
         release: bool,
     ) -> Result<(), String> {
-        let side = usize::from(at.x > f64::from(area.x + area.width / 2));
-        let port = self
-            .graph_ports(d, area, side)
-            .find(|(pin, _)| (pin.x - at.x).abs() <= 94. && (pin.y - at.y).abs() < 8.)
-            .map(|(_, port)| port.id.clone());
-        if let Some(port) = port {
-            if side == 0 && !release {
+        match role {
+            Role::Input if !release => {
                 self.drag_from = true;
-                self.from = Some(port.clone());
+                self.from = Some(id.into());
                 self.to = None;
+                self.behavior = Behavior::Through;
+                self.enabled = true;
+                self.condition.clear();
                 self.selected = None;
-            } else if side == 1 && self.from.is_some() && self.to.as_deref() != Some(port.as_str())
-            {
-                self.to = Some(port.clone());
+            }
+            Role::Output if self.from.is_some() && self.to.as_deref() != Some(id) => {
+                self.to = Some(id.into());
                 let from = self.from.as_deref().unwrap();
-                if let Some(index) = d
+                if let Some(index) = model
                     .relations
                     .iter()
-                    .position(|route| route.from == from && route.to == port)
+                    .position(|route| route.from == from && route.to == id)
                 {
-                    self.pick(d, index);
+                    self.pick(model, index);
                 } else {
-                    self.action(d, 3)?;
+                    self.action(model, 3)?;
                 }
             }
-        } else if !release {
-            let inputs: std::collections::BTreeMap<_, _> = self
-                .graph_ports(d, area, 0)
-                .map(|(p, s)| (s.id.as_str(), p))
-                .collect();
-            let outputs: std::collections::BTreeMap<_, _> = self
-                .graph_ports(d, area, 1)
-                .map(|(p, s)| (s.id.as_str(), p))
-                .collect();
-            let pick = d
-                .relations
-                .iter()
-                .enumerate()
-                .filter_map(|(index, route)| {
-                    let wire = Self::graph_wire(
-                        *inputs.get(route.from.as_str())?,
-                        *outputs.get(route.to.as_str())?,
-                        index,
-                    );
-                    wire.windows(2)
-                        .map(|points| crate::app::segment_distance(at, points[0], points[1]))
-                        .min_by(f64::total_cmp)
-                        .map(|distance| (index, distance))
-                })
-                .filter(|&(_, distance)| distance < 5.)
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((index, _)) = pick {
-                self.pick(d, index);
-            }
+            _ => (),
         }
         Ok(())
+    }
+
+    pub fn remember(&mut self, before: Vec<Relation>, model: &Definition) {
+        if before == model.relations {
+            return;
+        }
+        if self.undo.len() == 32 {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
     }
 
     pub fn generate_defaults(&mut self, d: &mut Definition) -> Result<(), String> {
@@ -231,6 +187,7 @@ impl RelationEditor {
                     self.to = Some(r.to.clone());
                     self.behavior = r.behavior;
                     self.enabled = r.enabled;
+                    self.condition = r.condition.clone();
                 }
             }
             page => {
@@ -248,6 +205,7 @@ impl RelationEditor {
         }
     }
     pub fn action(&mut self, d: &mut Definition, n: usize) -> Result<(), String> {
+        let before = matches!(n, 3 | 4 | 7).then(|| d.relations.clone());
         match n {
             0 => {
                 self.page = RelationPage::Source;
@@ -265,8 +223,8 @@ impl RelationEditor {
                     from,
                     to,
                     behavior: self.behavior,
-                    condition: String::new(),
-                    enabled: self.enabled,
+                    condition: self.condition.clone(),
+                    enabled: self.behavior != Behavior::Switch || self.enabled,
                 })?;
                 self.selected = Some(d.relations.len() - 1);
                 self.page = RelationPage::List;
@@ -286,9 +244,13 @@ impl RelationEditor {
                     return Err("Selectionner le chemin a modifier dans la liste".into());
                 }
                 r.behavior = self.behavior;
-                r.enabled = self.enabled;
+                r.enabled = self.behavior != Behavior::Switch || self.enabled;
+                r.condition = self.condition.clone();
             }
             _ => (),
+        }
+        if let Some(before) = before {
+            self.remember(before, d);
         }
         Ok(())
     }
@@ -349,29 +311,14 @@ fn graph_creates_and_removes_a_draft_route_without_touching_the_document() {
     let unit = crate::document::reference_unit("DL241");
     let mut definition = doc.device(unit).unwrap().clone();
     let original = definition.relations.len();
-    let area = RelationEditor::graph_area(1024, 600);
     let mut editor = RelationEditor::default();
-    let mut link = None;
-    for (from, input) in editor.graph_ports(&definition, area, 0) {
-        for (to, output) in editor.graph_ports(&definition, area, 1) {
-            if !definition
-                .relations
-                .iter()
-                .any(|r| r.from == input.id && r.to == output.id)
-            {
-                link = Some((from, to));
-                break;
-            }
-        }
-        if link.is_some() {
-            break;
-        }
-    }
-    let (from, to) = link.unwrap();
     editor
-        .graph_pick(&mut definition, area, from, false)
+        .pick_port(&mut definition, "in1", Role::Input, false)
         .unwrap();
-    editor.graph_pick(&mut definition, area, to, true).unwrap();
+    editor
+        .pick_port(&mut definition, "out1", Role::Output, true)
+        .unwrap();
+    assert!(definition.relations.last().unwrap().enabled);
     assert_eq!(definition.relations.len(), original + 1);
     editor.action(&mut definition, 4).unwrap();
     assert_eq!(definition.relations.len(), original);

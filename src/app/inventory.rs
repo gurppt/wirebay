@@ -7,7 +7,13 @@ use crate::{
 use wirebay::document::inventory::{CableEnds, CableSpec, Inventory};
 
 pub const PANEL_WIDTH: i32 = 790;
-pub const ACTIONS: [&str; 5] = ["Périmètre", "Stock", "Ajouter", "Cordons", "Exporter CSV"];
+pub const ACTIONS: [&str; 5] = [
+    "Inclure les presets",
+    "Stock",
+    "Ajouter",
+    "Cordons",
+    "Exporter achats",
+];
 
 #[derive(Default)]
 pub struct InventoryPanel {
@@ -16,8 +22,56 @@ pub struct InventoryPanel {
     pub offset: usize,
     pub cover_presets: bool,
     pub individual: bool,
+    pub purchases_only: bool,
+    pub face: usize,
     pub stock: Option<StockForm>,
     pub notice: String,
+}
+
+impl InventoryPanel {
+    pub fn tabs(bounds: Viewport) -> [Viewport; 3] {
+        std::array::from_fn(|i| Viewport {
+            x: bounds.x + 8 + i as i32 * 88,
+            y: bounds.y + 25,
+            width: 86,
+            height: 18,
+        })
+    }
+
+    pub fn rows(
+        &self,
+    ) -> impl Iterator<Item = (&CableSpec, &wirebay::document::inventory::Quantities)> {
+        self.data
+            .rows
+            .iter()
+            .filter(|(_, q)| match self.face {
+                1 => q.rear > 0,
+                2 => {
+                    if self.cover_presets {
+                        q.peak_front > 0
+                    } else {
+                        q.front > 0
+                    }
+                }
+                _ => true,
+            })
+            .filter(|(_, q)| !self.purchases_only || q.to_buy(self.cover_presets) > 0)
+    }
+    pub fn filter_button(bounds: Viewport) -> Viewport {
+        Viewport {
+            x: bounds.right() - 210,
+            y: bounds.y + 3,
+            width: 132,
+            height: 19,
+        }
+    }
+}
+
+pub fn inventory_table(width: i32, height: i32) -> TablePanel {
+    let mut panel = TablePanel::new(width, height, PANEL_WIDTH);
+    panel.list.y += 23;
+    panel.list.height -= 23;
+    panel
 }
 
 pub fn stock_cell(list: Viewport, row: usize) -> Viewport {
@@ -44,7 +98,7 @@ pub struct StockForm {
 impl StockForm {
     fn new(spec: CableSpec, owned: u32, new: bool) -> Self {
         Self {
-            ends: spec.ends,
+            ends: spec.ends.clone(),
             length: spec.length_mm.map(|mm| mm.to_string()).unwrap_or_default(),
             quantity: if new {
                 String::new()
@@ -96,6 +150,13 @@ impl StockForm {
                 String::new(),
                 "Valider".into(),
             ],
+            CableEnds::MixedMultipair(_) => [
+                "Multipaire mixte".into(),
+                String::new(),
+                String::new(),
+                String::new(),
+                "Valider".into(),
+            ],
         }
     }
 
@@ -105,7 +166,7 @@ impl StockForm {
             let plugs = [Trs, Ts, XlrMale, XlrFemale, Rca, Unknown];
             plugs[(plugs.iter().position(|&p| p == plug).unwrap() + 1) % plugs.len()]
         };
-        self.ends = match (self.ends, index) {
+        self.ends = match (self.ends.clone(), index) {
             (CableEnds::Pair(_, _), 0) => CableEnds::Insert {
                 insert: Trs,
                 send: Ts,
@@ -147,7 +208,7 @@ impl StockForm {
                 send,
                 ret: cycle(ret),
             },
-            _ => self.ends,
+            (ends, _) => ends,
         };
     }
 
@@ -157,7 +218,7 @@ impl StockForm {
             .parse::<u32>()
             .map_err(|_| "Indiquer la quantité possédée")?;
         if !self.new {
-            return Ok((self.spec, quantity));
+            return Ok((self.spec.clone(), quantity));
         }
         if quantity == 0 {
             return Err("Indiquer une quantité positive");
@@ -173,7 +234,7 @@ impl StockForm {
                     .ok_or("Longueur en mm invalide")?,
             )
         };
-        let ends = match self.ends {
+        let ends = match self.ends.clone() {
             CableEnds::Pair(a, b) => CableEnds::Pair(a.min(b), a.max(b)),
             CableEnds::Multipair { a, b, .. } => {
                 let lanes = self
@@ -203,13 +264,13 @@ impl App {
         if p.individual {
             self.doc.cables.len()
         } else {
-            p.data.rows.len()
+            p.rows().count()
         }
     }
 
     fn select_inventory(&mut self, index: usize) {
         let count = self.inventory_count();
-        let rows = TablePanel::new(self.width, self.height, PANEL_WIDTH).rows();
+        let rows = inventory_table(self.width, self.height).rows();
         let p = self.inventory.as_mut().unwrap();
         p.selected = index.min(count.saturating_sub(1));
         p.offset = p
@@ -222,10 +283,15 @@ impl App {
         let p = self.inventory.as_mut().unwrap();
         p.notice.clear();
         match index {
-            0 if !p.individual => p.cover_presets = !p.cover_presets,
+            0 if !p.individual => {
+                p.cover_presets = !p.cover_presets;
+                p.selected = 0;
+                p.offset = 0;
+            }
             1 if !p.individual => {
-                if let Some((&spec, item)) = p.data.rows.iter().nth(p.selected) {
-                    p.stock = Some(StockForm::new(spec, item.owned, false));
+                let chosen = p.rows().nth(p.selected).map(|(s, q)| (s.clone(), q.owned));
+                if let Some((spec, owned)) = chosen {
+                    p.stock = Some(StockForm::new(spec, owned, false));
                 }
             }
             2 if !p.individual => {
@@ -244,8 +310,13 @@ impl App {
                 p.selected = 0;
             }
             4 => {
+                let (individual, cover) = (p.individual, p.cover_presets);
                 self.inventory = None;
-                self.export_csv();
+                if individual {
+                    self.export_csv();
+                } else {
+                    self.export_purchases(cover);
+                }
             }
             _ => (),
         }
@@ -261,17 +332,16 @@ impl App {
                 Ok((spec, owned))
             }
         });
-        let result = result.and_then(|(spec, owned)| self.edit_stock(spec, owned).map(|()| spec));
+        let result =
+            result.and_then(|(spec, owned)| self.edit_stock(spec.clone(), owned).map(|()| spec));
         match result {
             Ok(spec) => {
                 let p = self.inventory.as_mut().unwrap();
                 p.data = self.doc.inventory();
                 p.stock = None;
                 let index = p
-                    .data
-                    .rows
-                    .keys()
-                    .position(|&key| key == spec)
+                    .rows()
+                    .position(|(key, _)| key == &spec)
                     .unwrap_or(p.selected);
                 self.select_inventory(index);
                 self.inventory.as_mut().unwrap().notice =
@@ -282,7 +352,7 @@ impl App {
     }
 
     pub(super) fn inventory_press(&mut self, button: u8, at: P) {
-        let panel = TablePanel::new(self.width, self.height, PANEL_WIDTH);
+        let panel = inventory_table(self.width, self.height);
         let count = self.inventory_count();
         let p = self.inventory.as_mut().unwrap();
         if button == 1 && (panel.close.contains(at) || !panel.bounds.contains(at)) {
@@ -323,7 +393,19 @@ impl App {
                 (p.offset + 3).min(count.saturating_sub(panel.rows()))
             };
         } else if button == 1 {
-            if let Some(i) = panel.actions.iter().position(|area| area.contains(at)) {
+            if let Some(face) = InventoryPanel::tabs(panel.bounds)
+                .iter()
+                .position(|tab| tab.contains(at))
+                .filter(|_| !p.individual)
+            {
+                p.face = face;
+                p.selected = 0;
+                p.offset = 0;
+            } else if !p.individual && InventoryPanel::filter_button(panel.bounds).contains(at) {
+                p.purchases_only = !p.purchases_only;
+                p.selected = 0;
+                p.offset = 0;
+            } else if let Some(i) = panel.actions.iter().position(|area| area.contains(at)) {
                 self.inventory_action(i);
             } else if panel.list.contains(at) {
                 let row = ((at.y as i32 - panel.list.y) / TablePanel::ROW) as usize;
@@ -415,9 +497,9 @@ impl App {
 fn stock_cells_edit_inline_and_tab_commits_the_previous_quantity() {
     let mut app = App::with_document(1024, 600, crate::document::Document::dense_console());
     app.open_inventory();
-    let panel = TablePanel::new(app.width, app.height, PANEL_WIDTH);
+    let panel = inventory_table(app.width, app.height);
     let cell = stock_cell(panel.list, 0);
-    let spec = *app
+    let spec = app
         .inventory
         .as_ref()
         .unwrap()
@@ -425,7 +507,8 @@ fn stock_cells_edit_inline_and_tab_commits_the_previous_quantity() {
         .rows
         .keys()
         .next()
-        .unwrap();
+        .unwrap()
+        .clone();
     app.inventory_press(
         1,
         crate::layout::p(f64::from(cell.x + 5), f64::from(cell.y + 5)),
@@ -433,10 +516,10 @@ fn stock_cells_edit_inline_and_tab_commits_the_previous_quantity() {
     assert!(app.inventory.as_ref().unwrap().stock.is_some());
     app.inventory_key(Chord::new(b'7'.into(), 0), b'7'.into());
     app.inventory_key(Chord::new(0xff09, 0), 0xff09);
-    assert_eq!(app.doc.owned_stock(spec), 7);
+    assert_eq!(app.doc.owned_stock(&spec), 7);
     assert_eq!(app.inventory.as_ref().unwrap().selected, 1);
     app.inventory_key(Chord::new(ESC, 0), ESC);
     assert!(app.inventory.as_ref().unwrap().stock.is_none());
     app.undo(false);
-    assert_eq!(app.doc.owned_stock(spec), 0);
+    assert_eq!(app.doc.owned_stock(&spec), 0);
 }

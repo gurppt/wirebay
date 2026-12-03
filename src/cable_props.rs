@@ -19,8 +19,6 @@ pub struct CableProps {
     pub terminations: [String; 3],
     pub insert_y: bool,
     changed: [bool; 2],
-    pub color: Option<usize>,
-    change_color: bool,
     pub field: Property,
     pub notice: String,
 }
@@ -54,11 +52,6 @@ impl App {
         let same_b = ids
             .iter()
             .all(|id| self.doc.cables[id].plug_b == cable.plug_b);
-        let color = ids
-            .iter()
-            .all(|id| self.doc.cables[id].color == cable.color)
-            .then_some(cable.color)
-            .flatten();
         self.cable_props = Some(CableProps {
             ids,
             group: if mixed[0] { String::new() } else { group },
@@ -87,8 +80,6 @@ impl App {
             ],
             insert_y: cable.insert_y.is_some(),
             changed: [false; 2],
-            color,
-            change_color: false,
             field: Property::Group,
             notice:
                 "Tab : champ   /   Ctrl+A : effacer   /   Entree : appliquer   /   Echap : fermer"
@@ -161,10 +152,6 @@ impl App {
                     ed.mixed[1] = false;
                 }
             }
-            128..=148 if (79..175).contains(&x) => {
-                ed.color = Some(((x - 79) / 24) as usize);
-                ed.change_color = true;
-            }
             206..=231 if x >= bounds.width - 128 => self.apply_cable_props(),
             206..=231 if (8..175).contains(&x) => {
                 self.cable_props = None;
@@ -205,9 +192,7 @@ impl App {
             .into_iter()
             .filter(|id| {
                 let c = &self.doc.cables[id];
-                (ed.changed[0] && c.group != group)
-                    || (ed.changed[1] && c.length_mm != length)
-                    || (ed.change_color && c.color != ed.color)
+                (ed.changed[0] && c.group != group) || (ed.changed[1] && c.length_mm != length)
             })
             .collect();
         let before = self.snapshot(ids.iter().copied());
@@ -218,9 +203,6 @@ impl App {
             }
             if ed.changed[1] {
                 c.length_mm = length;
-            }
-            if ed.change_color {
-                c.color = ed.color;
             }
         }
         self.history.push(before);

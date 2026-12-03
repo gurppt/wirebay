@@ -12,7 +12,7 @@ pub const DEVICE_COLORS: [u32; 10] = [
 ];
 pub const CABLE_COLORS: [u32; 4] = [0x8dd3c1, 0xc6abcd, 0x9ebde3, 0xffbc66];
 pub const LABEL_SLOTS: [u32; 4] = [0x8dd3c1, 0xffbc66, 0xc6abcd, 0x9ebde3];
-pub const INTERACTION_COLORS: [u32; 5] = [0xffe26f, 0x66e8f4, 0xbeff95, 0xf5aee9, 0xf96562];
+pub const INTERACTION_COLORS: [u32; 5] = [0xf3f6fa, 0x66e8f4, 0xbeff95, 0xf5aee9, 0xf96562];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -20,7 +20,8 @@ pub struct Preferences {
     pub lengths: Vec<u32>,
     pub effects: bool,
     pub devices: [u32; 10],
-    pub cables: [u32; 4],
+    #[serde(rename = "cables", skip_serializing)]
+    _legacy_cables: [u32; 4],
     pub labels: [u32; 4],
 }
 
@@ -30,7 +31,7 @@ impl Default for Preferences {
             lengths: vec![1500, 3000, 6000],
             effects: true,
             devices: DEVICE_COLORS,
-            cables: CABLE_COLORS,
+            _legacy_cables: CABLE_COLORS,
             labels: LABEL_SLOTS,
         }
     }
@@ -50,7 +51,6 @@ impl Preferences {
         if self
             .devices
             .iter()
-            .chain(&self.cables)
             .chain(&self.labels)
             .any(|color| *color > 0xffffff || INTERACTION_COLORS.contains(color))
         {
@@ -92,19 +92,29 @@ impl PreferencesDialog {
         }
     }
 
-    fn set_slot(&mut self, field: usize, slot: usize) {
-        self.field = field;
+    fn set_slot(&mut self, slot: usize) {
+        self.field = 1;
         self.slot = slot;
-        self.hex = format!("{:06X}", self.colors()[slot]);
+        self.hex = format!("{:06X}", self.draft.devices[slot]);
         self.replace = true;
     }
 
-    pub fn colors(&self) -> &[u32] {
-        match self.field {
-            2 => &self.draft.cables,
-            3 => &self.draft.labels,
-            _ => &self.draft.devices,
-        }
+    pub fn channels(bounds: Viewport) -> [Viewport; 3] {
+        std::array::from_fn(|i| Viewport {
+            x: bounds.x + 110,
+            y: bounds.y + 118 + i as i32 * 23,
+            width: (bounds.width - 177).max(1),
+            height: 17,
+        })
+    }
+
+    fn set_channel(&mut self, channel: usize, value: u32) {
+        let shift = 8 * (2 - channel);
+        let color = &mut self.draft.devices[self.slot];
+        *color = (*color & !(255 << shift)) | (value << shift);
+        self.hex = format!("{color:06X}");
+        self.field = 1;
+        self.replace = true;
     }
 
     fn apply_hex(&mut self, ch: Option<char>) {
@@ -120,12 +130,7 @@ impl PreferencesDialog {
         }
         if self.hex.len() == 6 {
             if let Ok(rgb) = u32::from_str_radix(&self.hex, 16) {
-                let slot = self.slot;
-                match self.field {
-                    2 => self.draft.cables[slot] = rgb,
-                    3 => self.draft.labels[slot] = rgb,
-                    _ => self.draft.devices[slot] = rgb,
-                }
+                self.draft.devices[self.slot] = rgb;
             }
         }
     }
@@ -199,18 +204,17 @@ impl App {
             ESC => self.preferences_dialog = None,
             ENTER => self.apply_preferences(),
             0xff09 => {
-                let field = (d.field + if chord.modifiers() & SHIFT != 0 { 3 } else { 1 }) % 4;
-                if field == 0 {
+                if d.field == 1 {
                     d.field = 0;
                     d.replace = true;
                 } else {
-                    d.set_slot(field, 0);
+                    d.set_slot(d.slot);
                 }
             }
             0xff51 | 0xff53 if d.field != 0 => {
-                let len = d.colors().len();
+                let len = d.draft.devices.len();
                 let delta = if chord.key() == 0xff51 { len - 1 } else { 1 };
-                d.set_slot(d.field, (d.slot + delta) % len);
+                d.set_slot((d.slot + delta) % len);
             }
             0x61 if chord.modifiers() == CTRL => d.replace = true,
             key if chord.modifiers() & !SHIFT == 0 => {
@@ -251,19 +255,27 @@ impl App {
                 d.replace = true;
             }
             (8.., 61..82) => d.draft.effects = !d.draft.effects,
-            (110.., 90..=169) => {
-                let field = 1 + ((y - 90) / 28) as usize;
+            (110.., 90..110) => {
                 let slot = ((x - 110) / 26) as usize;
-                let len = if field == 1 { 10 } else { 4 };
-                if slot < len {
-                    d.set_slot(field, slot);
+                if slot < d.draft.devices.len() {
+                    d.set_slot(slot);
+                }
+            }
+            (_, 118..181) => {
+                for (i, slider) in PreferencesDialog::channels(b).into_iter().enumerate() {
+                    if slider.contains(at) {
+                        d.set_channel(
+                            i,
+                            (255 * (at.x as i32 - slider.x) / (slider.width - 1).max(1)) as u32,
+                        );
+                    }
                 }
             }
             (8..118, 232..257) => self.preferences_dialog = None,
             (125..245, 232..257) => {
                 d.draft = Preferences::default();
                 d.lengths = "1500, 3000, 6000".into();
-                d.set_slot(1, 0);
+                d.set_slot(0);
             }
             (_, 232..257) if x >= b.width - 110 => self.apply_preferences(),
             _ => (),

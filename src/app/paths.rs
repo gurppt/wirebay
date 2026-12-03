@@ -137,13 +137,21 @@ impl App {
         }
     }
 
+    pub(super) fn cancel_path_draft(&mut self) -> bool {
+        if self.paths.draft.take().is_none() {
+            return false;
+        }
+        self.status = "Test de trajet annulé".into();
+        true
+    }
+
     fn new_path(&mut self) {
         self.reset_edit();
         self.paths.open = false;
         self.paths.rename = None;
         self.paths.located = None;
         self.paths.draft = Some(PathDraft::default());
-        self.status = "Test de trajet / Cliquer sur la sortie source".into();
+        self.status = "Test de trajet / Cliquer une sortie / Échap ou fond : annuler".into();
     }
 
     pub(super) fn capture_path(&mut self, screen: P, via: bool) {
@@ -154,7 +162,9 @@ impl App {
         if self.paths.draft.as_ref().unwrap().source.is_none() {
             if let Some(source) = self.source_terminal(&end) {
                 self.paths.draft.as_mut().unwrap().source = Some(source);
-                self.status = "Test de trajet / Maj+clic : passage / Clic : destination".into();
+                self.status =
+                    "Test de trajet / Maj+clic : passage / Clic : destination / Échap : annuler"
+                        .into();
             } else {
                 self.status = "Le test doit commencer sur une sortie ou un Send d’insert Y".into();
             }
@@ -210,6 +220,28 @@ impl App {
             .map(|case| case.test.name.clone());
     }
 
+    pub(crate) fn focus_port(&mut self, location: &End) {
+        let face = if location.is_front() {
+            View::Front
+        } else {
+            View::Rear
+        };
+        if self.split.is_some() {
+            self.activate(face);
+        } else if face != self.view {
+            self.show(face);
+        }
+        self.focus(location.unit);
+        let anchor = self.active_layout().anchor(location);
+        let camera = self.active_camera_mut();
+        camera.origin = anchor
+            - p(
+                f64::from(camera.viewport.width) / (camera.zoom * 2.),
+                f64::from(camera.viewport.height) / (camera.zoom * 2.),
+            );
+        self.port_context = Some(location.clone());
+    }
+
     fn locate_path(&mut self) {
         if self.paths.rename.is_some() {
             return;
@@ -222,24 +254,7 @@ impl App {
             return;
         }
         let message = format!("{} / {}", case.test.name, outcome_label(&case.result));
-        let face = if location.is_front() {
-            View::Front
-        } else {
-            View::Rear
-        };
-        if self.split.is_some() {
-            self.activate(face);
-        } else if face != self.view {
-            self.show(face);
-        }
-        self.focus(location.unit);
-        let anchor = self.active_layout().anchor(&location);
-        let camera = self.active_camera_mut();
-        camera.origin = anchor
-            - p(
-                f64::from(camera.viewport.width) / (camera.zoom * 2.),
-                f64::from(camera.viewport.height) / (camera.zoom * 2.),
-            );
+        self.focus_port(&location);
         self.paths.open = false;
         self.paths.located = Some(self.paths.selected);
         self.status = message;

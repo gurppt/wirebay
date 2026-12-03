@@ -29,31 +29,30 @@ impl Surface<'_> {
                 "[ ] Flash de connexion"
             },
         )?;
-        for (i, (name, colors)) in [
-            ("Modules", d.draft.devices.as_slice()),
-            ("Câbles", d.draft.cables.as_slice()),
-            ("Étiquettes", d.draft.labels.as_slice()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let at = y + 90 + i as i32 * 28;
-            self.text(x + 9, at + 15, MUTED, name)?;
-            for (slot, &color) in colors.iter().enumerate() {
-                let area = Viewport {
-                    x: x + 110 + slot as i32 * 26,
-                    y: at,
-                    width: 23,
-                    height: 20,
-                };
-                self.rect(area.x, area.y, area.width, area.height, color)?;
-                if d.field == i + 1 && d.slot == slot {
-                    self.rim(area, PICKED)?;
-                }
+        self.text(x + 9, y + 105, MUTED, "Palette")?;
+        for (slot, &color) in d.draft.devices.iter().enumerate() {
+            let area = Viewport {
+                x: x + 110 + slot as i32 * 26,
+                y: y + 90,
+                width: 23,
+                height: 20,
+            };
+            self.rect(area.x, area.y, area.width, area.height, color)?;
+            if d.slot == slot {
+                self.rim(area, PICKED)?;
             }
         }
+        let rgb = d.draft.devices[d.slot];
+        for (index, area) in PreferencesDialog::channels(b).into_iter().enumerate() {
+            let value = ((rgb >> (8 * (2 - index))) & 255) as i32;
+            self.text(x + 85, area.y + 12, MUTED, ["R", "V", "B"][index])?;
+            self.rect(area.x, area.y + 5, area.width, 6, PANEL)?;
+            let marker = area.x + (area.width - 1) * value / 255;
+            self.rect(marker - 2, area.y + 1, 5, 14, [RED, GREEN, BLUE][index])?;
+            self.text(area.right() + 8, area.y + 12, MUTED, &value.to_string())?;
+        }
         if d.field > 0 {
-            self.text(x + 9, y + 188, WHITE, &format!("RGB   #{}", d.hex))?;
+            self.text(x + 110, y + 198, WHITE, &format!("#{}", d.hex))?;
         }
         self.text_fit(
             x + 9,
@@ -61,7 +60,7 @@ impl Surface<'_> {
             b.width - 18,
             if d.error.is_empty() { MUTED } else { AMBER },
             if d.error.is_empty() {
-                "Tab : palette   ← → : couleur   Saisie : six chiffres RGB"
+                "Tab : palette   ← → : couleur   Cliquer sur R, V, B ou saisir le code hexadécimal"
             } else {
                 &d.error
             },

@@ -68,12 +68,6 @@ impl Surface<'_> {
                 WHITE,
             )?;
         } else {
-            let mode_ink = |mode| match mode {
-                Some(crate::document::NormalMode::HalfNormal) => TEAL,
-                Some(crate::document::NormalMode::Normal) => AMBER,
-                Some(crate::document::NormalMode::Thru) => BLUE,
-                None => PANEL,
-            };
             if editor.tab == BayTab::Labels {
                 self.bay_button(
                     panel.area(8, 54, 118, 24),
@@ -110,7 +104,7 @@ impl Surface<'_> {
                 self.bay_button(
                     swatch,
                     mode.map_or("?", |value| value.abbreviation()),
-                    mode_ink(mode),
+                    super::patchbay::mode_ink(mode),
                     if mode.is_some() { DARK } else { WHITE },
                 )?;
                 if editor.cursor == pair
@@ -138,7 +132,7 @@ impl Surface<'_> {
                     self.bay_button(
                         area,
                         &label,
-                        mode_ink(mode),
+                        super::patchbay::mode_ink(mode),
                         if mode.is_some() { DARK } else { WHITE },
                     )?;
                 }

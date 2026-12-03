@@ -3,13 +3,22 @@ mod command_dispatch;
 pub use about::About;
 mod canvas_select;
 mod connect_to;
+mod cords;
+pub(crate) mod dock;
+pub(crate) use cords::{curve as cord_curve, on_path};
+mod rear_geometry;
+mod rear_lanes;
+mod rear_stability;
+pub(crate) use rear_geometry::RearGeometry;
 mod files;
+mod frames;
+pub(crate) use frames::ParcRow;
 mod inventory;
 mod matrix;
 mod multipairs;
-pub use files::FileDialog;
-pub use inventory::{stock_cell, ACTIONS as INVENTORY_ACTIONS, PANEL_WIDTH as INVENTORY_WIDTH};
-pub use matrix::{Grid as MatrixGrid, Matrix};
+pub use files::{Browser as FileBrowser, FileDialog};
+pub use inventory::{inventory_table, stock_cell, InventoryPanel, ACTIONS as INVENTORY_ACTIONS};
+pub use matrix::{Grid as MatrixGrid, Matrix, MatrixRow};
 pub use multipairs::{MultPanel, MULTIPAIR_ACTIONS, MULTIPAIR_WIDTH};
 mod patch_labels;
 mod patchbay;
@@ -25,7 +34,7 @@ pub use table_panel::TablePanel;
 mod rear;
 pub use connect_to::ConnectTo;
 pub use patchbay::{BayDialog, BayPanel, BayTab, BAY_FIELDS, BAY_MODES};
-pub use rear::{badge_width, segment_distance, DevicePair, RelationPicker};
+pub use rear::{DevicePair, RelationPicker};
 #[cfg(test)]
 mod instance_tests;
 mod shortcuts;
@@ -74,13 +83,20 @@ pub struct ModuleMenu {
     pub x: i32,
     pub y: i32,
 }
-pub const CABLE_ACTIONS: [Command; 4] = [
+pub const CABLE_ACTIONS: [Command; 10] = [
     Command::CableProps,
-    Command::CycleColor,
+    Command::AddCableGuide,
+    Command::RemoveCableGuide,
+    Command::ResetCableDrawing,
+    Command::GoCableSource,
+    Command::GoCableDestination,
+    Command::AssembleMultipair,
     Command::EditMultipair,
+    Command::DissolveMultipair,
     Command::Delete,
 ];
 pub const CABLE_MENU_WIDTH: i32 = 234;
+pub const CABLE_MENU_TOP: i32 = 4;
 #[derive(Clone, PartialEq)]
 pub enum Hit {
     Pin(End),
@@ -91,10 +107,31 @@ pub enum Hit {
     Ribbon(u32),
 }
 pub enum Drag {
-    Divider,
+    Divider(f64),
+    Dock(i32),
+    Guide {
+        key: wirebay::document::project::RouteKey,
+        index: usize,
+        on_axis: bool,
+        draft: wirebay::document::project::RouteDrawing,
+    },
+    CableLabel {
+        key: wirebay::document::project::RouteKey,
+        draft: wirebay::document::project::RouteDrawing,
+    },
     Box {
         rect: Rect,
         toggle: bool,
+    },
+    MatrixBox {
+        start: (usize, usize),
+        end: (usize, usize),
+        previous: Selection,
+        was_picking: bool,
+    },
+    MatrixPatch {
+        sources: Vec<End>,
+        target: Option<(usize, bool)>,
     },
     Range {
         origin: P,
@@ -114,6 +151,7 @@ pub enum Drag {
     Block {
         unit: UnitId,
         offset: P,
+        origin: P,
     },
     Blocks {
         start: P,
@@ -126,7 +164,14 @@ pub struct ConnectionFlash {
     pub ends: BTreeSet<End>,
 }
 pub struct App {
+    pub frames: std::collections::BTreeMap<u32, wirebay::document::project::StudioFrame>,
+    pub frame_target: Option<u32>,
+    pub frame_name: Option<(u32, String)>,
+    pub dock: wirebay::document::project::DockState,
+    pub studio_edit: Option<(usize, String)>,
     pub sidebar_offset: usize,
+    pub parc_filter: String,
+    pub parc_search: bool,
     pub cable_props: Option<crate::cable_props::CableProps>,
     pub catalog: Option<crate::catalog::Catalog>,
     pub editor: Option<crate::editor::Editor>,
@@ -177,13 +222,23 @@ pub struct App {
     pub inventory: Option<inventory::InventoryPanel>,
     pub multipair_panel: Option<multipairs::MultPanel>,
     pub shown_multipair: Option<u32>,
+    pub(crate) ribbon_transition: Option<multipairs::RibbonTransition>,
     pub label_editor: Option<patch_labels::LabelEditor>,
     pub files: files::Files,
     pub relation_picker: Option<RelationPicker>,
+    pub(crate) routes: std::collections::BTreeMap<
+        wirebay::document::project::RouteKey,
+        wirebay::document::project::RouteDrawing,
+    >,
+    pub(crate) world_before_move: Option<rear_geometry::WorldCache>,
+    pub(crate) rear_world: std::cell::RefCell<rear_geometry::WorldCache>,
+    pub(crate) rear_geometry_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<RearGeometry>)>>,
     pub open_relations: BTreeSet<DevicePair>,
+    pub suspended_relations: Option<BTreeSet<DevicePair>>,
     pub rear_links: std::collections::BTreeMap<DevicePair, BTreeSet<u32>>,
     pub context_menu: Option<ModuleMenu>,
     pub cable_context: Option<P>,
+    pub(crate) cable_cursor: Option<P>,
     pub module_colors: std::collections::BTreeMap<UnitId, usize>,
 }
 impl App {
@@ -196,10 +251,17 @@ impl App {
         let viewport = Viewport::studio(width, height);
         let rear_links = rear::groups(&doc);
         let mut a = Self {
+            frames: Default::default(),
+            frame_target: None,
+            frame_name: None,
+            dock: Default::default(),
+            studio_edit: None,
             editor: None,
             catalog: None,
             cable_props: None,
             sidebar_offset: 0,
+            parc_filter: String::new(),
+            parc_search: false,
             doc,
             layout,
             front_layout,
@@ -241,13 +303,20 @@ impl App {
             inventory: None,
             multipair_panel: None,
             shown_multipair: None,
+            ribbon_transition: None,
             label_editor: None,
             files: files::Files::default(),
             rear_links,
             relation_picker: None,
+            routes: Default::default(),
+            rear_geometry_cache: Default::default(),
+            rear_world: Default::default(),
+            world_before_move: None,
             open_relations: BTreeSet::new(),
+            suspended_relations: None,
             context_menu: None,
             cable_context: None,
+            cable_cursor: None,
             module_colors: std::collections::BTreeMap::new(),
             view: View::Rear,
             matrix: None,
@@ -289,13 +358,26 @@ impl App {
     }
 
     pub fn cycle_module_color(&mut self) {
-        let Selection::Unit(unit) = self.sel else {
-            self.status = "Selectionner un module pour changer sa couleur".into();
-            return;
-        };
-        let next = (self.module_color_index(unit) + 1) % 10;
-        self.module_colors.insert(unit, next);
-        self.status = format!("{} / couleur {} sur 10", self.doc.name(unit), next + 1);
+        let units = self.selected_units();
+        let colors = units
+            .iter()
+            .map(|&unit| {
+                (
+                    unit,
+                    Some((self.module_color_index(unit) + 1) % self.preferences.devices.len()),
+                )
+            })
+            .collect();
+        self.edit_module_colors(colors);
+        self.status = format!("Couleur suivante / {} module(s)", units.len());
+    }
+
+    pub(crate) fn apply_module_color(&mut self, color: usize) {
+        let units = self.selected_units();
+        if !units.is_empty() {
+            self.status = format!("Couleur {} / {} module(s)", color + 1, units.len());
+            self.edit_module_colors(units.into_iter().map(|unit| (unit, Some(color))).collect());
+        }
     }
 
     pub fn module_color_index(&self, unit: UnitId) -> usize {
@@ -321,7 +403,7 @@ impl App {
     ];
     fn context_action(&mut self, unit: UnitId, index: usize) {
         self.context_menu = None;
-        self.focus(unit);
+        self.select_unit(unit);
         if let Some(&command) = Self::MODULE_ACTIONS.get(index) {
             self.execute(command);
         }
@@ -352,14 +434,26 @@ impl App {
         if self.doc.has_front_block(unit) {
             self.front_layout.append(&self.doc, unit, true);
         } else if self.view == View::Front {
-            self.show(View::Rear);
+            self.activate(View::Rear);
         }
         self.update_viewports();
         self.sidebar_offset = self
             .visible_units()
             .count()
             .saturating_sub(self.sidebar_rows());
-        self.focus(unit);
+        let visible = match self.view {
+            View::Front => self
+                .front_layout
+                .try_place_in_view(unit, &self.front_camera),
+            View::Rear => self.layout.try_place_in_view(unit, &self.camera),
+        };
+        self.select_unit(unit);
+        if !visible {
+            self.status = format!(
+                "{} placé hors cadre / Cliquer sur son nom dans le parc pour le localiser",
+                self.doc.name(unit)
+            );
+        }
         self.record_placement(unit);
         self.refresh_signal();
     }
@@ -429,6 +523,13 @@ impl App {
         }
     }
     pub fn focus(&mut self, u: UnitId) {
+        if self.view == View::Rear {
+            if let Some(id) = self.folded_owner(u) {
+                let mut frame = self.frames[&id].clone();
+                frame.folded = false;
+                self.edit_frame(id, Some(frame));
+            }
+        }
         let Some(b) = self.active_layout().blocks.get(&u) else {
             return;
         };
@@ -502,7 +603,7 @@ impl App {
         self.height = h;
         self.sidebar_offset = self
             .sidebar_offset
-            .min(self.doc.count().saturating_sub(self.sidebar_rows()));
+            .min(self.parc_rows().len().saturating_sub(self.sidebar_rows()));
         self.update_viewports();
         self.hover = None;
     }
@@ -536,6 +637,7 @@ impl App {
         self.range_start = None;
         self.range_targets.clear();
         self.drag = None;
+        self.world_before_move = None;
         self.hover = None;
         self.insert_y = None;
         self.port_context = None;
@@ -544,14 +646,79 @@ impl App {
     pub(crate) fn in_canvas(&self, s: P) -> bool {
         self.active_camera().viewport.contains(s)
     }
-    pub fn cancel(&mut self) {
-        if let Some(Drag::Blocks { origins, .. }) = &self.drag {
-            for &(unit, origin) in origins {
-                self.layout.blocks.get_mut(&unit).unwrap().pos = origin;
+    pub(crate) fn begin_block_move(&mut self, drag: Drag) {
+        if self.view == View::Rear && !self.open_relations.is_empty() {
+            self.rear_geometry();
+            self.world_before_move = Some(self.rear_world.borrow().clone());
+        }
+        self.drag = Some(drag);
+    }
+
+    pub fn abort_pointer_gesture(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if let Some(routes) = &mut editor.relations {
+                routes.drag_from = false;
             }
         }
-        self.reset_edit();
-        self.status = "Selection annulee".into();
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        match drag {
+            Drag::Block { unit, origin, .. } => {
+                let layout = match self.view {
+                    View::Rear => &mut self.layout,
+                    View::Front => &mut self.front_layout,
+                };
+                layout.blocks.get_mut(&unit).unwrap().pos = origin;
+            }
+            Drag::Blocks { origins, .. } => {
+                for (unit, origin) in origins {
+                    self.layout.blocks.get_mut(&unit).unwrap().pos = origin;
+                }
+            }
+            Drag::Guide { .. } => {
+                self.invalidate_rear_paths();
+            }
+            Drag::Divider(ratio) => {
+                self.split_ratio = ratio;
+                self.update_viewports();
+            }
+            Drag::Dock(width) => {
+                self.dock.width = width;
+                self.update_viewports();
+            }
+            Drag::Range { .. } => {
+                self.range_start = None;
+                self.range_targets.clear();
+            }
+            Drag::MatrixBox {
+                previous,
+                was_picking,
+                ..
+            } => {
+                self.sel = previous;
+                if let Some(matrix) = &mut self.matrix {
+                    matrix.picking_cables = was_picking;
+                }
+            }
+            Drag::Pan { origin, .. } => self.active_camera_mut().origin = origin,
+            _ => (),
+        }
+        if let Some(world) = self.world_before_move.take() {
+            *self.rear_world.get_mut() = world;
+            self.rear_geometry_cache.get_mut().take();
+        }
+        self.hover = None;
+        self.status = "Geste annulé".into();
+    }
+
+    pub fn cancel(&mut self) {
+        if self.drag.is_some() {
+            self.abort_pointer_gesture();
+        } else {
+            self.reset_edit();
+            self.status = "Sélection annulée".into();
+        }
     }
     pub fn trace(&self) -> Option<u32> {
         if let Some(Drag::Plug { from, .. }) = &self.drag {
@@ -614,9 +781,13 @@ impl App {
         )
     }
     pub(crate) fn update_rear_links(&mut self) {
+        self.invalidate_rear_paths();
         self.rear_links = rear::groups(&self.doc);
         self.open_relations
             .retain(|pair| self.rear_links.contains_key(pair));
+        if let Some(restore) = &mut self.suspended_relations {
+            restore.retain(|pair| self.rear_links.contains_key(pair));
+        }
         self.refresh_signal();
         if matches!(self.hover, Some(Hit::Relation(pair)) if !self.rear_links.contains_key(&pair)) {
             self.hover = None;
@@ -781,12 +952,20 @@ impl App {
         }
         if let Some(origin) = self.cable_context.take() {
             let at = s - origin;
-            if button == 1 && (0.0..f64::from(CABLE_MENU_WIDTH)).contains(&at.x) && at.y >= 3. {
-                if let Some(&command) =
-                    CABLE_ACTIONS.get(((at.y - 3.) / f64::from(MENU_ROW)) as usize)
-                {
-                    self.execute(command);
-                    return;
+            if button == 1 && (0.0..f64::from(CABLE_MENU_WIDTH)).contains(&at.x) {
+                let row = at.y - f64::from(CABLE_MENU_TOP);
+                if row >= 0. {
+                    let row = (row / f64::from(MENU_ROW)) as usize;
+                    let lengths = self.cable_lengths();
+                    if let Some(&mm) = lengths.get(row) {
+                        self.set_selected_length(mm);
+                        return;
+                    }
+                    let action = self.cable_menu_actions().nth(row - lengths.len());
+                    if let Some(command) = action {
+                        self.execute(command);
+                        return;
+                    }
                 }
             }
         }
@@ -796,12 +975,7 @@ impl App {
                 let y = s.y as i32 - context.y;
                 if (8..228).contains(&x) && (8..31).contains(&y) {
                     let color = ((x - 8) / 22).clamp(0, 9) as usize;
-                    self.module_colors.insert(context.unit, color);
-                    self.status = format!(
-                        "{} / couleur {} sur 10",
-                        self.doc.name(context.unit),
-                        color + 1
-                    );
+                    self.apply_module_color(color);
                     self.context_menu = None;
                     return;
                 }
@@ -877,7 +1051,25 @@ impl App {
         if s.y >= f64::from(self.height - FOOT) {
             return;
         }
-        if s.x < f64::from(SIDEBAR) {
+        self.studio_edit = None;
+        self.frame_name = None;
+        self.parc_search = false;
+        if self.dock_press(button, s) {
+            return;
+        }
+        if s.x < f64::from(self.left_width()) {
+            if !self.dock.left
+                || (button == 1 && s.x >= f64::from(SIDEBAR - 22) && s.y < f64::from(LIST_START))
+            {
+                if button == 1 {
+                    self.execute(Command::ToggleParc);
+                }
+                return;
+            }
+            if button == 1 && s.y < f64::from(LIST_START) {
+                self.parc_search = true;
+                return;
+            }
             if button == 1 && self.sidebar_library().contains(s) {
                 self.open_catalog();
                 return;
@@ -888,26 +1080,28 @@ impl App {
                     self.sidebar_offset.saturating_sub(3)
                 } else {
                     (self.sidebar_offset + 3)
-                        .min(self.doc.count().saturating_sub(self.sidebar_rows()))
+                        .min(self.parc_rows().len().saturating_sub(self.sidebar_rows()))
                 };
                 return;
             }
             if button == 1 && (0..self.sidebar_rows() as i32 * self.step()).contains(&y) {
-                let picked = self
-                    .visible_units()
-                    .nth(self.sidebar_offset + (y / self.step()) as usize);
-                if let Some(u) = picked {
-                    if (ctrl || shift) && self.view == View::Rear {
-                        self.toggle_unit(u);
-                    } else {
-                        self.focus(u);
+                let at = self.sidebar_offset + (y / self.step()) as usize;
+                match self.parc_rows().get(at).copied() {
+                    Some(ParcRow::Unit(u)) if (ctrl || shift) && self.view == View::Rear => {
+                        self.toggle_unit(u)
                     }
+                    Some(ParcRow::Unit(u)) => self.focus(u),
+                    Some(ParcRow::Frame(id)) => {
+                        self.frame_target = Some(id);
+                        self.set_units(self.frames[&id].members.clone());
+                    }
+                    _ => (),
                 }
             }
             return;
         }
         if self.matrix.is_some() {
-            self.matrix_press(button, s, shift);
+            self.matrix_press(button, s, shift, ctrl);
             return;
         }
         if button == 1 && self.press_divider(s) {
@@ -918,8 +1112,11 @@ impl App {
         };
         self.activate(view);
         if button == 1 && self.paths.draft.is_some() {
-            self.capture_path(s, shift);
-            return;
+            if !matches!(self.pick_pin(s, None), Ok(None)) {
+                self.capture_path(s, shift);
+                return;
+            }
+            self.cancel_path_draft();
         }
         let w = self.active_camera().world(s);
         match button {
@@ -937,6 +1134,7 @@ impl App {
                 return;
             }
             3 => {
+                self.cable_cursor = Some(s);
                 if self.insert_y.is_none() {
                     if let Ok(Some(end)) = self.pick_pin(s, None) {
                         self.port_context = Some(end);
@@ -955,16 +1153,26 @@ impl App {
                     }
                     _ => (),
                 }
+                let on_guide = self
+                    .selected_ids()
+                    .first()
+                    .and_then(|&id| self.detailed_route(id))
+                    .is_some_and(|key| self.guide_hit(key, s).is_some());
                 if !self.selected_ids().is_empty()
-                    && matches!(
-                        hit,
-                        Some(Hit::Cable(_) | Hit::Ribbon(_) | Hit::Relation(_)) | None
-                    )
+                    && (on_guide
+                        || matches!(
+                            hit,
+                            Some(Hit::Cable(_) | Hit::Ribbon(_) | Hit::Relation(_)) | None
+                        ))
                 {
+                    let height = CABLE_MENU_TOP
+                        + (self.cable_menu_actions().count() + self.cable_lengths().len()) as i32
+                            * MENU_ROW
+                        + 4;
                     self.cable_context = Some(p(
                         s.x.min(f64::from(self.width - CABLE_MENU_WIDTH))
                             .max(f64::from(SIDEBAR)),
-                        s.y.min(f64::from(self.height - FOOT - 88))
+                        s.y.min(f64::from(self.height - FOOT - height))
                             .max(f64::from(HEADER)),
                     ));
                     return;
@@ -975,7 +1183,9 @@ impl App {
                     _ => None,
                 };
                 if let Some(unit) = unit {
-                    self.select_unit(unit);
+                    if !self.unit_selected(unit) {
+                        self.select_unit(unit);
+                    }
                     self.context_menu = Some(ModuleMenu {
                         unit,
                         x: (s.x as i32).min(self.width - 286).max(SIDEBAR + 4),
@@ -993,6 +1203,9 @@ impl App {
             _ => return,
         }
         let hit = self.hit(s);
+        if !matches!(&hit, Some(Hit::Pin(_))) && !ctrl && self.gesture_on_drawing(s, shift) {
+            return;
+        }
         if shift || ctrl {
             match hit {
                 Some(Hit::Unit(unit)) if self.view == View::Rear => self.toggle_unit(unit),
@@ -1007,6 +1220,20 @@ impl App {
                 }
             }
             return;
+        }
+        if matches!(hit, None | Some(Hit::Cable(_))) {
+            if let Some(id) = self.frame_at(s) {
+                if self
+                    .frame_bounds(&self.frames[&id])
+                    .is_some_and(|b| s.x < f64::from(b.x + 17))
+                {
+                    self.frame_target = Some(id);
+                    self.change_frame(Command::FoldFrame);
+                } else {
+                    self.select_frame(id, w);
+                }
+                return;
+            }
         }
         if self.pick_pin(s, None).is_err() {
             self.status = "Prises trop proches : zoomer".into();
@@ -1035,23 +1262,39 @@ impl App {
             Some(Hit::Unit(unit)) => {
                 if let Selection::Units(units) = &self.sel {
                     if self.view == View::Rear && units.contains(&unit) {
+                        if units.iter().any(|&u| self.move_locked(u)) {
+                            return;
+                        }
                         let origins = units
                             .iter()
                             .map(|&u| (u, self.layout.blocks[&u].pos))
                             .collect();
-                        self.drag = Some(Drag::Blocks { start: w, origins });
+                        self.begin_block_move(Drag::Blocks { start: w, origins });
                         return;
                     }
                 }
                 self.select_unit(unit);
-                if self.view == View::Rear || self.doc.front_source(unit) {
+                if (self.view == View::Rear && !self.move_locked(unit))
+                    || self.doc.front_source(unit)
+                {
                     let offset = w - self.active_layout().blocks[&unit].pos;
-                    self.drag = Some(Drag::Block { unit, offset });
+                    self.begin_block_move(Drag::Block {
+                        unit,
+                        offset,
+                        origin: self.active_layout().blocks[&unit].pos,
+                    });
                 }
             }
             Some(Hit::Mode(unit, pair)) => self.cycle_normal_mode(unit, pair),
             Some(Hit::Relation(pair)) => self.click_relation(s, pair),
-            Some(Hit::Cable(id)) => self.select_cable(id),
+            Some(Hit::Cable(id)) => {
+                let id = if self.view == View::Rear {
+                    self.cycle_rear_cable_at(s, id)
+                } else {
+                    id
+                };
+                self.select_cable(id);
+            }
             Some(Hit::Ribbon(id)) => self.focus_multipair(id),
             None => {
                 self.drag = Some(Drag::Box {
@@ -1090,6 +1333,9 @@ impl App {
         self.visible_units()
             .rev()
             .find(|unit| {
+                if self.view == View::Rear && self.folded_owner(*unit).is_some() {
+                    return false;
+                }
                 let b = &self.active_layout().blocks[unit];
                 (Rect {
                     a: b.pos,
@@ -1168,7 +1414,45 @@ impl App {
         let viewport = self.active_camera().viewport;
         match self.drag {
             Some(Drag::Plug { .. }) => unreachable!(),
-            Some(Drag::Divider) => self.move_divider(s),
+            Some(Drag::MatrixBox { .. } | Drag::MatrixPatch { .. }) => unreachable!(),
+            Some(Drag::Guide {
+                index,
+                ref mut draft,
+                on_axis,
+                ..
+            }) => {
+                let (pos, vertical) = &mut draft.guides[index];
+                let snapped = w.snap();
+                let mut next = [snapped.x, snapped.y];
+                if on_axis {
+                    let axial_coordinate = usize::from(*vertical);
+                    next[axial_coordinate] = pos[axial_coordinate];
+                }
+                if next == *pos {
+                    return false;
+                }
+                *pos = next;
+                self.invalidate_rear_paths();
+            }
+            Some(Drag::CableLabel { key, .. }) => {
+                let value = self
+                    .rear_geometry()
+                    .paths
+                    .iter()
+                    .find(|path| path.key() == key)
+                    .map(|path| rear_geometry::path_fraction(&path.points, s));
+                if let Some(Drag::CableLabel { draft, .. }) = &mut self.drag {
+                    if draft.label == value {
+                        return false;
+                    }
+                    draft.label = value;
+                }
+            }
+            Some(Drag::Dock(_)) => {
+                self.dock.width = (self.width - dock::RAIL - s.x as i32).clamp(138, 340);
+                self.update_viewports();
+            }
+            Some(Drag::Divider(_)) => self.move_divider(s),
             Some(Drag::Range { origin }) => {
                 let delta = s - origin;
                 let target = if delta.x.hypot(delta.y) >= 5. {
@@ -1212,7 +1496,7 @@ impl App {
                 camera.origin =
                     origin + p((start.x - s.x) / camera.zoom, (start.y - s.y) / camera.zoom);
             }
-            Some(Drag::Block { unit, offset }) => {
+            Some(Drag::Block { unit, offset, .. }) => {
                 let pos = (w - offset).snap();
                 let (layout, camera) = match self.view {
                     View::Rear => (&mut self.layout, &mut self.camera),
@@ -1267,9 +1551,37 @@ impl App {
         Ok(())
     }
 
+    pub(crate) fn unplug_at(&self, from: &End, cursor: P) -> Option<u32> {
+        let id = self.doc.attached(from)?;
+        if !self.in_canvas(cursor) || self.frame_at(cursor).is_some() {
+            return None;
+        }
+        match self.hit(cursor) {
+            None => Some(id),
+            Some(Hit::Cable(under_pointer)) if under_pointer == id => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn release(&mut self) {
+        if matches!(&self.drag, Some(Drag::Guide { key, .. }) if self.invalid_rear_drawing(*key)) {
+            self.abort_pointer_gesture();
+            self.status = "Tracé bloqué par un module / poignée remise en place".into();
+            return;
+        }
+        self.world_before_move = None;
         match self.drag.take() {
-            Some(Drag::Block { .. }) => self.status = "Module place".into(),
+            Some(Drag::Guide { key, draft, .. } | Drag::CableLabel { key, draft }) => {
+                let value = (draft != Default::default()).then_some(draft);
+                self.edit_drawing(key, value);
+                self.status = "Tracé graphique modifié / Ctrl+Z : annuler".into();
+            }
+            Some(Drag::Block { unit, origin, .. }) => {
+                if self.view == View::Rear {
+                    self.record_positions(vec![(unit, origin)]);
+                }
+                self.status = "Module placé".into();
+            }
             Some(Drag::Blocks { origins, .. }) => {
                 self.status = format!(
                     "{} modules / Ctrl+Z : annuler le déplacement",
@@ -1278,6 +1590,15 @@ impl App {
                 self.record_positions(origins);
             }
             Some(Drag::Box { rect, toggle }) => self.finish_canvas_box(rect, toggle),
+            Some(Drag::MatrixBox { start, end, .. }) if start != end => {
+                self.finish_matrix_box(start, end);
+            }
+            Some(Drag::MatrixPatch {
+                sources,
+                target: Some((column, true)),
+            }) => {
+                self.connect_matrix_ports(sources, column);
+            }
             Some(Drag::Range { .. }) if !self.range_targets.is_empty() => self.commit_range(),
             Some(Drag::Range { .. }) => {
                 self.range_start = None;
@@ -1296,6 +1617,21 @@ impl App {
                     self.status = error.into();
                 }
             }
+            Some(Drag::Plug {
+                from,
+                cursor,
+                target: None,
+                error: None,
+                ..
+            }) => {
+                if let Some(id) = self.unplug_at(&from, cursor) {
+                    self.sel = Selection::Cable(id);
+                    self.delete();
+                    self.status = format!("C{id:03} débranché / Ctrl+Z : rebrancher");
+                } else {
+                    self.status = "Dépôt annulé".into();
+                }
+            }
             Some(Drag::Plug { error, .. }) => self.status = error.unwrap_or("Depot annule").into(),
             _ => (),
         }
@@ -1306,6 +1642,37 @@ impl App {
 mod tests {
     use super::*;
     use crate::commands::{Chord, Command, CTRL, ENTER, ESC};
+
+    #[test]
+    fn dropping_a_plug_in_empty_space_unplugs_and_is_undoable() {
+        for face in [View::Rear, View::Front] {
+            let mut doc = Document::empty();
+            let bay = doc.install_patchbay(4).unwrap();
+            let other = doc.install_patchbay(4).unwrap();
+            let row = if face == View::Front { "front" } else { "rear" };
+            let from = End::new(bay, format!("{row}-top-1"));
+            let id = doc
+                .connect(from.clone(), End::new(other, format!("{row}-bottom-1")))
+                .unwrap();
+            let mut a = App::with_document(1024, 600, doc);
+            a.activate(face);
+            a.focus(bay);
+            let from_on_canvas = a.active_camera().screen(a.active_layout().anchor(&from));
+            let empty = (60..510)
+                .step_by(12)
+                .map(|y| p(988., f64::from(y)))
+                .find(|&at| a.in_canvas(at) && a.hit(at).is_none())
+                .unwrap();
+            a.press(1, from_on_canvas, false, false);
+            a.motion(empty);
+            a.release();
+            assert!(!a.doc.cables.contains_key(&id));
+            a.undo(false);
+            assert_eq!(a.doc.attached(&from), Some(id));
+            a.undo(true);
+            assert!(a.doc.attached(&from).is_none());
+        }
+    }
 
     #[test]
     fn connector_icons_toggle_and_rollover_tracks_the_other_split_pane() {
@@ -1429,7 +1796,7 @@ mod tests {
         let bar = a.divider().unwrap();
         let press = p((bar.x + 2) as f64, (bar.y + 20) as f64);
         a.press(1, press, false, false);
-        assert!(matches!(a.drag, Some(Drag::Divider)));
+        assert!(matches!(a.drag, Some(Drag::Divider(_))));
         a.motion(press + p(90., 0.));
         a.release();
         assert!(a.front_camera.viewport.x > front.x);
@@ -1446,7 +1813,7 @@ mod tests {
         a.press(1, p(195., 44.), false, false);
         assert_eq!(a.split, None);
         assert_eq!(a.view, View::Rear);
-        assert_eq!(a.camera.viewport.right(), a.width);
+        assert_eq!(a.camera.viewport.right(), a.canvas_area().right());
         assert_eq!(a.camera.viewport.bottom(), a.height - FOOT);
         a.press(1, p(350., 44.), false, false);
         assert_eq!(a.split, Some(SplitAxis::Stacked));
@@ -1616,6 +1983,27 @@ mod tests {
         a.editor.as_mut().unwrap().input = "Drawmer dynamique".into();
         a.editor_key(0xff0d, false);
         assert_eq!(a.doc.name(unit), "Drawmer dynamique");
+    }
+
+    #[test]
+    fn one_undo_restores_each_module_color_after_a_collective_change() {
+        let mut a = App::with_document(1024, 600, Document::dense_console());
+        let first = crate::document::reference_unit("DL241");
+        let second = crate::document::reference_unit("CR1604");
+        let initial = [a.module_color_index(first), a.module_color_index(second)];
+        let area = a.camera.viewport;
+        let original = a.doc.cables.clone();
+        a.set_units(BTreeSet::from([first, second]));
+        a.execute(Command::CycleColor);
+        assert_eq!(a.module_color_index(first), (initial[0] + 1) % 10);
+        assert_eq!(a.module_color_index(second), (initial[1] + 1) % 10);
+        a.undo(false);
+        assert_eq!(
+            [a.module_color_index(first), a.module_color_index(second)],
+            initial
+        );
+        assert_eq!(a.doc.cables, original);
+        assert!(a.camera.viewport == area);
     }
 
     #[test]

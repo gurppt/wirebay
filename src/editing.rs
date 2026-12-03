@@ -12,11 +12,19 @@ use std::collections::{BTreeSet, VecDeque};
 use wirebay::document::inventory::CableSpec;
 use wirebay::document::multipair::Multipair;
 
+use wirebay::document::project::{RouteDrawing, RouteKey};
+
+type Drawings = std::collections::BTreeMap<RouteKey, RouteDrawing>;
 type Saved = Vec<(u32, Option<Cable>)>;
+
 enum Change {
+    Definition(UnitId, Box<crate::document::Definition>, Option<usize>),
+    Frame(u32, Option<wirebay::document::project::StudioFrame>),
     Multipair(u32, Option<Multipair>),
     Positions(Vec<(UnitId, P)>),
-    Cables(Saved),
+    ModuleColors(Vec<(UnitId, Option<usize>)>),
+    Cables(Saved, Drawings),
+    Drawing(RouteKey, Option<RouteDrawing>),
     Mode(UnitId, usize, Option<NormalMode>),
     Patch(PatchState),
     Presets(Vec<(String, Option<PatchState>)>),
@@ -27,6 +35,8 @@ enum Change {
     Bay(UnitId, Box<BayConfig>, bool, Option<usize>),
 }
 struct Placement {
+    drawings: Drawings,
+    frame: Option<(u32, wirebay::document::project::StudioFrame)>,
     rear: Option<Block>,
     front: Option<Block>,
     color: Option<usize>,
@@ -61,7 +71,7 @@ impl History {
             })
         };
         self.undo.iter().chain(&self.redo).all(|entry| match entry {
-            Change::Cables(cables) => cables
+            Change::Cables(cables, _) => cables
                 .iter()
                 .filter_map(|(_, c)| c.as_ref())
                 .all(compatible),
@@ -74,7 +84,7 @@ impl History {
         if entry.is_empty() {
             return;
         }
-        self.push_change(Change::Cables(entry));
+        self.push_change(Change::Cables(entry, Drawings::new()));
     }
 
     fn push_change(&mut self, entry: Change) {
@@ -86,6 +96,83 @@ impl History {
     }
 }
 impl App {
+    pub(crate) fn edit_module_colors(&mut self, values: Vec<(UnitId, Option<usize>)>) {
+        let changes: Vec<_> = values
+            .into_iter()
+            .filter(|(unit, color)| self.module_colors.get(unit).copied() != *color)
+            .collect();
+        if !changes.is_empty() {
+            let previous = self.swap_module_colors(changes);
+            self.history.push_change(Change::ModuleColors(previous));
+        }
+    }
+
+    fn swap_module_colors(
+        &mut self,
+        values: Vec<(UnitId, Option<usize>)>,
+    ) -> Vec<(UnitId, Option<usize>)> {
+        values
+            .into_iter()
+            .map(|(unit, color)| {
+                let old = match color {
+                    Some(color) => self.module_colors.insert(unit, color),
+                    None => self.module_colors.remove(&unit),
+                };
+                (unit, old)
+            })
+            .collect()
+    }
+
+    pub(crate) fn apply_hardware(
+        &mut self,
+        unit: UnitId,
+        definition: crate::document::Definition,
+        color: Option<usize>,
+    ) -> Result<(), String> {
+        if !self.history.compatible(&self.doc, unit, &definition) {
+            return Err("Une prise utilisée dans l’historique doit conserver son type".into());
+        }
+        let current = self.doc.device(unit).ok_or("Appareil absent")?;
+        if *current == definition && self.module_colors.get(&unit).copied() == color {
+            return Ok(());
+        }
+        let change = self.swap_hardware(unit, definition, color)?;
+        self.history.push_change(change);
+        Ok(())
+    }
+
+    fn swap_hardware(
+        &mut self,
+        unit: UnitId,
+        definition: crate::document::Definition,
+        color: Option<usize>,
+    ) -> Result<Change, String> {
+        let old = self.doc.device(unit).ok_or("Appareil absent")?.clone();
+        self.doc.apply_definition(unit, definition)?;
+        let previous_color = self.module_colors.remove(&unit);
+        if let Some(color) = color {
+            self.module_colors.insert(unit, color);
+        }
+        self.layout.rebuild_device(&self.doc, unit);
+        self.update_rear_links();
+        Ok(Change::Definition(unit, Box::new(old), previous_color))
+    }
+
+    pub(crate) fn edit_frame(
+        &mut self,
+        id: u32,
+        value: Option<wirebay::document::project::StudioFrame>,
+    ) {
+        if self.frames.get(&id) == value.as_ref() {
+            return;
+        }
+        let old = self.frames.remove(&id);
+        if let Some(frame) = value {
+            self.frames.insert(id, frame);
+        }
+        self.rear_geometry_cache.get_mut().take();
+        self.history.push_change(Change::Frame(id, old));
+    }
     pub(crate) fn record_positions(&mut self, origins: Vec<(UnitId, P)>) {
         if origins
             .iter()
@@ -105,6 +192,22 @@ impl App {
             self.history.push_change(Change::Multipair(id, before));
         }
         Ok(())
+    }
+
+    pub(crate) fn edit_drawing(&mut self, key: RouteKey, value: Option<RouteDrawing>) {
+        if self.routes.get(&key) != value.as_ref() {
+            let previous = self.swap_drawing(key, value);
+            self.history.push_change(Change::Drawing(key, previous));
+        }
+    }
+
+    fn swap_drawing(&mut self, key: RouteKey, value: Option<RouteDrawing>) -> Option<RouteDrawing> {
+        self.invalidate_rear_paths();
+        if let Some(value) = value {
+            self.routes.insert(key, value)
+        } else {
+            self.routes.remove(&key)
+        }
     }
 
     pub(crate) fn edit_label(&mut self, end: End, value: Option<PatchLabelOverride>) {
@@ -127,8 +230,8 @@ impl App {
     }
 
     pub(crate) fn edit_stock(&mut self, spec: CableSpec, owned: u32) -> Result<(), &'static str> {
-        let previous = self.doc.owned_stock(spec);
-        self.doc.set_stock(spec, owned)?;
+        let previous = self.doc.owned_stock(&spec);
+        self.doc.set_stock(spec.clone(), owned)?;
         if previous != owned {
             self.history.push_change(Change::Stock(spec, previous));
         }
@@ -188,7 +291,7 @@ impl App {
                 self.doc.alias(unit),
                 mode.name(),
                 match self.doc.normal_continuity(unit, pair) {
-                    Some(true) => "Top > Bottom",
+                    Some(true) => "Top ↔ Bottom",
                     Some(false) if mode != NormalMode::Thru => "Normal ouvert",
                     _ => "Sans liaison normale",
                 }
@@ -201,8 +304,22 @@ impl App {
             .map(|id| (id, self.doc.cables.get(&id).cloned()))
             .collect()
     }
+    fn take_removed_drawings(&mut self) -> Drawings {
+        let mut removed = Drawings::new();
+        self.routes.retain(|&(id, ret), drawing| {
+            if self.doc.cables.contains_key(&id) {
+                return true;
+            }
+            removed.insert((id, ret), drawing.clone());
+            false
+        });
+        removed
+    }
     pub(crate) fn record(&mut self, entry: Saved) {
-        self.history.push(entry);
+        if !entry.is_empty() {
+            let removed = self.take_removed_drawings();
+            self.history.push_change(Change::Cables(entry, removed));
+        }
         self.update_rear_links();
     }
     pub(crate) fn created(&mut self, ids: &[u32]) {
@@ -251,6 +368,7 @@ impl App {
     }
 
     pub fn undo(&mut self, redo: bool) {
+        self.ribbon_transition = None;
         let Some(entry) = (if redo {
             self.history.redo.pop()
         } else {
@@ -274,6 +392,7 @@ impl App {
                     }
                 }
             }
+            Change::ModuleColors(values) => Change::ModuleColors(self.swap_module_colors(values)),
             Change::Positions(positions) => Change::Positions(
                 positions
                     .into_iter()
@@ -295,7 +414,31 @@ impl App {
                     return;
                 }
             },
-            Change::Cables(entries) => {
+            Change::Definition(unit, definition, color) => {
+                match self.swap_hardware(unit, (*definition).clone(), color) {
+                    Ok(inverse) => inverse,
+                    Err(error) => {
+                        let entry = Change::Definition(unit, definition, color);
+                        if redo {
+                            self.history.redo.push(entry);
+                        } else {
+                            self.history.undo.push_back(entry);
+                        }
+                        self.status = error;
+                        return;
+                    }
+                }
+            }
+            Change::Frame(id, value) => {
+                self.rear_geometry_cache.get_mut().take();
+                let old = self.frames.remove(&id);
+                if let Some(f) = value {
+                    self.frames.insert(id, f);
+                }
+                Change::Frame(id, old)
+            }
+            Change::Drawing(key, value) => Change::Drawing(key, self.swap_drawing(key, value)),
+            Change::Cables(entries, drawings) => {
                 let inverse = self.snapshot(entries.iter().map(|t| t.0));
                 for (id, c) in entries {
                     if let Some(c) = c {
@@ -304,8 +447,10 @@ impl App {
                         self.doc.cables.remove(&id);
                     }
                 }
+                let removed = self.take_removed_drawings();
+                self.routes.extend(drawings);
                 self.update_rear_links();
-                Change::Cables(inverse)
+                Change::Cables(inverse, removed)
             }
             Change::Mode(unit, pair, previous) => {
                 let current = self.doc.normal_mode(unit, pair);
@@ -333,9 +478,9 @@ impl App {
             },
             Change::Presets(values) => Change::Presets(self.swap_presets(values)),
             Change::Stock(spec, previous) => {
-                let current = self.doc.owned_stock(spec);
+                let current = self.doc.owned_stock(&spec);
                 self.doc
-                    .set_stock(spec, previous)
+                    .set_stock(spec.clone(), previous)
                     .expect("recorded stock reference");
                 Change::Stock(spec, current)
             }
@@ -351,6 +496,10 @@ impl App {
             }
             Change::Restore(value, placement) => match self.doc.restore_unit(*value) {
                 Ok(unit) => {
+                    self.routes.extend(placement.drawings);
+                    if let Some((id, f)) = placement.frame {
+                        self.frames.insert(id, f);
+                    }
                     if let Some(rear) = placement.rear {
                         self.layout.blocks.insert(unit, rear);
                     }
@@ -400,14 +549,47 @@ impl App {
             _ => BTreeSet::new(),
         }
     }
-    pub fn paint(&mut self, index: usize) {
+    pub(crate) fn cable_lengths(&self) -> &[u32] {
         let ids = self.selected_ids();
+        if ids.is_empty() || ids.iter().any(|&id| self.doc.multipair_for(id).is_some()) {
+            &[]
+        } else {
+            &self.preferences.lengths
+        }
+    }
+
+    pub(crate) fn set_selected_length(&mut self, mm: u32) {
+        let ids: Vec<_> = self
+            .selected_ids()
+            .into_iter()
+            .filter(|id| self.doc.cables[id].length_mm != Some(mm))
+            .collect();
+        let before = self.snapshot(ids.iter().copied());
+        for id in &ids {
+            self.doc.cables.get_mut(id).unwrap().length_mm = Some(mm);
+        }
+        self.history.push(before);
+        self.status = format!("{} cordon(s) / {mm} mm", ids.len());
+    }
+
+    #[cfg(test)]
+    fn paint(&mut self, index: usize) {
+        self.paint_cables(Some(index));
+    }
+
+    #[cfg(test)]
+    fn paint_cables(&mut self, color: Option<usize>) {
+        let ids: Vec<_> = self
+            .selected_ids()
+            .into_iter()
+            .filter(|id| self.doc.cables[id].color != color)
+            .collect();
         if ids.is_empty() {
             return;
         }
         let old = self.snapshot(ids.iter().copied());
         for id in &ids {
-            self.doc.cables.get_mut(id).unwrap().color = Some(index);
+            self.doc.cables.get_mut(id).unwrap().color = color;
         }
         self.history.push(old);
         self.status = format!("Couleur appliquee a {} cables", ids.len());
@@ -446,7 +628,18 @@ impl App {
             index += 1;
             source.end.unit != unit
         });
+        let frame = self.frame_for(unit).map(|id| {
+            let f = self.frames.get_mut(&id).unwrap();
+            let old = f.clone();
+            f.members.remove(&unit);
+            if f.members.is_empty() {
+                self.frames.remove(&id);
+            }
+            (id, old)
+        });
         let placement = Placement {
+            drawings: self.take_removed_drawings(),
+            frame,
             sources,
             rear: self.layout.blocks.remove(&unit),
             front: self.front_layout.blocks.remove(&unit),
@@ -535,7 +728,10 @@ impl App {
         } else {
             8.
         };
-        for b in self.layout_for(view).blocks.values() {
+        for (&unit, b) in &self.layout_for(view).blocks {
+            if view == View::Rear && self.folded_owner(unit).is_some() {
+                continue;
+            }
             if !b.ports_visible(camera) {
                 continue;
             }
@@ -636,7 +832,6 @@ mod tests {
         let original = a.doc.cables.clone();
         let id = a.doc.attached(&from).unwrap();
         for t in [
-            s + p(0., -33.),
             a.camera.screen(a.layout.anchor(&End::new(
                 crate::document::reference_unit("PB-01"),
                 "rear-top-2",
@@ -689,8 +884,8 @@ mod tests {
             )))
         };
         let rect = Rect {
-            a: anchor(1) - p(2., 2.),
-            b: anchor(2) + p(2., 2.),
+            a: anchor(2) - p(2., 2.),
+            b: anchor(1) + p(2., 2.),
         };
         a.finish_canvas_box(rect, false);
         assert!(matches!(&a.sel, Selection::Ports(ends) if ends.len() == 2));
@@ -721,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn box_moves_from_visible_jacks_to_aggregate_badges_at_low_zoom() {
+    fn box_does_not_select_folded_cords_at_low_zoom() {
         let mut a = app();
         a.camera.zoom = 0.1;
         let (&pair, expected) = a.rear_links.first_key_value().unwrap();
@@ -741,7 +936,7 @@ mod tests {
             .unwrap()
             .1;
         a.finish_canvas_box(rect(center), false);
-        assert_eq!(a.selected_ids(), expected);
+        assert!(a.selected_ids().is_empty());
     }
     #[test]
     fn ordered_ranges_are_atomic_and_undoable() {

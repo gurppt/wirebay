@@ -136,13 +136,26 @@ commands! {
     Preferences => ("Fichier", "Préférences", None);
     Shortcuts => ("Fichier", "Raccourcis clavier", Some(Chord::new(b'k' as u32, CTRL)));
     About => ("Fichier", "À propos de Wirebay", None);
-    OpenProject => ("Fichier", "Ouvrir une installation…", None);
-    SaveProject => ("Fichier", "Enregistrer", None);
-    SaveProjectAs => ("Fichier", "Enregistrer sous…", None);
-    Quit => ("Fichier", "Quitter", None);
+    OpenProject => ("Fichier", "Ouvrir une installation…", Some(Chord::new(b'o' as u32, CTRL)));
+    SaveProject => ("Fichier", "Enregistrer", Some(Chord::new(b's' as u32, CTRL)));
+    SaveProjectAs => ("Fichier", "Enregistrer sous…", Some(Chord::new(b's' as u32, CTRL | SHIFT)));
+    Quit => ("Fichier", "Quitter", Some(Chord::new(b'q' as u32, CTRL)));
     Undo => ("Edition", "Annuler", Some(Chord::new(b'z' as u32, CTRL)));
     Redo => ("Edition", "Retablir", Some(Chord::new(b'z' as u32, CTRL | SHIFT)));
     Delete => ("Edition", "Supprimer la selection", Some(Chord::new(0xffff, 0)));
+    CreateFrame => ("Edition","Créer un conteneur",Some(Chord::new(b'g' as u32,CTRL)));
+    RenameFrame => ("Edition","Renommer le conteneur",None);
+    ColorFrame => ("Edition","Couleur du conteneur",None);
+    FoldFrame => ("Edition","Replier / déployer le cadre",None);
+    LockFrame => ("Edition","Verrouiller / libérer",None);
+    AddFrameMembers => ("Edition","Ajouter les modules au cadre",None);
+    RemoveFrameMembers => ("Edition","Retirer les modules du cadre",None);
+    DissolveFrame => ("Edition","Dissoudre le conteneur",None);
+    AlignLeft => ("Edition","Aligner à gauche",None);
+    AlignRight => ("Edition","Aligner à droite",None);
+    AlignCenter => ("Edition","Centrer horizontalement",None);
+    DistributeX => ("Edition","Répartir sur X",None);
+    DistributeY => ("Edition","Répartir sur Y",None);
     NewModule => ("Module", "Nouveau module", None);
     NewPatchbay => ("Module", "Ajouter une patchbay TRS", None);
     EditModule => ("Module", "Editer le module", Some(Chord::new(0xffbf, 0)));
@@ -152,24 +165,40 @@ commands! {
     SaveModel => ("Module", "Enregistrer comme modele", None);
     ModuleMenu => ("Module", "Ouvrir le menu Module", Some(Chord::new(b'm' as u32, ALT)));
     CycleColor => ("Module", "Couleur suivante de la sélection", Some(Chord::new(b'c' as u32, 0)));
+    AddCableGuide => ("Cablage", "Ajouter une poignée", None);
+    RemoveCableGuide => ("Cablage", "Retirer la poignée", None);
+    ResetCableDrawing => ("Cablage", "Réinitialiser tracé et label", None);
+    CableAutoColor => ("Cablage", "Couleur de l’appareil", None);
+    GoCableSource => ("Cablage", "Aller au départ", None);
+    GoCableDestination => ("Cablage", "Aller à l’arrivée", None);
+    FoldLinks => ("Vue", "Replier les relations", None);
     CableProps => ("Cablage", "Proprietes des cordons", Some(Chord::new(0xffc0, 0)));
     Inventory => ("Inventaire", "Inventaire et stock", None);
     EditPatchLabel => ("Inventaire", "Éditer l’étiquette visée", None);
     ExportStikbay => ("Inventaire", "Exporter les étiquettes Stikbay", None);
+    ExportPurchases => ("Inventaire","Exporter la liste d’achats CSV",None);
     ExportCsv => ("Inventaire", "Exporter le câblage CSV", None);
-    EditMultipair => ("Cablage", "Assembler / éditer un multipaire", None);
+    AssembleMultipair => ("Cablage", "Assembler un multipaire", Some(Chord::new(b'm' as u32, CTRL)));
+    EditMultipair => ("Cablage", "Propriétés du multipaire", None);
+    DissolveMultipair => ("Cablage", "Dissocier le multipaire", Some(Chord::new(b'm' as u32, CTRL|SHIFT)));
     ListMultipairs => ("Inventaire", "Multipaires physiques", None);
     PatchPresets => ("Cablage", "Presets de façade", None);
     InsertY => ("Cablage", "Creer un insert en Y", Some(Chord::new(b'y' as u32, 0)));
     ConnectTo => ("Cablage", "Connecter a une adresse", Some(Chord::new(b'j' as u32, 0)));
     RangePolicy => ("Cablage", "Plage libre / contigue", Some(Chord::new(b'g' as u32, 0)));
     CommitRange => ("Cablage", "Valider la plage", Some(Chord::new(ENTER, 0)));
-    CableColor1 => ("Cablage", "Couleur turquoise", Some(Chord::new(b'1' as u32, 0)));
-    CableColor2 => ("Cablage", "Couleur violette", Some(Chord::new(b'2' as u32, 0)));
-    CableColor3 => ("Cablage", "Couleur bleue", Some(Chord::new(b'3' as u32, 0)));
-    CableColor4 => ("Cablage", "Couleur ambre", Some(Chord::new(b'4' as u32, 0)));
+    CableColor1 => ("Cablage", "Couleur turquoise", None);
+    CableColor2 => ("Cablage", "Couleur violette", None);
+    CableColor3 => ("Cablage", "Couleur bleue", None);
+    CableColor4 => ("Cablage", "Couleur ambre", None);
     Overview => ("Vue", "Vue globale", Some(Chord::new(b'f' as u32, 0)));
-    ToggleLinks => ("Vue", "Afficher / masquer les liens", Some(Chord::new(b'l' as u32, 0)));
+    ToggleLinks => ("Vue", "Liens agrégés", Some(Chord::new(b'l' as u32, 0)));
+    ToggleDock => ("Vue", "Panneau latéral", Some(Chord::new(b'n' as u32,0)));
+    ToggleParc => ("Vue","Parc du studio", Some(Chord::new(b't' as u32,0)));
+    ToggleFrontFocus => ("Vue","Atténuer les cordons Front",None);
+    ToggleGrid => ("Vue","Grille",None);
+    ToggleBridges => ("Vue","Ponts aux croisements",None);
+    ToggleIds => ("Vue","Identifiants virtuels",None);
     ToggleConnectorIcons => ("Vue", "Icônes de connectique", None);
     Matrix => ("Vue", "Matrice de câblage", None);
     Rear => ("Vue", "Arriere", None);
@@ -179,10 +208,12 @@ commands! {
     SplitSide => ("Vue", "Split cote a cote", None);
     SplitStack => ("Vue", "Split haut / bas", None);
     AddSignalSource => ("Simulation", "Ajouter une source…", None);
+    AddMonoSource => ("Simulation", "Ajouter une source mono", None);
+    AddStereoSource => ("Simulation", "Ajouter une source stéréo", None);
     AddQuadSource => ("Simulation", "Ajouter une source 4 voies", None);
     ToggleSignalSource => ("Simulation", "Activer / retirer la sortie visee", Some(Chord::new(b's' as u32, 0)));
     ToggleSignal => ("Simulation", "Demarrer / arreter la simulation", Some(Chord::new(b's' as u32, SHIFT)));
-    AnimateSignal => ("Simulation", "Animer les signaux Front", None);
+    AnimateSignal => ("Simulation", "Animer la circulation", None);
     ClearSignalSources => ("Simulation", "Effacer les sources", None);
     PathTests => ("Simulation", "Tests de trajet", None);
 }
@@ -201,7 +232,24 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             About,
             Quit,
         ],
-        Menu::Edit => &[Undo, Redo, Delete],
+        Menu::Edit => &[
+            Undo,
+            Redo,
+            Delete,
+            CreateFrame,
+            RenameFrame,
+            ColorFrame,
+            LockFrame,
+            FoldFrame,
+            AddFrameMembers,
+            RemoveFrameMembers,
+            DissolveFrame,
+            AlignLeft,
+            AlignRight,
+            AlignCenter,
+            DistributeX,
+            DistributeY,
+        ],
         Menu::Module => &[
             Catalog,
             NewModule,
@@ -218,9 +266,10 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             ConnectTo,
             RangePolicy,
             CommitRange,
-            CycleColor,
             PatchPresets,
+            AssembleMultipair,
             EditMultipair,
+            DissolveMultipair,
         ],
         Menu::View => &[
             Overview,
@@ -231,10 +280,16 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             SplitSide,
             SplitStack,
             ToggleLinks,
+            FoldLinks,
             ToggleConnectorIcons,
+            ToggleFrontFocus,
+            ToggleDock,
+            ToggleParc,
         ],
         Menu::Simulation => &[
             AddSignalSource,
+            AddMonoSource,
+            AddStereoSource,
             ToggleSignalSource,
             ToggleSignal,
             ClearSignalSources,
@@ -246,6 +301,7 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             Inventory,
             CableProps,
             ExportCsv,
+            ExportPurchases,
             ExportStikbay,
             EditPatchLabel,
             ListMultipairs,
@@ -260,6 +316,19 @@ pub struct Keymap(BTreeMap<Command, Option<Chord>>);
 struct Profile {
     version: u8,
     bindings: BTreeMap<Command, Option<Chord>>,
+}
+
+impl Command {
+    pub(crate) fn retired(self) -> bool {
+        matches!(
+            self,
+            Self::CableAutoColor
+                | Self::CableColor1
+                | Self::CableColor2
+                | Self::CableColor3
+                | Self::CableColor4
+        )
+    }
 }
 
 impl Keymap {
@@ -316,14 +385,25 @@ impl Keymap {
         if p.version != 1 {
             return Err("Version de raccourcis inconnue".into());
         }
-        let map = Self(p.bindings);
+        let mut map = Self(p.bindings);
+        map.0.retain(|command, _| !command.retired());
         let mut seen = Vec::new();
+        // Keep explicit assignments when a release introduces a new default.
+        for chord in map.0.values().flatten().copied() {
+            if !chord.assignable() || seen.contains(&chord) {
+                return Err("Raccourci réservé ou conflit dans les préférences".into());
+            }
+            seen.push(chord);
+        }
         for &command in Command::ALL {
-            if let Some(chord) = map.chord(command) {
-                if !chord.assignable() || seen.contains(&chord) {
-                    return Err("Raccourci reserve ou conflit dans les preferences".into());
+            if let std::collections::btree_map::Entry::Vacant(entry) = map.0.entry(command) {
+                if let Some(chord) = command.default_chord() {
+                    if seen.contains(&chord) {
+                        entry.insert(None);
+                    } else {
+                        seen.push(chord);
+                    }
                 }
-                seen.push(chord);
             }
         }
         Ok(map)

@@ -3,13 +3,13 @@ use crate::document::{ConnectorKind, Definition, Role};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SeriesInsert {
     pub socket: String,
     pub stage: InsertStage,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum InsertStage {
     Channel { inputs: Vec<String> },
     Bus { output: String },

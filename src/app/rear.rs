@@ -1,5 +1,4 @@
 use super::{App, View};
-use crate::{document::End, selection::Rect};
 use crate::{
     document::{Cable, Document},
     instance::UnitId,
@@ -25,11 +24,6 @@ impl RelationPicker {
     pub fn rows(&self) -> usize {
         (self.area.height.saturating_sub(24) as usize / Self::ROW).max(1)
     }
-}
-
-pub struct RearTrace {
-    pub id: u32,
-    pub points: [P; 6],
 }
 
 pub fn segment_distance(at: P, a: P, b: P) -> f64 {
@@ -77,23 +71,55 @@ impl App {
 
     pub(crate) fn rear_badges(&self) -> Vec<(DevicePair, P)> {
         let area = self.camera.viewport;
+        let detail = (!self.open_relations.is_empty()).then(|| self.rear_geometry());
+        let mut expanded = BTreeMap::<_, Vec<_>>::new();
+        if let Some(geometry) = &detail {
+            for path in &geometry.paths {
+                expanded
+                    .entry(self.trace_pair(path.key()))
+                    .or_default()
+                    .push(path);
+            }
+        }
         let mut result = Vec::new();
-        for (&pair, ids) in &self.rear_links {
-            let (_, _, center) = self.rear_line(pair);
-            if !area.contains(center) {
+        for &pair in self.rear_links.keys() {
+            if self.folded_owner(pair.0).is_some() || self.folded_owner(pair.1).is_some() {
                 continue;
             }
             let room = |candidate: P| {
                 area.contains(candidate)
                     && result.iter().all(|(other, pos): &(DevicePair, P)| {
-                        let gap =
-                            badge_width(ids.len()).max(badge_width(self.rear_links[other].len()));
+                        let gap = self
+                            .rear_badge_width(pair)
+                            .max(self.rear_badge_width(*other));
                         (pos.x - candidate.x).abs() >= f64::from(gap + 9)
                             || (pos.y - candidate.y).abs() >= 19.
                     })
             };
+            if self.open_relations.contains(&pair) {
+                let center = expanded
+                    .get(&pair)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|path| path.points.windows(2))
+                    .map(|w| {
+                        let delta = w[1] - w[0];
+                        ((w[0] + w[1]) * 0.5, delta.x.abs() + delta.y.abs())
+                    })
+                    .filter(|(at, length)| *length >= 24. && room(*at))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(at, _)| at);
+                if let Some(at) = center {
+                    result.push((pair, at));
+                }
+                continue;
+            }
+            let (_, _, center) = self.rear_line(pair);
+            if !area.contains(center) {
+                continue;
+            }
             let point = std::iter::once(center)
-                .chain((1..=8).flat_map(|i| {
+                .chain((1..=3).flat_map(|i| {
                     let dy = f64::from(i * 19);
                     [
                         center + p(0., dy),
@@ -103,90 +129,31 @@ impl App {
                     ]
                 }))
                 .find(|&at| room(at))
-                .or_else(|| {
-                    ((area.y + 10)..(area.bottom() - 8))
-                        .step_by(19)
-                        .flat_map(|y| {
-                            ((area.x + 17)..(area.right() - 16))
-                                .step_by(35)
-                                .map(move |x| p(f64::from(x), f64::from(y)))
-                        })
-                        .find(|&at| room(at))
-                })
                 .unwrap_or(center);
             result.push((pair, point));
         }
         result
     }
 
-    pub(crate) fn rear_traces(&self) -> Vec<RearTrace> {
-        let area = self.camera.viewport;
-        let visible = Rect {
-            a: p(area.x.into(), area.y.into()),
-            b: p(area.right().into(), area.bottom().into()),
+    fn trace_pair(&self, (id, ret): wirebay::document::project::RouteKey) -> DevicePair {
+        let cable = &self.doc.cables[&id];
+        let a = cable.a.unit;
+        let b = if ret {
+            cable.insert_y.as_ref().unwrap().return_end.unit
+        } else {
+            cable.b.unit
         };
-        let pin_exit = |end: &End, step: f64| {
-            let block = &self.layout.blocks[&end.unit];
-            let pin = block
-                .pins
-                .iter()
-                .find(|pin| pin.end == *end)
-                .expect("physical pin");
-            let point = self.camera.screen(block.pos + pin.offset);
-            let step = if pin.far_side { step } else { -step };
-            let exit = point
-                + if block.horizontal {
-                    p(0., step)
-                } else {
-                    p(step, 0.)
-                };
-            (point, exit)
-        };
-        let mut paths = Vec::new();
-        for pair in &self.open_relations {
-            let Some(ids) = self.rear_links.get(pair) else {
-                continue;
-            };
-            for (lane, &id) in ids.iter().enumerate() {
-                let cable = &self.doc.cables[&id];
-                if self.shown_multipair.is_some_and(|assembly| {
-                    self.doc
-                        .multipair_for(id)
-                        .is_some_and(|(owner, _)| owner == assembly)
-                }) {
-                    // The selected assembly has its own fan-out.
-                    continue;
-                }
-                for end in
-                    std::iter::once(&cable.b).chain(cable.insert_y.iter().map(|y| &y.return_end))
-                {
-                    if (cable.a.unit.min(end.unit), cable.a.unit.max(end.unit)) != *pair {
-                        continue;
-                    }
-                    let clearance = 9. + lane as f64 * 5.;
-                    let (a, out) = pin_exit(&cable.a, clearance);
-                    let (b, into) = pin_exit(end, clearance);
-                    let mean = |a, b| (a + b) * 0.5;
-                    let offset = (lane as f64 - (ids.len() - 1) as f64 / 2.) * 5.;
-                    let (turn, next) = if (a.x - b.x).abs() >= (a.y - b.y).abs() {
-                        let axis = mean(out.x, into.x) + offset;
-                        (p(axis, out.y), p(axis, into.y))
-                    } else {
-                        let axis = mean(out.y, into.y) + offset;
-                        (p(out.x, axis), p(into.x, axis))
-                    };
-                    let points = [a, out, turn, next, into, b];
-                    if points
-                        .windows(2)
-                        .any(|line| visible.intersects_segment(line[0], line[1]))
-                    {
-                        paths.push(RearTrace { id, points });
-                    }
-                }
-            }
-        }
-        paths
+        (a.min(b), a.max(b))
     }
+
+    pub(crate) fn rear_badge_width(&self, pair: DevicePair) -> i32 {
+        if self.open_relations.contains(&pair) {
+            13
+        } else {
+            badge_width(self.rear_links[&pair].len())
+        }
+    }
+
     pub(crate) fn rear_cable_signal(&self, pair: DevicePair, cable: &Cable) -> Option<&Signal> {
         let simulation = self.signal.as_ref()?;
         let joins = |unit: UnitId| (cable.a.unit.min(unit), cable.a.unit.max(unit)) == pair;
@@ -239,8 +206,7 @@ impl App {
             .rear_badges()
             .into_iter()
             .filter(|(key, center)| {
-                (screen.x - center.x).abs()
-                    <= f64::from(badge_width(self.rear_links[key].len())) / 2. + 4.
+                (screen.x - center.x).abs() <= f64::from(self.rear_badge_width(*key)) / 2. + 4.
                     && (screen.y - center.y).abs() <= 9.
             })
             .map(|(key, center)| (key, (screen.x - center.x).hypot(screen.y - center.y)))
@@ -312,7 +278,7 @@ impl App {
     }
 }
 
-pub fn badge_width(count: usize) -> i32 {
+fn badge_width(count: usize) -> i32 {
     (count.max(1).ilog10() as i32 + 2) * 5 + 6
 }
 
@@ -320,6 +286,33 @@ pub fn badge_width(count: usize) -> i32 {
 mod tests {
     use super::*;
     use crate::document::{Definition, End, Role};
+
+    #[test]
+    fn expanded_relation_can_be_folded_from_its_drawn_route() {
+        let mut doc = Document::empty();
+        let a = doc.install_patchbay(4).unwrap();
+        let b = doc.install_patchbay(4).unwrap();
+        doc.connect(End::new(a, "rear-top-2"), End::new(b, "rear-bottom-2"))
+            .unwrap();
+        let mut app = App::with_document(1024, 600, doc);
+        app.layout.blocks.get_mut(&a).unwrap().pos = p(0., 0.);
+        app.layout.blocks.get_mut(&b).unwrap().pos = p(500., 180.);
+        app.activate(View::Rear);
+        app.overview();
+
+        assert_eq!(app.rear_badge_width((a, b)), badge_width(1));
+        app.toggle_relation((a, b));
+        let badges = app.rear_badges();
+        assert_eq!(badges.len(), 1);
+        let (pair, at) = badges[0];
+        assert_eq!(pair, (a, b));
+        assert_eq!(app.rear_badge_width(pair), 13);
+        let routes = app.rear_geometry();
+        assert_eq!(routes.paths[0].nearest(at, false).unwrap().2, 0.);
+        assert_eq!(app.rear_hit(at), Some(pair));
+        app.click_relation(at, pair);
+        assert!(app.open_relations.is_empty());
+    }
 
     #[test]
     fn rear_link_load_keeps_250_and_500_connections_selectable_by_pair() {
@@ -375,10 +368,10 @@ fn contextual_geometry_does_not_change_module_selection_or_the_document() {
     a.set_units(BTreeSet::from([first.0, second.1]));
     let selection = a.sel.clone();
     let counts = a.doc.cables.clone();
-    assert!(a.rear_traces().is_empty());
+    assert!(a.rear_geometry().paths.is_empty());
     a.toggle_relation(first);
     a.toggle_relation(second);
-    for trace in a.rear_traces() {
+    for trace in &a.rear_geometry().paths {
         assert!(
             a.rear_links[&first].contains(&trace.id) || a.rear_links[&second].contains(&trace.id)
         );
@@ -391,8 +384,9 @@ fn contextual_geometry_does_not_change_module_selection_or_the_document() {
     assert!(selection == a.sel);
     a.toggle_relation(first);
     assert!(a
-        .rear_traces()
-        .into_iter()
+        .rear_geometry()
+        .paths
+        .iter()
         .all(|trace| a.rear_links[&second].contains(&trace.id)));
     assert_eq!(a.doc.cables, counts);
 }

@@ -25,6 +25,16 @@ pub(super) struct BayGraphic<'a> {
     pub draft: Option<&'a BayDialog>,
 }
 
+pub(super) fn mode_ink(mode: Option<crate::document::NormalMode>) -> u32 {
+    use crate::document::NormalMode::*;
+    match mode {
+        Some(HalfNormal) => super::TEAL,
+        Some(Normal) => super::AMBER,
+        Some(Thru) => super::BLUE,
+        None => super::PANEL,
+    }
+}
+
 impl Surface<'_> {
     pub(super) fn patchbay(
         &self,
@@ -178,25 +188,46 @@ impl Surface<'_> {
                 let mode = a.doc.normal_mode(unit, pair);
                 let hover = a.view == face && a.hover == Some(Hit::Mode(unit, pair));
                 let label = mode.map_or("?", |m| m.abbreviation());
-                let color = if hover {
-                    super::AMBER
-                } else if mode.is_some() {
-                    accent
-                } else {
-                    MUTED
-                };
-                let width = x(right) - x(left);
+                let width = x(right) - x(left) - 1;
                 let top = y(FRONT_MODES_TOP);
                 let height = y(FRONT_MODES_BOTTOM) - top;
-                self.rect(
-                    x(left),
-                    top,
-                    width - 1,
-                    height,
-                    if hover { super::BG } else { PANEL },
-                )?;
+                let ink = if mode.is_some() { DARK } else { MUTED };
+                self.rect(x(left), top, width, height, mode_ink(mode))?;
+                if hover {
+                    self.rim(
+                        crate::layout::Viewport {
+                            x: x(left),
+                            y: top,
+                            width,
+                            height,
+                        },
+                        super::WHITE,
+                    )?;
+                }
+                let contact = a.doc.normal_continuity(unit, pair);
+                let reserved = if width >= 18 && contact.is_some() {
+                    7
+                } else {
+                    0
+                };
                 if height >= 8 {
-                    self.strip_text(x(left)..x(right), y(97.), color, [small; 2], false, label)?;
+                    self.strip_text(
+                        x(left)..x(right) - reserved,
+                        y(97.),
+                        ink,
+                        [small; 2],
+                        false,
+                        label,
+                    )?;
+                }
+                if reserved > 0 {
+                    let cx = x(right) - 5;
+                    if contact == Some(true) {
+                        self.rect(cx, top + 3, 1, height - 6, ink)?;
+                    } else {
+                        self.rect(cx, top + 3, 1, 2, ink)?;
+                        self.rect(cx, top + height - 5, 1, 2, ink)?;
+                    }
                 }
             }
         }
@@ -222,8 +253,13 @@ impl Surface<'_> {
                 strip_height,
                 PANEL,
             )?;
-            let pins = block.pins.iter().filter(|pin| pin.far_side == bottom_row);
-            let labels: Vec<_> = pins.clone().map(badge).collect();
+            let mut pins: Vec<_> = block
+                .pins
+                .iter()
+                .filter(|pin| pin.far_side == bottom_row)
+                .collect();
+            pins.sort_unstable_by(|a, b| a.offset.x.total_cmp(&b.offset.x));
+            let labels: Vec<_> = pins.iter().copied().map(badge).collect();
             if labels.is_empty() {
                 continue;
             }
@@ -290,8 +326,8 @@ impl Surface<'_> {
                 } else {
                     Some(y(if bottom_row { block.size.y - 12. } else { 18. }))
                 };
-                for (pin, label) in pins.zip(labels) {
-                    let bounds = edge(pin.slot)..edge(pin.slot + 1);
+                for (display_slot, (pin, label)) in pins.into_iter().zip(labels).enumerate() {
+                    let bounds = edge(display_slot)..edge(display_slot + 1);
                     let number =
                         format!("{}{:02}", if bottom_row { 'B' } else { 'T' }, pin.slot + 1);
                     if let Some(baseline) = number_baseline {
@@ -345,6 +381,73 @@ impl Surface<'_> {
                     label,
                 );
             }
+        }
+        Ok(())
+    }
+}
+
+impl super::Surface<'_> {
+    pub(super) fn contact_tooltip(
+        &self,
+        a: &super::App,
+        unit: crate::instance::UnitId,
+        pair: usize,
+    ) -> super::Result<()> {
+        use super::{p, point, View, AMBER, DARK, MUTED, RIM, TEAL, WHITE};
+        use crate::document::End;
+        let camera = a.camera_for(View::Front);
+        let b = &a.front_layout.blocks[&unit];
+        let (left, right) = b.pair_span(pair);
+        let at = camera.screen(b.pos + p((left + right) * 0.5, crate::layout::FRONT_MODES_BOTTOM));
+        let area = camera.viewport;
+        let w = 140;
+        let h = 64;
+        if area.width < w || area.height < h {
+            return Ok(());
+        }
+        let x = (at.x as i32 - 50).clamp(area.x, area.right() - w);
+        let y = (at.y as i32 + 3).clamp(area.y, area.bottom() - h);
+        self.rect(x, y, w, h, DARK)?;
+        self.rim(
+            crate::layout::Viewport {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            RIM,
+        )?;
+        let mode = a
+            .doc
+            .normal_mode(unit, pair)
+            .map_or("?", |mode| mode.name());
+        self.text_fit(x + 6, y + 12, w - 12, WHITE, &format!("{pair:02}  {mode}"))?;
+        self.small_text(x + 5, y + 24, MUTED, "FRONT")?;
+        self.small_text(x + 104, y + 24, MUTED, "REAR")?;
+        for (row, dy) in [("top", 34), ("bottom", 53)] {
+            self.line(
+                &[
+                    point(p(f64::from(x + 29), f64::from(y + dy))),
+                    point(p(f64::from(x + 105), f64::from(y + dy))),
+                ],
+                RIM,
+            )?;
+            for (face, dx) in [("front", 29), ("rear", 105)] {
+                let end = End::new(unit, format!("{face}-{row}-{pair}"));
+                let ink = a.signal_at(&end).map_or(TEAL, super::signal_color);
+                self.dot(
+                    point(p(f64::from(x + dx), f64::from(y + dy))),
+                    3,
+                    ink,
+                    a.doc.occupied(&end),
+                )?;
+            }
+        }
+        let coords = |dx, dy| point(p(f64::from(x + dx), f64::from(y + dy)));
+        match a.doc.normal_continuity(unit, pair) {
+            Some(true) => self.line(&[coords(66, 34), coords(66, 53)], TEAL)?,
+            Some(false) => self.line(&[coords(66, 34), coords(73, 47)], MUTED)?,
+            None => self.small_text(x + 64, y + 46, AMBER, "?")?,
         }
         Ok(())
     }

@@ -124,6 +124,15 @@ impl Surface<'_> {
         if end.is_front() != (face == View::Front) || a.doc.socket(end).is_none() {
             return Ok(());
         }
+        if face == View::Rear {
+            if let Some(id) = a.folded_owner(end.unit) {
+                if let Some(frame) = a.frame_bounds(&a.frames[&id]) {
+                    let ink = outcome_color(result.outcome);
+                    self.small_text(frame.right() - 10, frame.bottom() - 6, ink, "!")?;
+                }
+                return Ok(());
+            }
+        }
         let anchor = a.camera_for(face).screen(a.layout_for(face).anchor(end));
         let color = outcome_color(result.outcome);
         self.dot(point(anchor), 9, color, false)?;

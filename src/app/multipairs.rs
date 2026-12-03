@@ -102,34 +102,86 @@ impl MultEditor {
     }
 }
 
+pub(crate) struct RibbonTransition {
+    start: std::time::Instant,
+    pub expires: std::time::Instant,
+    pub releasing: bool,
+    pub pair: Multipair,
+    pub id: u32,
+}
+
+impl RibbonTransition {
+    pub fn progress(&self) -> f64 {
+        let t = self.start.elapsed().as_secs_f64().min(0.3) / 0.3;
+        let smooth = t * t * (3. - 2. * t);
+        if self.releasing {
+            1. - smooth
+        } else {
+            smooth
+        }
+    }
+}
+
 impl App {
     pub(super) fn open_multipairs(&mut self) {
         self.multipair_panel = Some(MultPanel::new(None));
     }
 
-    pub(super) fn open_multipair(&mut self) {
+    pub(crate) fn selected_multipair(&self) -> Option<(u32, &Multipair)> {
         let selected = self.selected_ids();
-        let existing = selected
-            .first()
-            .and_then(|&id| self.doc.multipair_for(id))
-            .filter(|(_, pair)| {
-                selected
-                    .iter()
-                    .all(|id| pair.member_ids().any(|member| member == *id))
-            });
-        let editor = if let Some((id, pair)) = existing {
-            Ok(MultEditor::new(id, pair.clone()))
-        } else {
-            self.doc.next_multipair().and_then(|id| {
-                self.doc.propose_multipair(&selected).map(|mut pair| {
-                    pair.name = format!("Multipaire {id:02}");
-                    MultEditor::new(id, pair)
-                })
-            })
-        };
-        match editor {
-            Ok(editor) => self.multipair_panel = Some(MultPanel::new(Some(editor))),
+        let (id, pair) = self.doc.multipair_for(*selected.first()?)?;
+        selected
+            .iter()
+            .all(|id| pair.member_ids().any(|member| member == *id))
+            .then_some((id, pair))
+    }
+
+    pub(super) fn assemble_selection(&mut self) {
+        let result = (|| {
+            let id = self.doc.next_multipair()?;
+            let mut pair = self.doc.propose_multipair(&self.selected_ids())?;
+            pair.name = format!("MP{id:02}");
+            self.edit_multipair(id, Some(pair))?;
+            Ok::<_, String>(id)
+        })();
+        match result {
+            Ok(id) => {
+                self.focus_multipair(id);
+                self.start_ribbon_transition(id, self.doc.multipairs()[&id].clone(), false);
+            }
             Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn dissolve_selection(&mut self) {
+        if let Some((id, pair)) = self.selected_multipair() {
+            let pair = pair.clone();
+            if let Err(error) = self.edit_multipair(id, None) {
+                self.status = error;
+                return;
+            }
+            self.shown_multipair = None;
+            self.start_ribbon_transition(id, pair, true);
+            self.status = format!("MP{id:02} dissocié / voies toujours câblées");
+        }
+    }
+
+    fn start_ribbon_transition(&mut self, id: u32, pair: Multipair, releasing: bool) {
+        if cfg!(unix) && self.preferences.effects {
+            let start = std::time::Instant::now();
+            self.ribbon_transition = Some(RibbonTransition {
+                start,
+                expires: start + std::time::Duration::from_millis(300),
+                releasing,
+                pair,
+                id,
+            });
+        }
+    }
+
+    pub(super) fn open_multipair(&mut self) {
+        if let Some((id, pair)) = self.selected_multipair() {
+            self.multipair_panel = Some(MultPanel::new(Some(MultEditor::new(id, pair.clone()))));
         }
     }
 
@@ -265,17 +317,32 @@ impl App {
         let Some(editor) = &mut state.editor else {
             return;
         };
-        if editor.pair.left != editor.pair.right {
-            state.notice = "Les fiches des deux côtés diffèrent".into();
-        } else if let Some(Some(lane)) = editor.pair.lanes.get_mut(state.selected) {
+        if let Some(Some(lane)) = editor.pair.lanes.get_mut(state.selected) {
+            let defaults = (editor.pair.left, editor.pair.right);
+            let (a, b) = lane.plugs.unwrap_or(defaults);
             lane.reversed = !lane.reversed;
+            lane.plugs = ((b, a) != defaults).then_some((b, a));
             state.notice = "Voie inversée A/B".into();
         }
     }
 
-    pub(crate) fn ribbon(&self) -> Option<Ribbon> {
+    pub(crate) fn ribbon_pair(&self) -> Option<(u32, &Multipair)> {
+        if let Some(editor) = self
+            .multipair_panel
+            .as_ref()
+            .and_then(|state| state.editor.as_ref())
+        {
+            return Some((editor.id, &editor.pair));
+        }
+        if let Some(t) = self.ribbon_transition.as_ref().filter(|t| t.releasing) {
+            return Some((t.id, &t.pair));
+        }
         let id = self.shown_multipair?;
-        let pair = self.doc.multipairs().get(&id)?;
+        Some((id, self.doc.multipairs().get(&id)?))
+    }
+
+    pub(crate) fn ribbon(&self) -> Option<Ribbon> {
+        let (id, pair) = self.ribbon_pair()?;
         let mut center_a = p(0., 0.);
         let mut center_b = p(0., 0.);
         let branches: Vec<_> = pair
@@ -284,6 +351,11 @@ impl App {
             .flatten()
             .filter_map(|lane| {
                 let cable = self.doc.cables.get(&lane.cable)?;
+                if self.folded_owner(cable.a.unit).is_some()
+                    || self.folded_owner(cable.b.unit).is_some()
+                {
+                    return None;
+                }
                 let (a, b) = if lane.reversed {
                     (&cable.b, &cable.a)
                 } else {
@@ -391,4 +463,61 @@ pub(crate) struct Ribbon {
     pub branches: Vec<(P, P)>,
     pub start: P,
     pub end: P,
+}
+
+#[test]
+fn direct_conversion_and_dissociation_keep_connections_and_stock() {
+    use crate::{
+        commands::Command,
+        document::{Definition, Document, End, Role},
+    };
+    let mut doc = Document::empty();
+    let a = doc.install_patchbay(4).unwrap();
+    let b = doc.install_patchbay(4).unwrap();
+    let mut device = Definition::new("Effet XLR");
+    device.add_series("IN", 1, Role::Input, "XLRF").unwrap();
+    let c = doc.install("fx", "Effet XLR".into(), device).unwrap();
+    let destination = [End::new(b, "rear-bottom-1"), End::new(c, "user-1")];
+    let ids = (1..=2)
+        .zip(destination)
+        .map(|(n, target)| {
+            doc.connect(End::new(a, format!("rear-top-{n}")), target)
+                .unwrap()
+        })
+        .collect();
+    let mut app = App::with_document(1024, 600, doc);
+    let links = app.doc.cables.clone();
+    app.set_cables(ids, false);
+    app.execute(Command::AssembleMultipair);
+    assert_eq!(app.doc.multipairs().len(), 1);
+    assert!(matches!(
+        app.doc.multipairs().values().next().unwrap().spec().ends,
+        wirebay::document::inventory::CableEnds::MixedMultipair(_)
+    ));
+    assert_eq!(app.ribbon().unwrap().branches.len(), 2);
+    assert!(app.multipair_panel.is_none());
+    assert_eq!(
+        app.doc
+            .inventory()
+            .rows
+            .values()
+            .map(|q| q.rear)
+            .sum::<u32>(),
+        1
+    );
+    app.execute(Command::DissolveMultipair);
+    assert_eq!(
+        app.doc
+            .inventory()
+            .rows
+            .values()
+            .map(|q| q.rear)
+            .sum::<u32>(),
+        2
+    );
+    assert_eq!(app.doc.cables, links);
+    app.undo(false);
+    assert_eq!(app.doc.multipairs().len(), 1);
+    app.undo(false);
+    assert!(app.doc.multipairs().is_empty());
 }

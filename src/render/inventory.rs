@@ -1,11 +1,11 @@
 use super::{App, Result, Surface, AMBER, BG, DARK, MUTED, PANEL, RIM, SELECTED, TEAL, WHITE};
-use crate::app::{stock_cell, TablePanel, INVENTORY_ACTIONS, INVENTORY_WIDTH};
+use crate::app::{inventory_table, stock_cell, TablePanel, INVENTORY_ACTIONS};
 use wirebay::document::inventory::CableSpec;
 
 impl Surface<'_> {
     pub(super) fn inventory_panel(&self, a: &App) -> Result<()> {
         let state = a.inventory.as_ref().unwrap();
-        let panel = TablePanel::new(a.width, a.height, INVENTORY_WIDTH);
+        let panel = inventory_table(a.width, a.height);
         let b = panel.bounds;
         let list = panel.list;
         let close = panel.close;
@@ -18,13 +18,69 @@ impl Surface<'_> {
             (false, false) => "INVENTAIRE / INSTALLATION COURANTE",
         };
         self.text(b.x + 9, b.y + 16, TEAL, title)?;
+        if !state.individual {
+            for (index, (tab, label)) in crate::app::InventoryPanel::tabs(b)
+                .into_iter()
+                .zip(["Tous", "Arrière", "Façade"])
+                .enumerate()
+            {
+                self.rect(
+                    tab.x,
+                    tab.y,
+                    tab.width,
+                    tab.height,
+                    if state.face == index { SELECTED } else { PANEL },
+                )?;
+                self.text(tab.x + 7, tab.y + 12, WHITE, label)?;
+            }
+            let totals =
+                state
+                    .data
+                    .rows
+                    .values()
+                    .fold((0u64, 0u64, 0u64), |(required, owned, buy), q| {
+                        (
+                            required + u64::from(q.required(state.cover_presets)),
+                            owned + u64::from(q.owned),
+                            buy + u64::from(q.to_buy(state.cover_presets)),
+                        )
+                    });
+            self.text_fit(
+                b.x + 275,
+                b.y + 38,
+                b.width - 284,
+                TEAL,
+                &format!(
+                    "TOTAL  {} requis  /  {} en stock  /  {} à acheter",
+                    totals.0, totals.1, totals.2
+                ),
+            )?;
+            let filter = crate::app::InventoryPanel::filter_button(b);
+            self.rect(
+                filter.x,
+                filter.y,
+                filter.width,
+                filter.height,
+                if state.purchases_only { SELECTED } else { DARK },
+            )?;
+            self.text(
+                filter.x + 5,
+                filter.y + 13,
+                WHITE,
+                if state.purchases_only {
+                    "À acheter"
+                } else {
+                    "Toutes références"
+                },
+            )?;
+        }
         self.rect(close.x, close.y, close.width, close.height, DARK)?;
         self.text(close.x + 13, close.y + 13, WHITE, "Fermer")?;
         self.rect(list.x, list.y, list.width, list.height, BG)?;
         let total = if state.individual {
             a.doc.cables.len()
         } else {
-            state.data.rows.len()
+            state.rows().count()
         };
         let draw_row = |index: usize| {
             let y = list.y + index as i32 * TablePanel::ROW;
@@ -86,13 +142,13 @@ impl Surface<'_> {
             };
             for (i, label) in [
                 "FICHES",
-                "LONG. MM",
+                "LONGUEUR",
                 "REAR",
                 front,
                 "REQUIS",
-                "POSSÉDÉ",
-                "ACHAT",
-                "RESTE",
+                "EN STOCK",
+                "À ACHETER",
+                "EXCÉDENT",
             ]
             .into_iter()
             .enumerate()
@@ -100,9 +156,7 @@ impl Surface<'_> {
                 cell(list.y - 7, columns[i], columns[i + 1], MUTED, label)?;
             }
             for (row, (spec, q)) in state
-                .data
-                .rows
-                .iter()
+                .rows()
                 .skip(state.offset)
                 .take(panel.rows())
                 .enumerate()
@@ -112,7 +166,7 @@ impl Surface<'_> {
                 let values = [
                     spec.label(),
                     spec.length_mm
-                        .map_or_else(|| "À mesurer".into(), |mm| mm.to_string()),
+                        .map_or_else(|| "À mesurer".into(), wirebay::document::inventory::metres),
                     q.rear.to_string(),
                     (if cover { q.peak_front } else { q.front }).to_string(),
                     q.required(cover).to_string(),
@@ -161,9 +215,10 @@ impl Surface<'_> {
                 |(&id, cable)| {
                     format!(
                         "{} / {}{}",
-                        a.doc
-                            .physical_cable_length(id)
-                            .map_or_else(|| "Longueur à mesurer".into(), |mm| format!("{mm} mm")),
+                        a.doc.physical_cable_length(id).map_or_else(
+                            || "Longueur à mesurer".into(),
+                            wirebay::document::inventory::metres
+                        ),
                         a.cable_label(id),
                         cable
                             .insert_y
@@ -175,6 +230,8 @@ impl Surface<'_> {
                     )
                 },
             )
+        } else if state.face != 0 {
+            "Filtre par face / Stock et achats calculés sur l’ensemble de l’installation".into()
         } else if state.cover_presets && state.data.unavailable_presets > 0 {
             format!("Pic Front par référence, presets exclusifs / {} preset(s) indisponible(s) écarté(s)", state.data.unavailable_presets)
         } else if state.cover_presets {
@@ -236,6 +293,12 @@ impl Surface<'_> {
                 label = &form_labels.as_ref().unwrap()[index];
             } else if index == 3 && state.individual {
                 label = "Références";
+            }
+            if index == 0 && state.cover_presets {
+                label = "Presets inclus";
+            }
+            if index == 4 && state.individual && stock.is_none() {
+                label = "Exporter le câblage";
             }
             let enabled = !state.individual || index > 2;
             self.rect(area.x, area.y, area.width, area.height, PANEL)?;

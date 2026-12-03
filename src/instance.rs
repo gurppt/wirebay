@@ -16,6 +16,7 @@ pub enum UnitKind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Instrument {
     Synth,
+    StereoSynth,
     Drum,
     Mpc,
     Guitar,
@@ -24,8 +25,9 @@ pub enum Instrument {
 }
 
 impl Instrument {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Synth,
+        Self::StereoSynth,
         Self::Drum,
         Self::Mpc,
         Self::Guitar,
@@ -36,6 +38,7 @@ impl Instrument {
     pub fn label(self) -> &'static str {
         match self {
             Self::Synth => "Synthétiseur",
+            Self::StereoSynth => "Synthétiseur stéréo",
             Self::Drum => "Boîte à rythmes",
             Self::Mpc => "MPC",
             Self::Guitar => "Guitare",
@@ -47,7 +50,16 @@ impl Instrument {
     pub fn channels(self) -> usize {
         match self {
             Self::Drum | Self::Mpc => 4,
+            Self::StereoSynth => 2,
             _ => 1,
+        }
+    }
+
+    pub fn connector(self) -> &'static str {
+        match self {
+            Self::Mic => "XLRM",
+            Self::Guitar | Self::Bass => "TS",
+            _ => "TRS",
         }
     }
 }

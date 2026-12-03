@@ -17,11 +17,10 @@ impl Surface<'_> {
             || "MULTIPAIRES PHYSIQUES".into(),
             |editor| {
                 format!(
-                    "M{:03} / {} / {} × {}",
+                    "M{:03} / {} / {} voies",
                     editor.id,
                     editor.pair.name,
-                    editor.pair.left.short(),
-                    editor.pair.right.short()
+                    editor.pair.lanes.len()
                 )
             },
         );
@@ -51,6 +50,7 @@ impl Surface<'_> {
             {
                 let y = row(i - state.offset)?;
                 self.text(list.x + 6, y, TEAL, &format!("{:02}", i + 1))?;
+                let plugs = editor.pair.lane_plugs(*lane);
                 if let Some((lane, cable)) =
                     lane.and_then(|lane| a.doc.cables.get(&lane.cable).map(|cable| (lane, cable)))
                 {
@@ -65,17 +65,24 @@ impl Surface<'_> {
                         y,
                         middle - list.x - 128,
                         WHITE,
-                        &a.doc.cable_address(left),
+                        &format!("{}  {}", plugs.0.short(), a.doc.cable_address(left)),
                     )?;
                     self.text_fit(
                         middle,
                         y,
                         list.right() - middle - 8,
                         WHITE,
-                        &a.doc.cable_address(right),
+                        &format!("{}  {}", plugs.1.short(), a.doc.cable_address(right)),
                     )?;
                 } else {
-                    self.text(list.x + 42, y, MUTED, "Libre")?;
+                    let state = if lane.is_some() {
+                        "Débranchée"
+                    } else {
+                        "Libre"
+                    };
+                    self.text(list.x + 42, y, MUTED, state)?;
+                    self.text(list.x + 120, y, MUTED, plugs.0.short())?;
+                    self.text(middle, y, MUTED, plugs.1.short())?;
                 }
             }
             for (i, (area, (label, value))) in MultPanel::fields(&panel)
@@ -118,7 +125,10 @@ impl Surface<'_> {
                         area.y + 6,
                         12,
                         10,
-                        editor.pair.color.map_or(TEAL, |n| a.preferences.cables[n]),
+                        editor
+                            .pair
+                            .color
+                            .map_or(TEAL, |n| a.preferences.devices[[0, 3, 2, 1][n]]),
                     )?;
                 }
             }
@@ -176,36 +186,52 @@ impl Surface<'_> {
         let Some(ribbon) = a.ribbon() else {
             return Ok(());
         };
-        let pair = &a.doc.multipairs()[&ribbon.id];
+        let Some((_, pair)) = a.ribbon_pair() else {
+            return Ok(());
+        };
         let selected = a.hover == Some(Hit::Ribbon(ribbon.id));
         let color = if selected {
             PICKED
         } else {
-            pair.color.map_or(TEAL, |n| a.preferences.cables[n])
+            pair.color
+                .map_or(TEAL, |n| a.preferences.devices[[0, 3, 2, 1][n]])
         };
         let (start, end) = (ribbon.start, ribbon.end);
         let horizontal = (end.x - start.x).abs() >= (end.y - start.y).abs();
+        let phase = a
+            .ribbon_transition
+            .as_ref()
+            .filter(|t| t.id == ribbon.id)
+            .map_or(1., |t| t.progress());
         for (x, y) in &ribbon.branches {
-            let join_a = if horizontal {
-                p(start.x, x.y)
-            } else {
-                p(x.x, start.y)
-            };
-            let join_b = if horizontal {
-                p(end.x, y.y)
-            } else {
-                p(y.x, end.y)
-            };
-            let mid_a = (*x + join_a) * 0.5;
-            let mid_b = (*y + join_b) * 0.5;
-            self.line(&[point(*x), point(mid_a), point(start)], color)?;
-            self.line(&[point(end), point(mid_b), point(*y)], color)?;
+            let (plain_a, plain_b) = (*x + (*y - *x) * 0.3, *x + (*y - *x) * 0.7);
+            let join_a = plain_a + (start - plain_a) * phase;
+            let join_b = plain_b + (end - plain_b) * phase;
+            let points = [point(*x), point(join_a), point(join_b), point(*y)];
+            self.line(&points, color)?;
+            for tip in [x, y] {
+                self.rect(
+                    tip.x.round() as i32 - 2,
+                    tip.y.round() as i32 - 2,
+                    4,
+                    4,
+                    color,
+                )?;
+            }
+        }
+        if phase < 0.6 {
+            return Ok(());
         }
         let side = if horizontal { p(0., 1.) } else { p(1., 0.) };
         for offset in [p(0., 0.), side, side * -1.] {
             self.line(&[point(start + offset), point(end + offset)], color)?;
         }
-        let label = format!("×{}/{}", ribbon.branches.len(), pair.lanes.len());
+        let label = format!(
+            "MP{:02}  {}/{}",
+            ribbon.id,
+            ribbon.branches.len(),
+            pair.lanes.len()
+        );
         let center = (start + end) * 0.5;
         let width = label.chars().count() as i32 * i32::from(SMALL_CELL) + 8;
         let x = center.x.round() as i32 - width / 2;

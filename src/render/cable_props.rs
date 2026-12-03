@@ -68,19 +68,6 @@ impl Surface<'_> {
             };
             self.text_fit(at + 4, y + 108, 52, WHITE, &label)?;
         }
-        self.text(x + 9, y + 142, MUTED, "Couleur")?;
-        for (index, &color) in a.preferences.cables.iter().enumerate() {
-            let area = Viewport {
-                x: x + 79 + index as i32 * 24,
-                y: y + 128,
-                width: 20,
-                height: 20,
-            };
-            self.rect(area.x, area.y, area.width, area.height, color)?;
-            if ed.color == Some(index) {
-                self.rim(area, WHITE)?;
-            }
-        }
         let ends = if ed.insert_y {
             format!(
                 "A {}   B {}   C {}",
@@ -89,7 +76,7 @@ impl Surface<'_> {
         } else {
             format!("A {}   B {}", ed.terminations[0], ed.terminations[1])
         };
-        self.text_fit(x + 9, y + 168, b.width - 18, MUTED, &ends)?;
+        self.text_fit(x + 9, y + 142, b.width - 18, MUTED, &ends)?;
         self.text_fit(x + 9, y + 194, b.width - 18, MUTED, &ed.notice)?;
         if a.available(crate::commands::Command::EditMultipair) {
             self.rect(x + 8, y + 206, 166, 25, PANEL)?;

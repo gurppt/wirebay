@@ -1,7 +1,9 @@
 //! A versioned studio snapshot. File data is validated before it becomes a document.
 use super::{
-    inventory::CableSpec, multipair::Multipair, rows, Cable, ConnectorKind, Document, End,
-    InsertTerminal, NormalMode, PatchLabelOverride, PatchState, Role,
+    inventory::{CableEnds, CableSpec},
+    multipair::Multipair,
+    rows, Cable, ConnectorKind, Document, End, InsertTerminal, NormalMode, PatchLabelOverride,
+    PatchState, Role,
 };
 use crate::{
     instance::{Instance, UnitId, UnitKind},
@@ -17,10 +19,11 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 4;
+const VERSION: u32 = 6;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
+pub const MAX_ROUTE_GUIDES: usize = 12;
 
 pub struct Project {
     pub document: Document,
@@ -57,9 +60,71 @@ pub enum ProjectSplit {
     Stacked,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StudioFrame {
+    #[serde(default)]
+    pub folded: bool,
+    pub name: String,
+    pub members: BTreeSet<UnitId>,
+    pub color: usize,
+    pub locked: bool,
+}
+
+/// A branch belongs to the drawing. The cable and its endpoints live in Document.
+pub type RouteKey = (u32, bool);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RouteDrawing {
+    /// World coordinates snapped by the desktop. true selects the vertical rail.
+    pub guides: Vec<([f64; 2], bool)>,
+    pub label: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockTab {
+    #[default]
+    View,
+    Studio,
+    Colors,
+    Item,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockState {
+    pub open: bool,
+    pub tab: DockTab,
+    pub left: bool,
+    pub width: i32,
+    pub grid: bool,
+    pub ids: bool,
+    pub bridges: bool,
+    pub front_focus: bool,
+    pub studio: [String; 4],
+}
+impl Default for DockState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: DockTab::View,
+            left: true,
+            width: 188,
+            grid: true,
+            ids: true,
+            bridges: true,
+            front_focus: false,
+            studio: Default::default(),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectLayout {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", with = "rows")]
+    pub frames: BTreeMap<u32, StudioFrame>,
+    pub dock: DockState,
     #[serde(with = "rows")]
     pub rear: BTreeMap<UnitId, Placement>,
     #[serde(with = "rows")]
@@ -71,12 +136,20 @@ pub struct ProjectLayout {
     pub rear_camera: Option<CameraState>,
     pub front_camera: Option<CameraState>,
     pub show_rear_links: bool,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub open_relations: BTreeSet<(UnitId, UnitId)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suspended_relations: Option<BTreeSet<(UnitId, UnitId)>>,
     pub show_connector_icons: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", with = "rows")]
+    pub routes: BTreeMap<RouteKey, RouteDrawing>,
 }
 
 impl Default for ProjectLayout {
     fn default() -> Self {
         Self {
+            frames: Default::default(),
+            dock: Default::default(),
             rear: BTreeMap::new(),
             front: BTreeMap::new(),
             face: ProjectFace::Rear,
@@ -86,7 +159,10 @@ impl Default for ProjectLayout {
             rear_camera: None,
             front_camera: None,
             show_rear_links: true,
+            open_relations: Default::default(),
+            suspended_relations: None,
             show_connector_icons: true,
+            routes: BTreeMap::new(),
         }
     }
 }
@@ -123,8 +199,25 @@ struct Stored {
 impl From<&Project> for Stored {
     fn from(project: &Project) -> Self {
         let doc = &project.document;
+        let version_six = doc
+            .multipairs
+            .values()
+            .any(|pair| pair.lanes.iter().flatten().any(|lane| lane.plugs.is_some()))
+            || doc
+                .stock
+                .keys()
+                .any(|spec| matches!(spec.ends, CableEnds::MixedMultipair(_)))
+            || doc.instances.values().any(|instance| {
+                matches!(
+                    instance.kind,
+                    UnitKind::Source {
+                        instrument: crate::instance::Instrument::StereoSynth,
+                        ..
+                    }
+                )
+            });
         Self {
-            schema_version: VERSION,
+            schema_version: if version_six { VERSION } else { 5 },
             instances: doc.instances.clone(),
             cables: doc.cables.clone(),
             normal_modes: doc.normal_modes.clone(),
@@ -369,6 +462,56 @@ impl ProjectLayout {
             .any(|(&id, &pos)| !doc.has_front_block(id) || !point(pos))
         {
             return Err("Placement ou couleur d’appareil invalide".into());
+        }
+        if !(138..=340).contains(&self.dock.width)
+            || self
+                .dock
+                .studio
+                .iter()
+                .any(|s| s.chars().count() > 120 || s.chars().any(char::is_control))
+        {
+            return Err("Panneau ou métadonnées studio invalides".into());
+        }
+        let mut members = BTreeSet::new();
+        if self.frames.iter().any(|(&id, frame)| {
+            id == 0
+                || frame.name.trim().is_empty()
+                || frame.name.chars().count() > 48
+                || frame.name.chars().any(char::is_control)
+                || frame.members.is_empty()
+                || frame.color >= MODULE_COLOR_COUNT
+                || frame.members.iter().any(|&u| {
+                    doc.instance(u).is_none() || doc.front_source(u) || !members.insert(u)
+                })
+        }) {
+            return Err("Conteneur ou appartenance invalide".into());
+        }
+        let mut valid_pairs = BTreeSet::new();
+        for cable in doc.cables.values().filter(|c| !c.is_front()) {
+            for peer in cable.ends().skip(1) {
+                let (a, b) = (cable.a.unit, peer.unit);
+                if a != b {
+                    valid_pairs.insert((a.min(b), a.max(b)));
+                }
+            }
+        }
+        if self
+            .open_relations
+            .iter()
+            .chain(self.suspended_relations.iter().flatten())
+            .any(|pair| !valid_pairs.contains(pair))
+        {
+            return Err("Relation d’affichage sans câble associé".into());
+        }
+        if self.routes.iter().any(|(&(id, ret), route)| {
+            doc.cables
+                .get(&id)
+                .is_none_or(|c| c.is_front() || ret && c.insert_y.is_none())
+                || route.guides.len() > MAX_ROUTE_GUIDES
+                || route.guides.iter().any(|&(pos, _)| !point(pos))
+                || route.label.is_some_and(|t| !(0.0..=1.0).contains(&t))
+        }) {
+            return Err("Poignée ou étiquette de câble invalide".into());
         }
         if !(0. ..=1.).contains(&self.split_ratio)
             || [self.rear_camera, self.front_camera]

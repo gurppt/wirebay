@@ -61,7 +61,12 @@ impl Document {
         self.validate_name(&name, None)?;
         let serial = self.next_unit.checked_add(1).ok_or("Trop d’appareils")?;
         let mut definition = Definition::new(instrument.label());
-        definition.add_series("OUT", instrument.channels(), Role::Output, "TRS")?;
+        definition.add_series(
+            "OUT",
+            instrument.channels(),
+            Role::Output,
+            instrument.connector(),
+        )?;
         if front {
             for socket in &mut definition.sockets {
                 socket.id.insert_str(0, "front-");

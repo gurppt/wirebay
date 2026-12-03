@@ -1,6 +1,7 @@
 mod bay_editor;
 mod bitmap;
 mod cable_props;
+mod dock;
 mod editor;
 mod files;
 mod hardware;
@@ -61,6 +62,10 @@ const SAND: u32 = 0xd7c486;
 fn device_color(a: &App, device: UnitId) -> u32 {
     a.preferences.devices[a.module_color_index(device)]
 }
+fn cable_color(a: &App, cable: &crate::document::Cable) -> u32 {
+    a.cable_owner(cable)
+        .map_or(TEAL, |unit| device_color(a, unit))
+}
 fn label_color(a: &App, color: crate::document::PatchColor) -> u32 {
     if let crate::document::PatchColor::Palette(slot) = color {
         a.preferences
@@ -86,6 +91,16 @@ fn signal_color(signal: &wirebay::simulation::Signal) -> u32 {
 fn source_color(source: usize) -> u32 {
     [TEAL, BLUE, VIOLET, GREEN, ORANGE, CYAN, PINK][source % 7]
 }
+fn shade(rgb: u32, amount: u32, scale: u32) -> u32 {
+    [0, 8, 16]
+        .into_iter()
+        .map(|shift| {
+            let channel = |c| (c >> shift) & 255u32;
+            let base = channel(BG);
+            ((channel(rgb) * amount + base * (scale - amount)) / scale) << shift
+        })
+        .sum()
+}
 pub struct Surface<'a> {
     c: &'a RustConnection,
     win: u32,
@@ -99,6 +114,9 @@ pub struct Surface<'a> {
     bold_gcs: BTreeMap<u32, u32>,
     size: (u16, u16),
     dashed: u32,
+    blocked_route: u32,
+    stroke: u32,
+    stroke_style: std::cell::Cell<(u32, u32)>,
     custom: u32,
     custom_style: std::cell::Cell<(u32, Option<u32>)>,
     masks: [u32; 3],
@@ -165,14 +183,33 @@ impl<'a> Surface<'a> {
             dashed,
             &ChangeGCAux::new().line_style(LineStyle::ON_OFF_DASH),
         )?;
+        let blocked_route = c.generate_id()?;
+        c.create_gc(
+            blocked_route,
+            win,
+            &CreateGCAux::new()
+                .foreground(bitmap::true_color(ERROR, masks))
+                .line_style(LineStyle::ON_OFF_DASH),
+        )?;
         let custom = c.generate_id()?;
         c.create_gc(custom, win, &CreateGCAux::new().graphics_exposures(0))?;
+        let stroke = c.generate_id()?;
+        c.create_gc(
+            stroke,
+            win,
+            &CreateGCAux::new()
+                .cap_style(CapStyle::ROUND)
+                .join_style(JoinStyle::ROUND),
+        )?;
         Ok(Self {
             c,
+            stroke,
+            stroke_style: std::cell::Cell::new((u32::MAX, 0)),
             custom,
             custom_style: std::cell::Cell::new((u32::MAX, None)),
             win,
             dashed,
+            blocked_route,
             buf,
             depth: screen.root_depth,
             gcs,
@@ -390,7 +427,9 @@ impl<'a> Surface<'a> {
                 )?;
             }
         } else {
+            self.clip(a.active_camera().viewport)?;
             self.draw_canvas(a, a.view, &cabled)?;
+            self.clear_clip()?;
         }
         self.chrome(a)?;
         if a.drag.is_none()
@@ -398,6 +437,9 @@ impl<'a> Surface<'a> {
             && a.context_menu.is_none()
             && a.cable_context.is_none()
         {
+            if let Some(Hit::Mode(unit, pair)) = a.hover {
+                self.contact_tooltip(a, unit, pair)?;
+            }
             if let Some(Hit::Pin(end)) = &a.hover {
                 if let Some(address) = a.doc.patch_address(end) {
                     let face = if end.is_front() {
@@ -589,7 +631,7 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed, self.custom])
+            .chain([self.dashed, self.blocked_route, self.custom, self.stroke])
         {
             self.c
                 .set_clip_rectangles(ClipOrdering::UNSORTED, gc, 0, 0, &[rect])?;
@@ -604,7 +646,7 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed, self.custom])
+            .chain([self.dashed, self.blocked_route, self.custom, self.stroke])
         {
             self.c.change_gc(gc, &ChangeGCAux::new().clip_mask(0u32))?;
         }
@@ -626,19 +668,51 @@ impl<'a> Surface<'a> {
         while step < 10. {
             step *= 2.;
         }
-        let mut grid = Vec::new();
-        let mut x = viewport.x as f64 + (origin.x - viewport.x as f64).rem_euclid(step);
-        while x < f64::from(viewport.right()) {
-            let mut y = viewport.y as f64 + (origin.y - viewport.y as f64).rem_euclid(step);
-            while y < f64::from(viewport.bottom()) {
-                grid.push(point(p(x, y)));
-                y += step;
+        if a.dock.grid {
+            let mut grid = Vec::new();
+            let mut x = viewport.x as f64 + (origin.x - viewport.x as f64).rem_euclid(step);
+            while x < f64::from(viewport.right()) {
+                let mut y = viewport.y as f64 + (origin.y - viewport.y as f64).rem_euclid(step);
+                while y < f64::from(viewport.bottom()) {
+                    grid.push(point(p(x, y)));
+                    y += step;
+                }
+                x += step;
             }
-            x += step;
+            for chunk in grid.chunks(8192) {
+                self.c
+                    .poly_point(CoordMode::ORIGIN, self.buf, self.gcs[&GRID], chunk)?;
+            }
         }
-        for chunk in grid.chunks(8192) {
-            self.c
-                .poly_point(CoordMode::ORIGIN, self.buf, self.gcs[&GRID], chunk)?;
+        if face == View::Rear {
+            self.folded_links(a)?;
+            for (&id, frame) in &a.frames {
+                if let Some(bounds) = a.frame_bounds(frame) {
+                    let color = a.preferences.devices[frame.color];
+                    if frame.folded {
+                        self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
+                    }
+                    self.rim(bounds, color)?;
+                    self.rect(bounds.x, bounds.y, bounds.width, 16, DARK)?;
+                    self.text_fit(
+                        bounds.x + 5,
+                        bounds.y + 12,
+                        bounds.width - 10,
+                        if a.frame_target == Some(id) {
+                            WHITE
+                        } else {
+                            color
+                        },
+                        &format!(
+                            "{} {}  {}{}",
+                            if frame.folded { "+" } else { "-" },
+                            frame.name,
+                            frame.members.len(),
+                            if frame.locked { "  [fixe]" } else { "" }
+                        ),
+                    )?;
+                }
+            }
         }
         let trace = a
             .trace()
@@ -661,32 +735,95 @@ impl<'a> Surface<'a> {
         };
         let unit_is_active = |unit| active_unit == Some(unit) || (input && a.unit_selected(unit));
         let group_selected = input && matches!(a.sel, Selection::Units(_));
+        let mut marker_budget = 32usize;
+        let mut pulse_budget = 12usize;
         if face == View::Rear {
-            for path in a.rear_traces() {
-                let cable = &a.doc.cables[&path.id];
-                let color = if a
-                    .flash
-                    .as_ref()
-                    .is_some_and(|flash| flash.ids.contains(&path.id))
-                {
+            let geometry = a.rear_geometry();
+            let cable_width = if z < 0.7 { 1 } else { 2 };
+            let color = |id| {
+                if a.flash.as_ref().is_some_and(|f| f.ids.contains(&id)) {
                     READY
-                } else if selected.contains(&path.id) || trace == Some(path.id) {
-                    PICKED
                 } else {
-                    cable.color.map_or(TEAL, |n| a.preferences.cables[n])
-                };
-                for segment in path.points.windows(2) {
-                    let [from, to] = [segment[0], segment[1]];
-                    let (x, y) = (
-                        from.x.min(to.x).round() as i32,
-                        from.y.min(to.y).round() as i32,
-                    );
-                    let w = (from.x - to.x).abs().round() as i32;
-                    let h = (from.y - to.y).abs().round() as i32;
-                    self.rect(x, y, w.max(2), h.max(2), color)?;
+                    cable_color(a, &a.doc.cables[&id])
                 }
-                for at in [path.points[0], path.points[5]] {
-                    self.rect(at.x.round() as i32 - 3, at.y.round() as i32 - 3, 6, 6, RIM)?;
+            };
+            for emphasis in [false, true] {
+                for path in &geometry.paths {
+                    if (selected.contains(&path.id) || trace == Some(path.id)) != emphasis {
+                        continue;
+                    }
+                    let points: Vec<_> = path.points.iter().copied().map(point).collect();
+                    if emphasis {
+                        self.stroke_line(&points, PICKED, 4)?;
+                    }
+                    if path.degraded {
+                        self.c.poly_line(
+                            CoordMode::ORIGIN,
+                            self.buf,
+                            self.blocked_route,
+                            &points,
+                        )?;
+                    } else {
+                        self.stroke_line(&points, color(path.id), cable_width)?;
+                    }
+                }
+            }
+            for jump in geometry.jumps.iter().filter(|_| a.dock.bridges) {
+                let route = &geometry.paths[jump.over];
+                let coords = |x, y| point(jump.at + if jump.vertical { p(y, x) } else { p(x, y) });
+                self.stroke_line(&[coords(-4., 0.), coords(4., 0.)], BG, 4)?;
+                self.stroke_line(
+                    &[
+                        coords(-4., 0.),
+                        coords(-2., -3.),
+                        coords(2., -3.),
+                        coords(4., 0.),
+                    ],
+                    color(route.id),
+                    2,
+                )?;
+            }
+            for path in &geometry.paths {
+                if let Some((flow, signal)) = a
+                    .signal
+                    .as_ref()
+                    .filter(|_| marker_budget > 0)
+                    .and_then(|sim| {
+                        Some((
+                            sim.rear_flows_from_a(path.id)?,
+                            a.signal_at(&a.doc.cables[&path.id].a)?,
+                        ))
+                    })
+                {
+                    marker_budget -= 1;
+                    self.signal_marks(
+                        &path.points,
+                        flow,
+                        signal.confirmed.iter().copied(),
+                        a.signal_frame,
+                        viewport,
+                    )?;
+                }
+                let drawing = a
+                    .route_draft(path.key())
+                    .or_else(|| a.routes.get(&path.key()));
+                let picked = selected.contains(&path.id);
+                if picked || drawing.is_some_and(|d| d.label.is_some()) {
+                    let (_, run) = crate::app::on_path(&path.points, 0., false);
+                    let (at, _) =
+                        crate::app::on_path(&path.points, run * a.label_fraction(path), false);
+                    let label = format!("C{:03}", path.id);
+                    let width = small_width(&label) + 6;
+                    let x = at.x as i32 - width / 2;
+                    self.rect(x, at.y as i32 - 6, width, 13, DARK)?;
+                    self.small_text(x + 3, at.y as i32 + 3, color(path.id), &label)?;
+                }
+                if picked {
+                    for &([x, y], _) in drawing.into_iter().flat_map(|d| &d.guides) {
+                        let at = camera.screen(p(x, y));
+                        self.rect(at.x as i32 - 4, at.y as i32 - 4, 8, 8, PICKED)?;
+                        self.rect(at.x as i32 - 2, at.y as i32 - 2, 4, 4, DARK)?;
+                    }
                 }
             }
             if input {
@@ -706,29 +843,46 @@ impl<'a> Surface<'a> {
                         .filter_map(|id| a.rear_cable_signal(pair, &a.doc.cables[id]))
                         .max_by_key(|s| (s.conflict, s.confirmed.len(), s.possible.len()))
                 });
+                let (_, _, anchor) = a.rear_line(pair);
+                let owner = ids.iter().find_map(|id| a.cable_owner(&a.doc.cables[id]));
+                let material =
+                    owner.map_or_else(|| bay_color(a, pair.0), |unit| device_color(a, unit));
+                let focused = active_unit.is_some() || group_selected || !selected.is_empty();
                 let color = if a
                     .flash
                     .as_ref()
                     .is_some_and(|flash| !ids.is_disjoint(&flash.ids))
                 {
                     READY
-                } else if a.hover == Some(Hit::Relation(pair)) {
-                    PICKED
-                } else if opened {
-                    ACTIVE
                 } else if let Some(signal) = signal {
                     signal_color(signal)
-                } else if active {
-                    TEAL
-                } else if active_unit.is_some() || group_selected || !selected.is_empty() {
+                } else if focused && !active && !opened {
                     GRID
                 } else {
-                    RIM
+                    material
                 };
                 if !(opened || input && a.shown_multipair.is_some() && ids == &selected) {
-                    self.line(&[point(start), point(end)], color)?;
+                    self.line(
+                        &[point(start), point(end)],
+                        if signal.is_some() { material } else { color },
+                    )?;
+                    if a.animate_signal && marker_budget > 0 {
+                        if let Some((forward, sources)) = a.aggregate_flow(pair) {
+                            marker_budget -= 1;
+                            self.signal_marks(
+                                &[start, end],
+                                forward,
+                                sources.into_iter(),
+                                a.signal_frame,
+                                viewport,
+                            )?;
+                        }
+                    }
                 }
-                let width = crate::app::badge_width(ids.len());
+                if center != anchor && !opened {
+                    self.line(&[point(anchor), point(center)], color)?;
+                }
+                let width = a.rear_badge_width(pair);
                 let x = center.x.round() as i32 - width / 2;
                 let y = center.y.round() as i32;
                 self.rect(x, y - 6, width, 13, DARK)?;
@@ -740,16 +894,27 @@ impl<'a> Surface<'a> {
                             width,
                             height: 13,
                         },
-                        color,
+                        if a.hover == Some(Hit::Relation(pair)) {
+                            WHITE
+                        } else {
+                            ACTIVE
+                        },
                     )?;
                 }
-                self.small_text(x + 3, y + 3, color, &format!("x{}", ids.len()))?;
+                if opened {
+                    self.rect(x + 4, y, 5, 1, color)?;
+                } else {
+                    self.small_text(x + 3, y + 3, color, &format!("x{}", ids.len()))?;
+                }
             }
         }
         let mut units: Vec<_> = layout.blocks.keys().copied().collect();
         units.sort_by_key(|&unit| unit_is_active(unit));
         let mut front_icons = Vec::new();
         for u in units {
+            if face == View::Rear && a.folded_owner(u).is_some() {
+                continue;
+            }
             let b = &layout.blocks[&u];
             let s = camera.screen(b.pos);
             let end = camera.screen(b.pos + b.size);
@@ -763,9 +928,7 @@ impl<'a> Surface<'a> {
             let bh = (end.y - s.y).round() as i32;
             let active = unit_is_active(u);
             let bay = a.doc.is_bay(u);
-            let accent = if active {
-                AMBER
-            } else if bay {
+            let accent = if bay {
                 a.module_colors
                     .get(&u)
                     .map_or_else(|| bay_color(a, u), |&n| a.preferences.devices[n])
@@ -776,6 +939,17 @@ impl<'a> Surface<'a> {
                 self.patchbay(a, face, u, accent, cabled)?;
             } else {
                 self.hardware_block(a, face, u, accent)?;
+            }
+            if active {
+                self.rim(
+                    Viewport {
+                        x: s.x.round() as i32 - 1,
+                        y: s.y.round() as i32 - 1,
+                        width: (end.x - s.x).round() as i32 + 3,
+                        height: bh + 3,
+                    },
+                    PICKED,
+                )?;
             }
             if !b.ports_visible(camera) {
                 continue;
@@ -887,6 +1061,36 @@ impl<'a> Surface<'a> {
                 if let Some(signal) = signal {
                     let r = marker_ring + 1;
                     self.dot(center, r, signal_color(signal), false)?;
+                    if !signal.conflict
+                        && pulse_budget > 0
+                        && viewport.contains(s)
+                        && !signal.confirmed.is_empty()
+                    {
+                        let emitting = a.signal_sources.iter().enumerate().find(|(_, source)| {
+                            source.end == pin.end
+                                && a.signal
+                                    .as_ref()
+                                    .is_some_and(|sim| sim.is_active_source(source))
+                        });
+                        if let Some((index, _)) = emitting {
+                            let phase = if a.animate_signal {
+                                (a.signal_frame % 7) as u16
+                            } else {
+                                0
+                            };
+                            let bright = source_color(index);
+                            self.dot(
+                                center,
+                                r + 2 + phase,
+                                shade(bright, u32::from(7 - phase), 7),
+                                false,
+                            )?;
+                            pulse_budget -= 1;
+                        } else if (hovered || active) && socket.role == crate::document::Role::Input
+                        {
+                            self.rect(px + i32::from(r) + 1, py - 2, 3, 4, signal_color(signal))?;
+                        }
+                    }
                     if signal.conflict {
                         let r = f64::from(r);
                         self.line(&[point(s + p(-r, -r)), point(s + p(r, r))], ERROR)?;
@@ -970,35 +1174,56 @@ impl<'a> Surface<'a> {
                 }
             }
         }
-        if face == View::Rear {
-            if input {
-                self.virtual_tags(a, &selected, trace)?;
-            }
-        } else {
-            for (&id, cable) in &a.doc.cables {
-                if !cable.is_front() {
-                    continue;
+        if face == View::Front {
+            let paths: Vec<_> = a.front_paths().collect();
+            for foreground in [false, true] {
+                for path in &paths {
+                    let emphasized = selected.contains(&path.id) || trace == Some(path.id);
+                    if foreground != emphasized {
+                        continue;
+                    }
+                    let color = if a.dock.front_focus
+                        && !emphasized
+                        && !(selected.is_empty() && trace.is_none())
+                    {
+                        RIM
+                    } else {
+                        cable_color(a, &a.doc.cables[&path.id])
+                    };
+                    let points = path.points.map(point);
+                    if emphasized {
+                        self.stroke_line(&points, PICKED, 5)?;
+                    }
+                    if camera.zoom >= 0.65 {
+                        self.stroke_line(&points, color, 3)?;
+                    } else {
+                        self.line(&points, color)?;
+                    }
+                    if let Some((from_a, signal)) = a
+                        .signal
+                        .as_ref()
+                        .filter(|_| marker_budget > 0)
+                        .and_then(|sim| {
+                            Some((
+                                sim.front_flows_from_a(path.id)?,
+                                a.signal_at(&a.doc.cables[&path.id].a)?,
+                            ))
+                        })
+                    {
+                        marker_budget -= 1;
+                        self.signal_marks(
+                            &path.points,
+                            from_a,
+                            signal.confirmed.iter().copied(),
+                            a.signal_frame,
+                            viewport,
+                        )?;
+                    }
                 }
-                let color = if trace == Some(id) || selected.contains(&id) {
-                    AMBER
-                } else if a.signal.is_some() {
-                    a.signal_at(&cable.a).map_or(RIM, signal_color)
-                } else {
-                    cable.color.map_or(TEAL, |n| a.preferences.cables[n])
-                };
-                let start = camera.screen(layout.anchor(&cable.a));
-                let end = camera.screen(layout.anchor(&cable.b));
-                self.line(&[point(start), point(end)], color)?;
-                if let Some((from_a, signal)) = a.signal.as_ref().and_then(|sim| {
-                    Some((
-                        sim.front_flows_from_a(id)?,
-                        sim.contact(&cable.a, wirebay::simulation::Contact::Jack)?,
-                    ))
-                }) {
-                    let (from, to) = if from_a { (start, end) } else { (end, start) };
-                    self.signal_marks(from, to, signal, a.signal_frame, viewport)?;
-                }
             }
+        }
+        if face == View::Rear && input && a.dock.ids {
+            self.virtual_tags(a, &selected, trace)?;
         }
         if let Some(id) = trace {
             let label = format!("C{id:03}");
@@ -1039,7 +1264,7 @@ impl<'a> Surface<'a> {
                 target,
                 moved: true,
                 ..
-            }) if face == View::Front => {
+            }) => {
                 let fixed = a.doc.attached(from).map_or(from, |id| {
                     let cable = &a.doc.cables[&id];
                     if cable.a == *from {
@@ -1048,15 +1273,23 @@ impl<'a> Surface<'a> {
                         &cable.a
                     }
                 });
-                let end = target
-                    .as_ref()
-                    .map_or(*cursor, |to| camera.screen(layout.anchor(to)));
-                self.c.poly_line(
-                    CoordMode::ORIGIN,
-                    self.buf,
-                    self.dashed,
-                    &[point(camera.screen(layout.anchor(fixed))), point(end)],
-                )?;
+                if face == View::Rear {
+                    let start = camera.screen(layout.anchor(fixed));
+                    self.c.poly_line(
+                        CoordMode::ORIGIN,
+                        self.buf,
+                        self.dashed,
+                        &[point(start), point(*cursor)],
+                    )?;
+                } else {
+                    let (start, direction) = a.front_pin(fixed);
+                    let (end, incoming) = target
+                        .as_ref()
+                        .map_or((*cursor, p(0., 0.)), |to| a.front_pin(to));
+                    let points = crate::app::cord_curve(start, direction, end, incoming).map(point);
+                    self.c
+                        .poly_line(CoordMode::ORIGIN, self.buf, self.dashed, &points)?;
+                }
             }
             _ => (),
         }
@@ -1066,30 +1299,44 @@ impl<'a> Surface<'a> {
         self.path_marker(a, face)
     }
 
+    fn stroke_line(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
+        if self.stroke_style.get() != (color, width) {
+            self.c.change_gc(
+                self.stroke,
+                &ChangeGCAux::new()
+                    .foreground(bitmap::true_color(color, self.masks))
+                    .line_width(width),
+            )?;
+            self.stroke_style.set((color, width));
+        }
+        self.c
+            .poly_line(CoordMode::ORIGIN, self.buf, self.stroke, points)?;
+        Ok(())
+    }
+
     fn signal_marks(
         &self,
-        from: P,
-        to: P,
-        signal: &wirebay::simulation::Signal,
+        path: &[P],
+        from_a: bool,
+        sources: impl ExactSizeIterator<Item = usize>,
         frame: u64,
         viewport: Viewport,
     ) -> Result<()> {
-        let delta = to - from;
-        let length = delta.x.hypot(delta.y);
+        let (_, length) = crate::app::on_path(path, 0., false);
         if length < 12. {
             return Ok(());
         }
-        let count = signal.confirmed.len().min(3).min((length / 12.) as usize);
-        for (i, &source) in signal.confirmed.iter().take(count).enumerate() {
+        let count = sources.len().min(3).min((length / 12.) as usize);
+        for (i, source) in sources.take(count).enumerate() {
             let run = length - 8.;
             let at = 4. + ((frame as f64 * 8.) + i as f64 * run / count as f64).rem_euclid(run);
-            let pos = from + p(delta.x * at / length, delta.y * at / length);
+            let (pos, _) = crate::app::on_path(path, at, !from_a);
             if viewport.contains(pos) {
                 self.rect(
-                    pos.x.round() as i32 - 2,
-                    pos.y.round() as i32 - 2,
-                    4,
-                    4,
+                    pos.x.round() as i32 - 3,
+                    pos.y.round() as i32 - 3,
+                    6,
+                    6,
                     source_color(source),
                 )?;
             }
@@ -1246,6 +1493,9 @@ impl<'a> Surface<'a> {
         } else {
             View::Rear
         };
+        if face == View::Rear && a.folded_owner(end.unit).is_some() {
+            return Ok(());
+        }
         let block = &a.layout_for(face).blocks[&end.unit];
         let camera = a.camera_for(face);
         let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
@@ -1279,6 +1529,9 @@ impl<'a> Surface<'a> {
         } else {
             View::Rear
         };
+        if face == View::Rear && a.folded_owner(end.unit).is_some() {
+            return Ok(());
+        }
         let block = &a.layout_for(face).blocks[&end.unit];
         let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
         let anchor = a.camera_for(face).screen(block.pos + pin.offset);
@@ -1329,6 +1582,9 @@ impl<'a> Surface<'a> {
                 continue;
             }
             for end in cable.ends() {
+                if a.folded_owner(end.unit).is_some() {
+                    continue;
+                }
                 let block = &layout.blocks[&end.unit];
                 let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
                 let anchor = camera.screen(block.pos + pin.offset);
@@ -1384,12 +1640,20 @@ impl<'a> Surface<'a> {
             (372, "Simulation", crate::app::Menu::Simulation),
             (456, "Inventaire", crate::app::Menu::Inventory),
         ] {
-            self.text(
-                x,
-                20,
-                if a.menu == Some(menu) { AMBER } else { MUTED },
-                label,
-            )?;
+            if a.menu == Some(menu) {
+                self.styled_text(
+                    x,
+                    20,
+                    TEAL,
+                    TextStyle {
+                        advance: MAIN_CELL,
+                        bold: true,
+                    },
+                    label,
+                )?;
+            } else {
+                self.text(x, 20, MUTED, label)?;
+            }
         }
         self.rect(0, MENU_BAR, w, HEADER - MENU_BAR - 2, PANEL)?;
         for (x, width, label, active) in [
@@ -1410,54 +1674,88 @@ impl<'a> Surface<'a> {
             &format!("{:3.0}%", a.active_camera().zoom * 100.),
         )?;
         self.text(w - 44, 46, WHITE, "GLOBAL")?;
-        self.rect(0, HEADER, SIDEBAR, h - HEADER, PANEL)?;
-        self.rect(SIDEBAR - 2, HEADER, 2, h - HEADER, DARK)?;
-        let panel_title = if a.view == View::Rear {
-            format!("PARC   {}", a.doc.count())
-        } else {
-            "PATCHBAYS".into()
-        };
-        self.text(12, HEADER + 22, TEAL, &panel_title)?;
-        for (i, u) in a
-            .visible_units()
-            .skip(a.sidebar_offset)
-            .take(a.sidebar_rows())
-            .enumerate()
-        {
-            let y = LIST_START + i as i32 * a.step();
-            let active = a.unit_selected(u);
-            if active {
-                self.rect(5, y, SIDEBAR - 12, a.step(), DARK)?;
-                self.rect(5, y, 3, a.step(), AMBER)?;
-            }
-            let baseline = y + a.step() / 2 + 4;
-            let bay = a.doc.is_bay(u);
-            let c = if active {
-                AMBER
-            } else if bay {
-                a.module_colors
-                    .get(&u)
-                    .map_or_else(|| bay_color(a, u), |&n| a.preferences.devices[n])
+        self.rect(0, HEADER, a.left_width(), h - HEADER, PANEL)?;
+        if a.dock.left {
+            self.text(SIDEBAR - 16, HEADER + 22, MUTED, "<")?;
+            self.rect(SIDEBAR - 2, HEADER, 2, h - HEADER, DARK)?;
+            let panel_title = if a.view == View::Rear {
+                format!("PARC   {}", a.doc.count())
             } else {
-                MUTED
+                "PATCHBAYS".into()
             };
-            self.rect(14, baseline - 7, 7, 6, c)?;
-            self.rect(15, baseline - 6, 5, if bay { 1 } else { 4 }, PANEL)?;
-            let label = if bay
-                && a.doc.name(u) == a.doc.alias(u)
-                && a.doc
-                    .device(u)
-                    .is_some_and(|definition| definition.name == "Samson S-Patch Plus")
+            let title = if a.parc_search || !a.parc_filter.is_empty() {
+                format!(
+                    "/ {}{}",
+                    a.parc_filter,
+                    if a.parc_search { "_" } else { "" }
+                )
+            } else {
+                format!("{panel_title}  /")
+            };
+            self.text_fit(12, HEADER + 22, SIDEBAR - 36, TEAL, &title)?;
+            for (i, row) in a
+                .parc_rows()
+                .into_iter()
+                .skip(a.sidebar_offset)
+                .take(a.sidebar_rows())
+                .enumerate()
             {
-                format!("{}  SAMSON", a.doc.alias(u))
-            } else {
-                a.doc.name(u).into()
-            };
-            self.text_fit(30, baseline, SIDEBAR - 38, c, &label)?;
+                let y = LIST_START + i as i32 * a.step();
+                let u = match row {
+                    crate::app::ParcRow::Unit(u) => u,
+                    crate::app::ParcRow::Frame(id) => {
+                        let f = &a.frames[&id];
+                        self.text_fit(
+                            8,
+                            y + a.step() / 2 + 4,
+                            SIDEBAR - 16,
+                            a.preferences.devices[f.color],
+                            &format!("[{}] {}", f.members.len(), f.name),
+                        )?;
+                        continue;
+                    }
+                    crate::app::ParcRow::Unassigned => {
+                        self.text(8, y + a.step() / 2 + 4, MUTED, "HORS CONTENEUR")?;
+                        continue;
+                    }
+                };
+                let active = a.unit_selected(u);
+                if active {
+                    self.rect(5, y, SIDEBAR - 12, a.step(), DARK)?;
+                    self.rect(5, y, 3, a.step(), AMBER)?;
+                }
+                let baseline = y + a.step() / 2 + 4;
+                let bay = a.doc.is_bay(u);
+                let c = if active {
+                    AMBER
+                } else if bay {
+                    a.module_colors
+                        .get(&u)
+                        .map_or_else(|| bay_color(a, u), |&n| a.preferences.devices[n])
+                } else {
+                    MUTED
+                };
+                self.rect(14, baseline - 7, 7, 6, c)?;
+                self.rect(15, baseline - 6, 5, if bay { 1 } else { 4 }, PANEL)?;
+                let label = if bay
+                    && a.doc.name(u) == a.doc.alias(u)
+                    && a.doc
+                        .device(u)
+                        .is_some_and(|definition| definition.name == "Samson S-Patch Plus")
+                {
+                    format!("{}  SAMSON", a.doc.alias(u))
+                } else {
+                    a.doc.name(u).into()
+                };
+                self.text_fit(30, baseline, SIDEBAR - 38, c, &label)?;
+            }
+            let library = a.sidebar_library();
+            self.rect(library.x, library.y, library.width, library.height, DARK)?;
+            self.text(library.x + 14, library.y + 16, WHITE, "BIBLIOTHÈQUE…")?;
+        } else {
+            self.text(5, HEADER + 22, TEAL, ">")?;
         }
-        let library = a.sidebar_library();
-        self.rect(library.x, library.y, library.width, library.height, DARK)?;
-        self.text(library.x + 14, library.y + 16, WHITE, "BIBLIOTHÈQUE…")?;
+        self.dock(a)?;
         self.rect(0, h - FOOT, w, FOOT, DARK)?;
         self.rect(0, h - FOOT, w, 1, RIM)?;
         let front = a.view == View::Front;
@@ -1549,6 +1847,8 @@ impl<'a> Surface<'a> {
                 moved: true,
                 error,
                 target,
+                from,
+                cursor,
                 ..
             }) => error.map(str::to_owned).unwrap_or_else(|| {
                 target
@@ -1560,8 +1860,16 @@ impl<'a> Surface<'a> {
                             a.doc.socket(e).unwrap().label
                         )
                     })
-                    .unwrap_or_else(|| "Viser une prise libre / Relacher ici : annuler".into())
+                    .unwrap_or_else(|| match a.unplug_at(from, *cursor) {
+                        Some(id) => {
+                            format!("Relâcher pour débrancher C{id:03} / Échap pour garder")
+                        }
+                        None => "Viser une prise libre / Relâcher ici : annuler".into(),
+                    })
             }),
+            Some(Drag::Guide { key, .. }) if a.invalid_rear_drawing(*key) => {
+                "Tracé bloqué / Relâcher pour remettre la poignée en place".into()
+            }
             Some(Drag::Box { .. }) => "Cadre / Modules entiers, prises, puis câbles".into(),
             _ if matches!(a.sel, Selection::Group(_) | Selection::Ports(_)) => a.status.clone(),
             _ => message,
@@ -1621,20 +1929,32 @@ impl<'a> Surface<'a> {
             }
         }
         if let Some(origin) = a.cable_context {
-            use crate::app::{CABLE_ACTIONS, CABLE_MENU_WIDTH, MENU_ROW};
+            use crate::app::{CABLE_MENU_TOP, CABLE_MENU_WIDTH, MENU_ROW};
             let bounds = Viewport {
                 x: origin.x as i32,
                 y: origin.y as i32,
                 width: CABLE_MENU_WIDTH,
-                height: MENU_ROW * CABLE_ACTIONS.len() as i32 + 6,
+                height: CABLE_MENU_TOP
+                    + MENU_ROW * (a.cable_menu_actions().count() + a.cable_lengths().len()) as i32
+                    + 4,
             };
             self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
             self.rim(bounds, RIM)?;
-            for (i, command) in CABLE_ACTIONS.into_iter().enumerate() {
+            let lengths = a.cable_lengths();
+            for (i, &mm) in lengths.iter().enumerate() {
+                self.text_fit(
+                    bounds.x + 8,
+                    bounds.y + CABLE_MENU_TOP + 13 + i as i32 * MENU_ROW,
+                    bounds.width - 16,
+                    WHITE,
+                    &format!("Longueur  {mm} mm"),
+                )?;
+            }
+            for (i, command) in a.cable_menu_actions().enumerate() {
                 let label = command.label();
                 self.text_fit(
                     bounds.x + 8,
-                    bounds.y + 16 + i as i32 * MENU_ROW,
+                    bounds.y + CABLE_MENU_TOP + 13 + (i + lengths.len()) as i32 * MENU_ROW,
                     bounds.width - 16,
                     if a.available(command) { WHITE } else { RIM },
                     label,

@@ -81,9 +81,10 @@ impl ShortcutEditor {
     pub fn matches(&self) -> impl Iterator<Item = Command> + '_ {
         let filter = self.filter.to_lowercase();
         Command::ALL.iter().copied().filter(move |c| {
-            filter.is_empty()
-                || c.label().to_lowercase().contains(&filter)
-                || c.section().to_lowercase().contains(&filter)
+            !c.retired()
+                && (filter.is_empty()
+                    || c.label().to_lowercase().contains(&filter)
+                    || c.section().to_lowercase().contains(&filter))
         })
     }
 

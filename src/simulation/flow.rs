@@ -1,15 +1,15 @@
-//! Direction of observable Front cords in confirmed passive networks.
+//! Direction of individual cords in confirmed passive networks.
 use super::{Document, Signal, Terminal};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn front_directions(
+pub(super) fn cable_directions(
     doc: &Document,
     terminals: &BTreeMap<Terminal, usize>,
     edges: &[(usize, usize)],
     roots: &[usize],
     signals: &[Signal],
     drivers: &[BTreeSet<usize>],
-) -> BTreeMap<u32, bool> {
+) -> (BTreeMap<u32, bool>, BTreeMap<u32, bool>) {
     let mut neighbors = vec![Vec::new(); roots.len()];
     for &(a, b) in edges {
         neighbors[a].push(b);
@@ -17,10 +17,24 @@ pub(super) fn front_directions(
     }
     let mut pending = Vec::new();
     let mut visited = vec![0; roots.len()];
-    let mut result = BTreeMap::new();
-    for (&id, cable) in doc.cables.iter().filter(|(_, cable)| cable.is_front()) {
+    let mut front = BTreeMap::new();
+    let mut rear = BTreeMap::new();
+    for (&id, cable) in &doc.cables {
+        if cable.insert_y.is_some()
+            || cable.ends().any(|end| {
+                doc.socket(end)
+                    .is_none_or(|socket| socket.role == crate::document::Role::Insert)
+            })
+        {
+            continue;
+        }
         let a = terminals[&Terminal::jack(cable.a.clone())];
         let b = terminals[&Terminal::jack(cable.b.clone())];
+        let result = if cable.is_front() {
+            &mut front
+        } else {
+            &mut rear
+        };
         let net = roots[a];
         if signals[net].conflict || signals[net].confirmed.is_empty() || drivers[net].len() != 1 {
             continue;
@@ -47,7 +61,7 @@ pub(super) fn front_directions(
             _ => (),
         }
     }
-    result
+    (front, rear)
 }
 
 #[cfg(test)]

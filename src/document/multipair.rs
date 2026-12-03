@@ -19,6 +19,8 @@ pub struct Multipair {
 pub struct Lane {
     pub cable: u32,
     pub reversed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugs: Option<(Plug, Plug)>,
 }
 
 impl Multipair {
@@ -35,12 +37,39 @@ impl Multipair {
     }
 
     pub fn spec(&self) -> CableSpec {
-        CableSpec::multipair(
-            self.left,
-            self.right,
-            self.lanes.len() as u16,
+        if self.lanes.iter().flatten().all(|lane| lane.plugs.is_none()) {
+            return CableSpec::multipair(
+                self.left,
+                self.right,
+                self.lanes.len() as u16,
+                self.length_mm,
+            );
+        }
+        CableSpec::multipair_profile(
+            self.lanes.iter().map(|lane| self.lane_plugs(*lane)),
             self.length_mm,
         )
+    }
+
+    pub fn lane_plugs(&self, lane: Option<Lane>) -> (Plug, Plug) {
+        lane.and_then(|lane| lane.plugs)
+            .unwrap_or((self.left, self.right))
+    }
+
+    pub fn side_label(&self, left: bool) -> String {
+        let mut counts = BTreeMap::<_, u16>::new();
+        for &lane in &self.lanes {
+            let (a, b) = self.lane_plugs(lane);
+            *counts.entry(if left { a } else { b }).or_default() += 1;
+        }
+        if counts.len() == 1 {
+            return counts.keys().next().unwrap().short().into();
+        }
+        counts
+            .into_iter()
+            .map(|(plug, count)| format!("{count}×{}", plug.short()))
+            .collect::<Vec<_>>()
+            .join(" + ")
     }
 }
 
@@ -73,7 +102,7 @@ impl Document {
             .ok_or("Câble absent")?;
         let plugs = (first.plug_a.plug, first.plug_b.plug);
         if matches!(plugs, (Plug::Unknown, _) | (_, Plug::Unknown)) {
-            return Err("Fiches connues et homogènes requises sur chaque côté".into());
+            return Err("Renseigner les fiches avant d’assembler les voies".into());
         }
         let mut lanes = Vec::with_capacity(ids.len());
         let mut length = first.length_mm;
@@ -83,26 +112,30 @@ impl Document {
                 return Err("Choisir des câbles arrière simples et libres".into());
             }
             let ordered = (cable.plug_a.plug, cable.plug_b.plug);
-            let reversed = match (ordered == plugs, (ordered.1, ordered.0) == plugs) {
-                (true, true) => {
-                    let direct = u8::from(cable.a.unit == first.a.unit)
-                        + u8::from(cable.b.unit == first.b.unit);
-                    let reverse = u8::from(cable.b.unit == first.a.unit)
-                        + u8::from(cable.a.unit == first.b.unit);
-                    reverse > direct
-                }
-                (true, false) => false,
-                (false, true) => true,
-                (false, false) => {
-                    return Err("Fiches connues et homogènes requises sur chaque côté".into())
-                }
+            if matches!(ordered, (Plug::Unknown, _) | (_, Plug::Unknown)) {
+                return Err(format!("Fiche non renseignée / C{id:03}"));
+            }
+            let direct =
+                u8::from(cable.a.unit == first.a.unit) + u8::from(cable.b.unit == first.b.unit);
+            let reverse =
+                u8::from(cable.b.unit == first.a.unit) + u8::from(cable.a.unit == first.b.unit);
+            let reversed = if direct == reverse {
+                ordered != plugs && (ordered.1, ordered.0) == plugs
+            } else {
+                reverse > direct
             };
             if length != cable.length_mm {
                 length = None;
             }
+            let oriented = if reversed {
+                (ordered.1, ordered.0)
+            } else {
+                ordered
+            };
             lanes.push(Some(Lane {
                 cable: id,
                 reversed,
+                plugs: (oriented != plugs).then_some(oriented),
             }));
         }
         let (left, right) = plugs;
@@ -170,14 +203,17 @@ impl Document {
                     lane.cable
                 ));
             }
+            let plugs = pair.lane_plugs(Some(*lane));
+            if matches!(plugs, (Plug::Unknown, _) | (_, Plug::Unknown)) {
+                return Err(format!("Fiche non renseignée / C{:03}", lane.cable));
+            }
             if let Some(cable) = self.cables.get(&lane.cable) {
                 let (a, b) = if lane.reversed {
                     (cable.plug_b.plug, cable.plug_a.plug)
                 } else {
                     (cable.plug_a.plug, cable.plug_b.plug)
                 };
-                if cable.is_front() || cable.insert_y.is_some() || (a, b) != (pair.left, pair.right)
-                {
+                if cable.is_front() || cable.insert_y.is_some() || (a, b) != plugs {
                     return Err(format!("Voie incompatible / C{:03}", lane.cable));
                 }
             }
@@ -190,6 +226,59 @@ impl Document {
 mod tests {
     use super::*;
     use crate::document::{inventory::CableEnds, project::Project, End};
+
+    #[test]
+    fn mixed_lane_references_survive_a_disconnection_and_a_project_round_trip() {
+        use crate::document::{Definition, Role};
+
+        let mut doc = Document::empty();
+        let bay = doc.install_patchbay(4).unwrap();
+        let mut fx = Definition::new("Entrées mixtes");
+        fx.add_series("IN TRS", 1, Role::Input, "TRS").unwrap();
+        fx.add_series("IN XLR", 1, Role::Input, "XLRF").unwrap();
+        let fx = doc.install("mix", "Mix".into(), fx).unwrap();
+        let trs = doc
+            .connect(End::new(bay, "rear-top-1"), End::new(fx, "user-1"))
+            .unwrap();
+        let xlr = doc
+            .connect(End::new(fx, "user-2"), End::new(bay, "rear-top-2"))
+            .unwrap();
+        let mut pair = doc.propose_multipair(&BTreeSet::from([trs, xlr])).unwrap();
+        pair.name = "Rack FX".into();
+        pair.lanes.resize(4, None);
+        assert!(pair.lanes[1].unwrap().reversed);
+        assert_eq!(pair.lane_plugs(pair.lanes[1]), (Plug::Trs, Plug::XlrMale));
+        let spec = pair.spec();
+        assert!(matches!(spec.ends, CableEnds::MixedMultipair(_)));
+        let id = doc.next_multipair().unwrap();
+        doc.swap_multipair(id, Some(pair.clone())).unwrap();
+        doc.set_stock(spec.clone(), 1).unwrap();
+        assert_eq!(doc.inventory().rows[&spec].to_buy(false), 0);
+        let cable = doc.cables.remove(&xlr).unwrap();
+        assert_eq!(doc.inventory().rows[&spec].required(false), 1);
+        assert!(doc.cable_csv().contains("XLR-M"));
+
+        let path = std::env::temp_dir().join(format!("wirebay-mixed-{}.json", std::process::id()));
+        Project {
+            document: doc,
+            sources: vec![],
+            tests: vec![],
+            layout: Default::default(),
+        }
+        .save(&path, true)
+        .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 6);
+        let mut restored = Project::load(&path).unwrap().document;
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(restored.multipairs()[&id], pair);
+        assert_eq!(restored.owned_stock(&spec), 1);
+        restored.cables.insert(xlr, cable);
+        restored.swap_multipair(id, None).unwrap();
+        assert_eq!(restored.cables.len(), 2);
+        assert_eq!(restored.inventory().rows[&spec].remaining(false), 1);
+    }
 
     #[test]
     fn assemblies_keep_lane_order_and_replace_members_in_inventory() {
@@ -242,7 +331,7 @@ mod tests {
                 .count(),
             1
         );
-        doc.set_stock(spec, 2).unwrap();
+        doc.set_stock(spec.clone(), 2).unwrap();
 
         let path = std::env::temp_dir().join(format!("wirebay-fanout-{}.json", std::process::id()));
         Project {
@@ -253,6 +342,9 @@ mod tests {
         }
         .save(&path, true)
         .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 5);
         let mut doc = Project::load(&path).unwrap().document;
         std::fs::remove_file(path).unwrap();
         assert_eq!(doc.multipairs()[&id], pair);

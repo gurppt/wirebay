@@ -21,7 +21,7 @@ impl App {
     }
 
     fn split_extent(&self, axis: SplitAxis) -> (Viewport, i32, i32) {
-        let area = Viewport::studio(self.width, self.height);
+        let area = self.canvas_area();
         let extent = match axis {
             SplitAxis::SideBySide => area.width,
             SplitAxis::Stacked => area.height,
@@ -31,7 +31,7 @@ impl App {
     }
 
     pub(crate) fn update_viewports(&mut self) {
-        let area = Viewport::studio(self.width, self.height);
+        let area = self.canvas_area();
         let (rear, front) = self.split.map_or((area, area), |axis| {
             let (_, extent, bar) = self.split_extent(axis);
             let first = (self.split_ratio * f64::from(extent)).round() as i32;
@@ -66,9 +66,11 @@ impl App {
             (&mut self.camera, &self.layout, rear),
             (&mut self.front_camera, &self.front_layout, front),
         ] {
-            camera.viewport = viewport;
-            if camera.auto_fit {
-                layout.fit(camera);
+            if camera.viewport != viewport {
+                camera.viewport = viewport;
+                if camera.auto_fit {
+                    layout.fit(camera);
+                }
             }
         }
     }
@@ -102,7 +104,7 @@ impl App {
     pub(super) fn press_divider(&mut self, screen: P) -> bool {
         if self.divider().is_some_and(|bar| bar.contains(screen)) {
             self.hover = None;
-            self.drag = Some(Drag::Divider);
+            self.drag = Some(Drag::Divider(self.split_ratio));
             return true;
         }
         false

@@ -15,21 +15,41 @@ impl Surface<'_> {
             a.width - 180,
             24,
             MUTED,
-            &format!("{} MODELES", cat.entries.len()),
+            &format!("{} MODELES", cat.visible.len()),
         )?;
         self.rect(a.width - 100, 7, 90, 24, PANEL)?;
         self.text(a.width - 92, 23, WHITE, "Fermer / Esc")?;
         self.rect(12, 52, split - 24, 28, DARK)?;
-        self.text(22, 71, MUTED, "Recherche : nom, fabricant...")?;
+        let field = if cat.query.is_empty() && !cat.searching {
+            "/ Nom, fabricant…".into()
+        } else {
+            format!("{}{}", cat.query, if cat.searching { "_" } else { "" })
+        };
+        self.text_fit(
+            22,
+            71,
+            split - 170,
+            if cat.searching { WHITE } else { MUTED },
+            &field,
+        )?;
+        self.rect(split - 140, 52, 128, 28, PANEL)?;
+        self.text_fit(
+            split - 131,
+            71,
+            112,
+            TEAL,
+            &format!("{}  >", cat.category_name()),
+        )?;
         self.rect(12, 86, split - 24, 24, PANEL)?;
         self.text(22, 102, WHITE, "MODELE")?;
         self.text(split - 135, 102, WHITE, "SOURCE")?;
-        if cat.entries.is_empty() {
-            self.text(12, LIST_Y + 14, MUTED, "Aucune copie locale")?;
+        if cat.visible.is_empty() {
+            self.text(12, LIST_Y + 14, MUTED, "Aucun modèle correspondant")?;
         }
         for (i, entry) in cat
-            .entries
+            .visible
             .iter()
+            .map(|&i| &cat.entries[i])
             .skip(cat.offset)
             .take(((bottom - LIST_Y) / ROW_H).max(1) as usize)
             .enumerate()
@@ -53,12 +73,18 @@ impl Surface<'_> {
                 split - 135,
                 y + 14,
                 MUTED,
-                if entry.local { "LOCAL" } else { "EMBARQUE" },
+                if entry.local {
+                    "LOCAL"
+                } else if entry.key.starts_with("generic-") {
+                    "GÉNÉRIQUE"
+                } else {
+                    "EMBARQUE"
+                },
             )?;
         }
         self.rect(split, 38, a.width - split, bottom - 38, PANEL)?;
         self.text(split + 16, 68, TEAL, "DETAIL DU MODELE")?;
-        if let Some(entry) = cat.selected.and_then(|index| cat.entries.get(index)) {
+        if let Some(entry) = cat.entry() {
             let def = &entry.definition;
             self.text(split + 16, 98, AMBER, &def.name)?;
             self.text(
@@ -204,28 +230,7 @@ impl Surface<'_> {
                     ed.draft.relations.len()
                 ),
             )?;
-            let y = h - 70;
-            for (i, label) in [
-                "RECHARGER",
-                "ENREGISTRER",
-                "ENREGISTRER SOUS",
-                "APPLIQUER",
-                "INSTALLER",
-            ]
-            .iter()
-            .enumerate()
-            {
-                let bw = (w - 32) / 5;
-                let x = 12 + i as i32 * (bw + 2);
-                self.rect(x, y, bw, 28, if i >= 3 { TEAL_DARK } else { PANEL })?;
-                self.text(x + 10, y + 19, if i >= 3 { TEAL } else { WHITE }, label)?;
-            }
-            if ed.field.is_some() {
-                self.rect(18, h - 112, w - 36, 26, DARK)?;
-                self.text(28, h - 94, AMBER, &format!("> {}_", ed.input))?;
-            }
-            self.rect(0, h - FOOT, w, FOOT, DARK)?;
-            self.text(12, h - 9, MUTED, &ed.notice)?;
+            self.hardware_actions(a, ed)?;
             return Ok(());
         }
         if let Some(r) = &ed.relations {
@@ -294,16 +299,16 @@ impl Surface<'_> {
                 }
             }
             if r.page == RelationPage::List {
-                self.internal_graph(a, ed, r)?;
+                self.hardware_preview(a, ed)?;
             }
-            self.rect(menu, 82, 220, h - FOOT - 82, PANEL)?;
+            self.rect(menu, 82, 220, h - 156, PANEL)?;
             for (i, label) in [
                 "Choisir le depart",
                 "Choisir l'arrivee",
                 r.behavior.label(),
                 "Ajouter le chemin",
                 "Supprimer le chemin",
-                "Revenir aux ports",
+                "Éditer la condition…",
                 if r.enabled {
                     "Route commutable : ON"
                 } else {
@@ -319,21 +324,18 @@ impl Surface<'_> {
                 self.rect(menu + 6, y, 208, BUTTON_H - 3, DARK)?;
                 self.text(menu + 12, y + 16, WHITE, label)?;
             }
-            if let Some(link) = r.selected.and_then(|i| ed.draft.relations.get(i)) {
-                self.text(12, h - 65, WHITE, &link.condition)?;
-            }
-            self.text(
+            self.text_fit(
                 12,
-                h - 45,
+                h - 82,
+                w - 24,
                 TEAL,
                 &format!(
-                    "Depart : {}    Arrivee : {}",
+                    "Départ  {}    Arrivée  {}",
                     r.from.as_deref().unwrap_or("?"),
                     r.to.as_deref().unwrap_or("?")
                 ),
             )?;
-            self.rect(0, h - FOOT, w, FOOT, DARK)?;
-            self.text(12, h - 9, MUTED, &ed.notice)?;
+            self.hardware_actions(a, ed)?;
             return Ok(());
         }
         let preview = crate::editor::preview_bounds(w, h);
@@ -445,9 +447,43 @@ impl Surface<'_> {
             self.rect(18, h - 140, w - 36, 26, DARK)?;
             self.text(28, h - 122, AMBER, &format!("> {}_", ed.input))?;
         }
-        self.rect(0, h - FOOT, w, FOOT, DARK)?;
-        self.text(12, h - 9, MUTED, &ed.notice)?;
-        Ok(())
+        self.hardware_actions(a, ed)
+    }
+
+    fn hardware_actions(&self, a: &App, ed: &Editor) -> Result<()> {
+        for (index, label) in crate::editor::MODEL_ACTIONS.iter().enumerate() {
+            let b = crate::editor::model_button(a.width, a.height, index);
+            self.rect(
+                b.x,
+                b.y,
+                b.width,
+                b.height,
+                if index >= 3 { TEAL_DARK } else { PANEL },
+            )?;
+            self.text_fit(
+                b.x + 8,
+                b.y + 18,
+                b.width - 16,
+                if index == 3 && ed.target.is_none() {
+                    MUTED
+                } else {
+                    WHITE
+                },
+                label,
+            )?;
+        }
+        if ed.field.is_some() && ed.tab != EditorTab::Connectors {
+            self.rect(18, a.height - 111, a.width - 36, 24, DARK)?;
+            self.text_fit(28, a.height - 94, a.width - 56, AMBER, &ed.input)?;
+        }
+        self.rect(0, a.height - FOOT, a.width, FOOT, DARK)?;
+        self.text_fit(
+            12,
+            a.height - 9,
+            a.width - 24,
+            if ed.dirty() { AMBER } else { MUTED },
+            &ed.notice,
+        )
     }
     fn hardware_preview(&self, a: &App, ed: &Editor) -> Result<()> {
         let (block, camera) = a.editor_preview(ed);
@@ -457,13 +493,29 @@ impl Surface<'_> {
         }
         self.rect(area.x, area.y, area.width, area.height, DARK)?;
         self.rim(area, RIM)?;
-        self.text(area.x + 8, area.y + 17, TEAL, "APERÇU REAR")?;
+        self.text_fit(
+            area.x + 8,
+            area.y + 17,
+            area.width - 16,
+            TEAL,
+            if ed.relations.is_some() {
+                "Glisser une entrée vers une sortie"
+            } else {
+                "APERÇU REAR"
+            },
+        )?;
         self.clip(area)?;
         let accent = ed.color.map_or_else(
             || ed.target.map_or(TEAL, |unit| device_color(a, unit)),
             |index| a.preferences.devices[index],
         );
-        for (index, &color) in a.preferences.devices.iter().enumerate() {
+        for (index, &color) in a
+            .preferences
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|_| ed.relations.is_none())
+        {
             let at = crate::editor::preview_swatch(area, index);
             self.rect(at.x, at.y, at.width, at.height, color)?;
             if ed.color == Some(index) || ed.color.is_none() && color == accent {
@@ -481,11 +533,48 @@ impl Surface<'_> {
             accent,
             selected: false,
         })?;
+        if let Some(routes) = &ed.relations {
+            let anchors: BTreeMap<_, _> = block
+                .pins
+                .iter()
+                .map(|pin| (pin.end.socket.as_str(), camera.screen(pin.offset)))
+                .collect();
+            for (index, route) in ed.draft.relations.iter().enumerate() {
+                if let Some((&from, &to)) = anchors
+                    .get(route.from.as_str())
+                    .zip(anchors.get(route.to.as_str()))
+                {
+                    let points = crate::relations::RelationEditor::graph_wire(
+                        from,
+                        to,
+                        block.horizontal,
+                        index,
+                    )
+                    .map(point);
+                    let ink = if routes.selected == Some(index) {
+                        PICKED
+                    } else if !route.enabled {
+                        RIM
+                    } else if route.behavior == crate::relations::Behavior::Control {
+                        VIOLET
+                    } else {
+                        TEAL
+                    };
+                    self.line(&points, ink)?;
+                }
+            }
+        }
         for (index, pin) in block.pins.iter().enumerate() {
             let at = camera.screen(pin.offset);
             let port = &ed.draft.sockets[index];
             let room = (block.pin_pitch(pin) * camera.zoom) as i32;
-            let selected = ed.selected.contains(&index);
+            let selected = ed.relations.as_ref().map_or_else(
+                || ed.selected.contains(&index),
+                |routes| {
+                    routes.from.as_deref() == Some(&port.id)
+                        || routes.to.as_deref() == Some(&port.id)
+                },
+            );
             let color = if selected { PICKED } else { MUTED };
             if let Some(frame) = connector_icon_fits(a.show_connector_icons, f64::from(room))
                 .then(|| super::bitmap::connector_frame(port.connector_kind(), selected))
@@ -511,62 +600,5 @@ impl Surface<'_> {
             }
         }
         self.clear_clip()
-    }
-
-    fn internal_graph(
-        &self,
-        a: &App,
-        ed: &Editor,
-        routes: &crate::relations::RelationEditor,
-    ) -> Result<()> {
-        use std::collections::BTreeMap;
-        let area = crate::relations::RelationEditor::graph_area(a.width, a.height);
-        if area.width < 228 {
-            return Ok(());
-        }
-        self.rect(area.x, area.y, area.width, area.height, DARK)?;
-        self.rim(area, RIM)?;
-        self.text(area.x + 6, area.y + 15, TEAL, "ENTRÉES")?;
-        self.text(area.right() - 64, area.y + 15, TEAL, "SORTIES")?;
-        let mut ports = [BTreeMap::new(), BTreeMap::new()];
-        for (side, map) in ports.iter_mut().enumerate() {
-            for (at, port) in routes.graph_ports(&ed.draft, area, side) {
-                let selected = routes.from.as_deref() == Some(&port.id)
-                    || routes.to.as_deref() == Some(&port.id);
-                let x = if side == 0 {
-                    area.x + 6
-                } else {
-                    at.x as i32 + 7
-                };
-                self.text_fit(
-                    x,
-                    at.y as i32 + 4,
-                    85,
-                    if selected { PICKED } else { WHITE },
-                    &port.label,
-                )?;
-                self.dot(point(at), 3, if selected { PICKED } else { TEAL }, true)?;
-                map.insert(port.id.as_str(), at);
-            }
-        }
-        for (i, route) in ed.draft.relations.iter().enumerate() {
-            if let (Some(&from), Some(&to)) = (
-                ports[0].get(route.from.as_str()),
-                ports[1].get(route.to.as_str()),
-            ) {
-                let points = crate::relations::RelationEditor::graph_wire(from, to, i).map(point);
-                let color = if routes.selected == Some(i) {
-                    PICKED
-                } else if route.behavior == crate::relations::Behavior::Switch && !route.enabled {
-                    RIM
-                } else if route.behavior == crate::relations::Behavior::Control {
-                    VIOLET
-                } else {
-                    TEAL
-                };
-                self.line(&points, color)?;
-            }
-        }
-        Ok(())
     }
 }

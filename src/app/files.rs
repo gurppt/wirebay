@@ -17,6 +17,7 @@ enum Action {
     Open,
     SaveAs,
     CableCsv,
+    PurchasesCsv(bool),
     Stikbay(crate::instance::UnitId),
 }
 
@@ -42,6 +43,67 @@ impl Stamp {
     }
 }
 
+pub struct Browser {
+    pub directory: PathBuf,
+    pub entries: Vec<(PathBuf, bool)>,
+    pub selected: usize,
+    pub offset: usize,
+    pub truncated: bool,
+}
+
+impl Browser {
+    pub const ROW: i32 = 19;
+    pub const ROWS: usize = 11;
+
+    fn open(path: &Path) -> Result<Self, String> {
+        let directory = fs::canonicalize(path).map_err(|error| error.to_string())?;
+        let mut entries = Vec::new();
+        let mut files = fs::read_dir(&directory).map_err(|error| error.to_string())?;
+        for entry in files.by_ref().take(4096) {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let directory = path.is_dir();
+            entries.push((path, directory));
+        }
+        entries.sort_by(|(a, ad), (b, bd)| bd.cmp(ad).then(a.cmp(b)));
+        if let Some(parent) = directory.parent() {
+            entries.insert(0, (parent.to_path_buf(), true));
+        }
+        Ok(Self {
+            directory,
+            entries,
+            selected: 0,
+            offset: 0,
+            truncated: files.next().is_some(),
+        })
+    }
+
+    pub fn label(&self, index: usize) -> String {
+        let (path, directory) = &self.entries[index];
+        if self.directory.parent() == Some(path.as_path()) {
+            return "↑  Dossier parent".into();
+        }
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        if *directory {
+            format!("[+] {name}")
+        } else {
+            name.into_owned()
+        }
+    }
+
+    fn select(&mut self, delta: isize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(delta)
+            .min(self.entries.len().saturating_sub(1));
+        self.offset = self
+            .offset
+            .clamp(self.selected.saturating_sub(Self::ROWS - 1), self.selected);
+    }
+}
+
 #[derive(Default)]
 pub struct Files {
     path: Option<PathBuf>,
@@ -49,6 +111,7 @@ pub struct Files {
     baseline: Option<u64>,
     pub dialog: Option<FileDialog>,
     pub quit: bool,
+    last_directory: [Option<PathBuf>; 5],
 }
 
 pub struct FileDialog {
@@ -57,16 +120,40 @@ pub struct FileDialog {
     pub input: String,
     pub notice: String,
     pub replace_text: bool,
+    pub browser: Option<Browser>,
 }
 
 impl FileDialog {
-    pub fn bounds(width: i32, height: i32) -> Viewport {
+    pub fn bounds(&self, width: i32, height: i32) -> Viewport {
         let w = (width - 24).clamp(1, 650);
+        let h = if self.browser.is_some() {
+            154 + Browser::ROW * Browser::ROWS as i32
+        } else {
+            135
+        };
         Viewport {
             x: (width - w) / 2,
-            y: (height - 135) / 2,
+            y: (height - h) / 2,
             width: w,
-            height: 135,
+            height: h,
+        }
+    }
+
+    pub fn browse_button(bounds: Viewport) -> Viewport {
+        Viewport {
+            x: bounds.right() - 112,
+            y: bounds.y + 33,
+            width: 102,
+            height: 24,
+        }
+    }
+
+    pub fn browse_rows(bounds: Viewport) -> Viewport {
+        Viewport {
+            x: bounds.x + 9,
+            y: bounds.y + 83,
+            width: bounds.width - 18,
+            height: Browser::ROW * Browser::ROWS as i32,
         }
     }
 
@@ -92,6 +179,7 @@ impl FileDialog {
         match self.confirmation {
             Some(Confirmation::Quit) => "QUITTER WIREBAY",
             _ if self.action == Action::Open => "OUVRIR UNE INSTALLATION",
+            _ if matches!(self.action, Action::PurchasesCsv(_)) => "EXPORTER LA LISTE D’ACHATS",
             _ if self.action == Action::CableCsv => "EXPORTER LE CÂBLAGE CSV",
             _ if matches!(self.action, Action::Stikbay(_)) => "EXPORTER LES ÉTIQUETTES STIKBAY",
             _ => "ENREGISTRER L’INSTALLATION SOUS",
@@ -104,7 +192,13 @@ impl FileDialog {
             Some(Confirmation::Replace(_)) => "Remplacer le fichier",
             Some(Confirmation::Quit) => "Quitter sans enregistrer",
             None if self.action == Action::Open => "Ouvrir",
-            None if matches!(self.action, Action::CableCsv | Action::Stikbay(_)) => "Exporter",
+            None if matches!(
+                self.action,
+                Action::CableCsv | Action::PurchasesCsv(_) | Action::Stikbay(_)
+            ) =>
+            {
+                "Exporter"
+            }
             None => "Enregistrer",
         }
     }
@@ -112,10 +206,63 @@ impl FileDialog {
     pub fn captures_text(&self) -> bool {
         self.confirmation.is_none()
     }
+
+    fn path(&self) -> PathBuf {
+        let input = self.input.trim();
+        input
+            .strip_prefix("~/")
+            .and_then(|tail| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(tail)))
+            .unwrap_or_else(|| PathBuf::from(input))
+    }
+
+    fn browse_to(&mut self, path: &Path) -> bool {
+        match Browser::open(path) {
+            Ok(browser) => {
+                self.notice.clear();
+                self.browser = Some(browser);
+                true
+            }
+            Err(error) => {
+                self.notice = error;
+                false
+            }
+        }
+    }
+
+    fn choose_browser_entry(&mut self) {
+        let browser = self.browser.as_ref().unwrap();
+        let Some((path, directory)) = browser.entries.get(browser.selected).cloned() else {
+            return;
+        };
+        if directory {
+            let current = self.path();
+            let name = (!current.is_dir()).then(|| current.file_name()).flatten();
+            let target = name.map_or_else(|| path.clone(), |name| path.join(name));
+            if self.browse_to(&path) {
+                self.input = target.to_string_lossy().into_owned();
+            }
+        } else {
+            self.input = path.to_string_lossy().into_owned();
+            self.browser = None;
+            self.notice.clear();
+        }
+    }
+}
+
+impl Action {
+    fn slot(self) -> usize {
+        match self {
+            Self::Open => 0,
+            Self::SaveAs => 1,
+            Self::CableCsv => 2,
+            Self::PurchasesCsv(_) => 3,
+            Self::Stikbay(_) => 4,
+        }
+    }
 }
 
 impl App {
-    fn project(&self) -> Project {
+    pub(crate) fn project(&self) -> Project {
         let camera = |camera: Camera| CameraState {
             origin: [camera.origin.x, camera.origin.y],
             zoom: camera.zoom,
@@ -135,6 +282,8 @@ impl App {
                 .map(|case| case.test.clone())
                 .collect(),
             layout: ProjectLayout {
+                dock: self.dock.clone(),
+                frames: self.frames.clone(),
                 rear: self
                     .layout
                     .blocks
@@ -166,12 +315,25 @@ impl App {
                 rear_camera: Some(camera(self.camera)),
                 front_camera: Some(camera(self.front_camera)),
                 show_rear_links: self.show_rear_links,
+                open_relations: self.open_relations.clone(),
+                suspended_relations: self.suspended_relations.clone(),
                 show_connector_icons: self.show_connector_icons,
+                routes: self
+                    .routes
+                    .iter()
+                    .filter(|((id, ret), _)| {
+                        self.doc
+                            .cables
+                            .get(id)
+                            .is_some_and(|c| !c.is_front() && (!ret || c.insert_y.is_some()))
+                    })
+                    .map(|(&key, value)| (key, value.clone()))
+                    .collect(),
             },
         }
     }
 
-    pub(super) fn set_file_baseline(&mut self) {
+    pub(crate) fn set_file_baseline(&mut self) {
         self.files.baseline = self.project().revision().ok();
     }
 
@@ -184,6 +346,11 @@ impl App {
     pub(crate) fn from_project(width: i32, height: i32, path: PathBuf, project: Project) -> Self {
         let mut app = Self::with_document(width, height, project.document);
         let layout = project.layout;
+        app.dock = layout.dock;
+        app.frames = layout.frames;
+        app.open_relations = layout.open_relations;
+        app.suspended_relations = layout.suspended_relations;
+        app.routes = layout.routes;
         for (id, placement) in layout.rear {
             if app.layout.blocks[&id].horizontal != placement.horizontal {
                 app.layout.rotate(&app.doc, id);
@@ -219,6 +386,12 @@ impl App {
             }
         }
         app.update_viewports();
+        if app.camera.auto_fit {
+            app.layout.fit(&mut app.camera);
+        }
+        if app.front_camera.auto_fit {
+            app.front_layout.fit(&mut app.front_camera);
+        }
         app.show_rear_links = layout.show_rear_links;
         app.show_connector_icons = layout.show_connector_icons;
         app.signal_sources = project.sources;
@@ -249,6 +422,10 @@ impl App {
         self.start_export(Action::CableCsv, "cablage.csv");
     }
 
+    pub(super) fn export_purchases(&mut self, cover_presets: bool) {
+        self.start_export(Action::PurchasesCsv(cover_presets), "achats.csv");
+    }
+
     pub(super) fn export_stikbay(&mut self, unit: crate::instance::UnitId) {
         self.start_export(
             Action::Stikbay(unit),
@@ -277,12 +454,20 @@ impl App {
         if action == Action::Open && self.files.path.is_none() {
             input.pop();
         }
+        if let Some(directory) = &self.files.last_directory[action.slot()] {
+            input = if action == Action::Open {
+                directory.clone()
+            } else {
+                directory.join(input.file_name().unwrap_or_default())
+            };
+        }
         self.files.dialog = Some(FileDialog {
             action,
             input: input.to_string_lossy().into_owned(),
             replace_text: false,
             notice: String::new(),
             confirmation: None,
+            browser: None,
         });
     }
 
@@ -307,6 +492,7 @@ impl App {
         let project = self.project();
         let revision = project.revision().map_err(|error| error.to_string())?;
         project.save(path, replace)?;
+        self.remember_file_directory(Action::SaveAs, path);
         self.files.path = Some(path.to_path_buf());
         self.files.stamp = Stamp::read(path);
         self.files.baseline = Some(revision);
@@ -316,12 +502,19 @@ impl App {
     }
 
     fn write_dialog_file(&mut self, path: &Path, replace: bool) -> Result<(), String> {
-        let label = match self.files.dialog.as_ref().unwrap().action {
+        let action = self.files.dialog.as_ref().unwrap().action;
+        let label = match action {
             Action::CableCsv => {
                 self.doc
                     .save_cable_csv(path, replace)
                     .map_err(|error| error.to_string())?;
                 "Câblage exporté"
+            }
+            Action::PurchasesCsv(cover_presets) => {
+                let csv = self.doc.inventory().purchases_csv(cover_presets);
+                wirebay::document::project::atomic_write(path, csv.as_bytes(), replace)
+                    .map_err(|error| error.to_string())?;
+                "Liste d’achats exportée"
             }
             Action::Stikbay(unit) => {
                 self.doc.save_stikbay(
@@ -343,6 +536,7 @@ impl App {
             }
             _ => return self.write_file(path, replace),
         };
+        self.remember_file_directory(action, path);
         self.files.dialog = None;
         self.status = format!("{label} / {}", path.display());
         Ok(())
@@ -373,16 +567,25 @@ impl App {
     fn confirm_file(&mut self, confirmation: Confirmation, message: &str) {
         let dialog = self.files.dialog.as_mut().unwrap();
         dialog.confirmation = Some(confirmation);
+        dialog.browser = None;
         dialog.notice = message.into();
     }
 
     fn open_project(&mut self, path: PathBuf, project: Project) {
+        self.remember_file_directory(Action::Open, &path);
         let mut next = Self::from_project(self.width, self.height, path, project);
         next.animate_signal = self.animate_signal;
         next.keymap = std::mem::take(&mut self.keymap);
         next.preferences = std::mem::take(&mut self.preferences);
         next.keymap_error = self.keymap_error.take();
+        next.files.last_directory = std::mem::take(&mut self.files.last_directory);
         *self = next;
+    }
+
+    fn remember_file_directory(&mut self, action: Action, path: &Path) {
+        self.files.last_directory[action.slot()] = fs::canonicalize(path)
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
     }
 
     fn apply_file_dialog(&mut self) {
@@ -406,10 +609,11 @@ impl App {
             self.file_error("Indiquer un chemin de fichier".into());
             return;
         }
-        let path = input
-            .strip_prefix("~/")
-            .and_then(|tail| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(tail)))
-            .unwrap_or_else(|| PathBuf::from(input));
+        let path = dialog.path();
+        if path.is_dir() {
+            dialog.browse_to(&path);
+            return;
+        }
         if dialog.action == Action::Open {
             match Project::load(&path) {
                 Ok(project) => {
@@ -443,10 +647,33 @@ impl App {
         let Some(dialog) = &mut self.files.dialog else {
             return;
         };
+        if let Some(browser) = &mut dialog.browser {
+            match chord.key() {
+                ESC | 0xff09 => dialog.browser = None,
+                0xff52 => browser.select(-1),
+                0xff54 => browser.select(1),
+                0xff55 => browser.select(-(Browser::ROWS as isize)),
+                0xff56 => browser.select(Browser::ROWS as isize),
+                ENTER => dialog.choose_browser_entry(),
+                _ => (),
+            }
+            return;
+        }
         match chord.key() {
             ESC => self.close_file_dialog(),
             ENTER => self.apply_file_dialog(),
             _ if !dialog.captures_text() => (),
+            0xff09 => {
+                let path = dialog.path();
+                let directory = if path.is_dir() {
+                    &path
+                } else {
+                    path.parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new("."))
+                };
+                dialog.browse_to(directory);
+            }
             0xff08 => {
                 if std::mem::take(&mut dialog.replace_text) {
                     dialog.input.clear();
@@ -470,14 +697,44 @@ impl App {
     }
 
     pub(super) fn file_press(&mut self, button: u8, at: P) {
-        if button != 1 {
+        let Some(dialog) = &mut self.files.dialog else {
             return;
-        }
-        let bounds = FileDialog::bounds(self.width, self.height);
-        if FileDialog::button(bounds).contains(at) {
+        };
+        let bounds = dialog.bounds(self.width, self.height);
+        if button == 1 && FileDialog::button(bounds).contains(at) {
             self.apply_file_dialog();
-        } else if FileDialog::close(bounds).contains(at) || !bounds.contains(at) {
+        } else if button == 1 && (FileDialog::close(bounds).contains(at) || !bounds.contains(at)) {
             self.close_file_dialog();
+        } else if button == 1
+            && dialog.captures_text()
+            && FileDialog::browse_button(bounds).contains(at)
+        {
+            if dialog.browser.is_some() {
+                dialog.browser = None;
+            } else {
+                self.file_key(Chord::new(0xff09, 0), 0);
+            }
+        } else if let Some(browser) = &mut dialog.browser {
+            let list = FileDialog::browse_rows(bounds);
+            if button == 1 && (bounds.y + 33..bounds.y + 57).contains(&(at.y as i32)) {
+                dialog.browser = None;
+                return;
+            }
+            if list.contains(at) {
+                match button {
+                    4 => browser.select(-3),
+                    5 => browser.select(3),
+                    1 => {
+                        let index =
+                            browser.offset + ((at.y as i32 - list.y) / Browser::ROW) as usize;
+                        if index < browser.entries.len() {
+                            browser.selected = index;
+                            dialog.choose_browser_entry();
+                        }
+                    }
+                    _ => (),
+                }
+            }
         }
     }
 }
@@ -486,6 +743,41 @@ impl App {
 mod tests {
     use super::*;
     use crate::document::Document;
+
+    #[test]
+    fn file_browser_keeps_save_name_and_requires_overwrite_confirmation() {
+        let root = std::env::temp_dir().join(format!("wirebay-browse-{}", std::process::id()));
+        let subfolder = root.join("Régie A");
+        fs::create_dir_all(&subfolder).unwrap();
+        let mut app = App::with_document(1024, 600, Document::empty());
+        app.save_file_as();
+        let dialog = app.files.dialog.as_mut().unwrap();
+        dialog.input = root
+            .join("studio.wirebay.json")
+            .to_string_lossy()
+            .into_owned();
+        app.file_key(Chord::new(0xff09, 0), 0);
+        app.file_key(Chord::new(0xff54, 0), 0);
+        app.file_key(Chord::new(ENTER, 0), 0);
+        let file = subfolder.join("studio.wirebay.json");
+        assert_eq!(app.files.dialog.as_ref().unwrap().path(), file);
+        fs::write(&file, b"initial").unwrap();
+        app.apply_file_dialog();
+        assert!(matches!(
+            app.files.dialog.as_ref().unwrap().confirmation,
+            Some(Confirmation::Replace(_))
+        ));
+        assert_eq!(fs::read(&file).unwrap(), b"initial");
+        app.apply_file_dialog();
+        assert!(Project::load(&file).is_ok());
+        app.open_file_dialog();
+        app.file_key(Chord::new(0xff09, 0), 0);
+        app.file_key(Chord::new(0xff54, 0), 0);
+        app.file_key(Chord::new(ENTER, 0), 0);
+        app.apply_file_dialog();
+        assert_eq!(app.files.path.as_ref(), Some(&file));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn bad_open_and_cancel_preserve_edits_until_an_explicit_replacement() {
@@ -500,6 +792,7 @@ mod tests {
         app.place_unit(bay);
         app.set_split(Some(SplitAxis::Stacked));
         app.set_split(None);
+        let initial = app.layout.blocks[&bay].pos.x;
         app.write_file(&saved, false).unwrap();
         assert!(!app.project_changed());
         app.camera.origin.x += 8.;
@@ -510,7 +803,7 @@ mod tests {
         app.files.dialog.as_mut().unwrap().input = corrupt.to_string_lossy().into();
         app.apply_file_dialog();
         assert!(!app.files.dialog.as_ref().unwrap().notice.is_empty());
-        assert_eq!(app.layout.blocks[&bay].pos.x, 16.);
+        assert_eq!(app.layout.blocks[&bay].pos.x, initial + 16.);
         app.files.dialog.as_mut().unwrap().input = saved.to_string_lossy().into();
         app.apply_file_dialog();
         assert!(matches!(
@@ -518,11 +811,11 @@ mod tests {
             Some(Confirmation::Open(..))
         ));
         app.file_key(Chord::new(ESC, 0), ESC);
-        assert_eq!(app.layout.blocks[&bay].pos.x, 16.);
+        assert_eq!(app.layout.blocks[&bay].pos.x, initial + 16.);
         app.open_file_dialog();
         app.apply_file_dialog();
         app.apply_file_dialog();
-        assert_eq!(app.layout.blocks[&bay].pos.x, 0.);
+        assert_eq!(app.layout.blocks[&bay].pos.x, initial);
         assert_eq!(app.split, None);
         assert_eq!(app.last_split, SplitAxis::Stacked);
         assert!(app.files.dialog.is_none());

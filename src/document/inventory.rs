@@ -3,18 +3,19 @@ use super::{Cable, Document, End, Plug};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::Path};
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CableSpec {
     pub ends: CableEnds,
     pub length_mm: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum CableEnds {
     Pair(Plug, Plug),
     Insert { insert: Plug, send: Plug, ret: Plug },
     Multipair { a: Plug, b: Plug, lanes: u16 },
+    MixedMultipair(Box<[(Plug, Plug, u16)]>),
 }
 
 impl From<&Cable> for CableSpec {
@@ -49,19 +50,55 @@ impl CableSpec {
         }
     }
 
-    pub(super) fn valid(self) -> bool {
+    pub(super) fn multipair_profile(
+        plugs: impl Iterator<Item = (Plug, Plug)>,
+        length_mm: Option<u32>,
+    ) -> Self {
+        let mut counts = BTreeMap::<_, u16>::new();
+        for ends in plugs {
+            *counts.entry(ends).or_default() += 1;
+        }
+        let profile: Vec<_> = counts.into_iter().map(|((a, b), n)| (a, b, n)).collect();
+        if let [(a, b, n)] = profile.as_slice() {
+            return Self::multipair(*a, *b, *n, length_mm);
+        }
+        let mirrored = Self::mirrored(&profile);
+        Self {
+            ends: CableEnds::MixedMultipair(profile.min(mirrored).into()),
+            length_mm,
+        }
+    }
+
+    fn mirrored(profile: &[(Plug, Plug, u16)]) -> Vec<(Plug, Plug, u16)> {
+        let mut mirrored: Vec<_> = profile.iter().map(|&(a, b, n)| (b, a, n)).collect();
+        mirrored.sort_unstable();
+        mirrored
+    }
+
+    pub(super) fn valid(&self) -> bool {
         self.length_mm != Some(0)
-            && match self.ends {
+            && match &self.ends {
                 CableEnds::Pair(a, b) => a <= b,
                 CableEnds::Insert { .. } => true,
                 CableEnds::Multipair { a, b, lanes } => {
-                    a <= b && b != Plug::Unknown && (2..=256).contains(&lanes)
+                    a <= b && *b != Plug::Unknown && (2..=256).contains(lanes)
+                }
+                CableEnds::MixedMultipair(profile) => {
+                    (2..=25).contains(&profile.len())
+                        && profile
+                            .iter()
+                            .all(|&(a, b, n)| a != Plug::Unknown && b != Plug::Unknown && n > 0)
+                        && profile
+                            .windows(2)
+                            .all(|p| (p[0].0, p[0].1) < (p[1].0, p[1].1))
+                        && (2..=256).contains(&profile.iter().map(|p| u32::from(p.2)).sum::<u32>())
+                        && profile.as_ref() <= Self::mirrored(profile).as_slice()
                 }
             }
     }
 
-    pub fn label(self) -> String {
-        match self.ends {
+    pub fn label(&self) -> String {
+        match &self.ends {
             CableEnds::Pair(a, b) => format!("{} / {}", a.short(), b.short()),
             CableEnds::Insert { insert, send, ret } => {
                 format!("Y {} / {} + {}", insert.short(), send.short(), ret.short())
@@ -69,6 +106,11 @@ impl CableSpec {
             CableEnds::Multipair { a, b, lanes } => {
                 format!("{lanes} × {} / {}", a.short(), b.short())
             }
+            CableEnds::MixedMultipair(profile) => profile
+                .iter()
+                .map(|(a, b, n)| format!("{n} × {} / {}", a.short(), b.short()))
+                .collect::<Vec<_>>()
+                .join(" + "),
         }
     }
 }
@@ -119,9 +161,49 @@ impl Quantities {
     }
 }
 
+pub fn metres(mm: u32) -> String {
+    let fraction = mm % 1000;
+    if fraction == 0 {
+        format!("{} m", mm / 1000)
+    } else {
+        format!(
+            "{},{} m",
+            mm / 1000,
+            format!("{fraction:03}").trim_end_matches('0')
+        )
+    }
+}
+
+impl Inventory {
+    pub fn purchases_csv(&self, cover_presets: bool) -> String {
+        let mut out = String::new();
+        csv_row(
+            &mut out,
+            ["connectique", "longueur", "requis", "en_stock", "a_acheter"],
+        );
+        for (spec, q) in self
+            .rows
+            .iter()
+            .filter(|(_, q)| q.to_buy(cover_presets) > 0)
+        {
+            csv_row(
+                &mut out,
+                [
+                    &spec.label(),
+                    &spec.length_mm.map_or_else(|| "À mesurer".into(), metres),
+                    &q.required(cover_presets).to_string(),
+                    &q.owned.to_string(),
+                    &q.to_buy(cover_presets).to_string(),
+                ],
+            );
+        }
+        out
+    }
+}
+
 impl Document {
-    pub fn owned_stock(&self, spec: CableSpec) -> u32 {
-        self.stock.get(&spec).copied().unwrap_or(0)
+    pub fn owned_stock(&self, spec: &CableSpec) -> u32 {
+        self.stock.get(spec).copied().unwrap_or(0)
     }
 
     pub fn set_stock(&mut self, spec: CableSpec, owned: u32) -> Result<(), &'static str> {
@@ -138,8 +220,8 @@ impl Document {
 
     pub fn inventory(&self) -> Inventory {
         let mut inventory = Inventory::default();
-        for (&spec, &owned) in &self.stock {
-            inventory.rows.entry(spec).or_default().owned = owned;
+        for (spec, &owned) in &self.stock {
+            inventory.rows.entry(spec.clone()).or_default().owned = owned;
         }
         let members = self.multipair_members();
         for pair in self.multipairs.values() {
@@ -250,9 +332,9 @@ impl Document {
                     "Rear",
                     "multipaire",
                     &pair.name,
-                    pair.left.short(),
+                    &pair.side_label(true),
                     &format!("{} voies", pair.lanes.len()),
-                    pair.right.short(),
+                    &pair.side_label(false),
                     "",
                     "",
                     &pair.length_mm.map(|mm| mm.to_string()).unwrap_or_default(),
@@ -322,7 +404,7 @@ mod tests {
         doc.swap_preset("Copie de mix".into(), Some(earlier));
         let current = wire(&mut doc, "front", 3);
         doc.cables.retain(|&id, _| id == current || id == rear);
-        doc.set_stock(spec, 2).unwrap();
+        doc.set_stock(spec.clone(), 2).unwrap();
 
         let inventory = doc.inventory();
         let row = &inventory.rows[&spec];
@@ -395,4 +477,57 @@ mod tests {
         csv_row(&mut escaped, ["Port \"1\", gauche", ""]);
         assert_eq!(escaped, "\"Port \"\"1\"\", gauche\",\r\n");
     }
+}
+
+#[test]
+fn purchase_export_uses_exact_references_and_global_stock() {
+    let a = CableSpec {
+        ends: CableEnds::Pair(Plug::Trs, Plug::Trs),
+        length_mm: Some(1500),
+    };
+    let b = CableSpec {
+        length_mm: Some(3000),
+        ..a.clone()
+    };
+    let c = CableSpec {
+        length_mm: None,
+        ..a.clone()
+    };
+    let inventory = Inventory {
+        rows: [
+            (
+                a,
+                Quantities {
+                    rear: 1,
+                    front: 2,
+                    peak_front: 2,
+                    owned: 1,
+                },
+            ),
+            (
+                b,
+                Quantities {
+                    rear: 1,
+                    front: 0,
+                    peak_front: 0,
+                    owned: 1,
+                },
+            ),
+            (
+                c.clone(),
+                Quantities {
+                    rear: 1,
+                    front: 0,
+                    peak_front: 0,
+                    owned: 2,
+                },
+            ),
+        ]
+        .into(),
+        ..Inventory::default()
+    };
+    let csv = inventory.purchases_csv(false);
+    assert_eq!(csv.lines().count(), 2);
+    assert!(csv.contains("\"1,5 m\",3,1,2"));
+    assert_eq!(inventory.rows[&c].remaining(false), 1);
 }

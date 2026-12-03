@@ -47,6 +47,12 @@ impl App {
             .then_some((y / MENU_ROW) as usize)
     }
 
+    pub(crate) fn cable_menu_actions(&self) -> impl Iterator<Item = Command> + '_ {
+        super::CABLE_ACTIONS
+            .into_iter()
+            .filter(|&command| self.available(command))
+    }
+
     pub fn available(&self, command: Command) -> bool {
         use Command::*;
         if self.drag.is_some() {
@@ -54,18 +60,63 @@ impl App {
         }
         let device = matches!(self.sel, Selection::Unit(unit) if !self.doc.is_bay(unit) && self.doc.instrument(unit).is_none() && self.view == View::Rear);
         match command {
+            CreateFrame => {
+                self.view == View::Rear
+                    && matches!(&self.sel,Selection::Units(ids) if ids.iter().all(|&u|self.frame_for(u).is_none()))
+            }
+            AlignLeft | AlignRight | AlignCenter | DistributeX | DistributeY => {
+                self.view == View::Rear
+                    && matches!(&self.sel,Selection::Units(ids) if ids.iter().all(|&u|!self.move_locked(u)))
+            }
+            FoldFrame | RenameFrame | LockFrame | ColorFrame | DissolveFrame | AddFrameMembers
+            | RemoveFrameMembers => {
+                self.view == View::Rear
+                    && self
+                        .frame_target
+                        .and_then(|id| self.frames.get(&id))
+                        .is_some_and(|frame| {
+                            let members = self.selected_units();
+                            match command {
+                                AddFrameMembers => {
+                                    !members.is_empty()
+                                        && members.iter().all(|u| {
+                                            frame.members.contains(u)
+                                                || self.frame_for(*u).is_none()
+                                        })
+                                        && !members.is_subset(&frame.members)
+                                }
+                                RemoveFrameMembers => !members.is_disjoint(&frame.members),
+                                _ => true,
+                            }
+                        })
+            }
             Undo => self.history.can_step(false),
             Redo => self.history.can_step(true),
             Delete => matches!(
                 self.sel,
                 Selection::Unit(_) | Selection::Cable(_) | Selection::Group(_)
             ),
-            EditMultipair => {
+            AssembleMultipair => {
                 self.view == View::Rear
-                    && matches!(self.sel, Selection::Cable(_) | Selection::Group(_))
+                    && matches!(&self.sel,Selection::Group(ids) if ids.len()>=2)
+                    && self.selected_multipair().is_none()
             }
-            CableProps | CableColor1 | CableColor2 | CableColor3 | CableColor4 => {
+            EditMultipair | DissolveMultipair => {
+                self.view == View::Rear && self.selected_multipair().is_some()
+            }
+            CableAutoColor | CableColor1 | CableColor2 | CableColor3 | CableColor4 => false,
+            CableProps => {
                 matches!(self.sel, Selection::Cable(_) | Selection::Group(_))
+            }
+            GoCableSource | GoCableDestination => self.selected_ids().len() == 1,
+            FoldLinks => true,
+            AddCableGuide | RemoveCableGuide | ResetCableDrawing => {
+                self.view == View::Rear
+                    && matches!(self.sel, Selection::Cable(id) if self.detailed_route(id).is_some_and(|key| match command {
+                        AddCableGuide | ResetCableDrawing => true,
+                        RemoveCableGuide => self.cable_cursor.is_some_and(|at| self.guide_hit(key, at).is_some()),
+                        _ => false,
+                    }))
             }
             EditRouting | Duplicate => device,
             SaveModel => {
@@ -79,10 +130,11 @@ impl App {
             EditModule => {
                 !matches!(self.sel, Selection::Unit(unit) if self.doc.instrument(unit).is_some())
             }
-            CycleColor if matches!(self.sel, Selection::Cable(_) | Selection::Group(_)) => true,
-            CycleColor | Rotate => {
-                self.view == View::Rear && matches!(self.sel, Selection::Unit(_))
+            CycleColor => {
+                self.view == View::Rear
+                    && matches!(self.sel, Selection::Unit(_) | Selection::Units(_))
             }
+            Rotate => self.view == View::Rear && matches!(self.sel, Selection::Unit(_)),
             InsertY => self.view == View::Rear,
             ToggleLinks => self.view == View::Rear,
             ConnectTo => {
@@ -172,28 +224,74 @@ impl App {
                 }
             }
             ModuleMenu => self.toggle_menu(Menu::Module),
-            CycleColor => {
-                if let Some(id) = self.selected_ids().first() {
-                    let color = self.doc.cables[id]
-                        .color
-                        .map_or(0, |n| (n + 1) % crate::document::Cable::COLOR_COUNT);
-                    self.paint(color);
+            CycleColor => self.cycle_module_color(),
+            AddCableGuide | RemoveCableGuide | ResetCableDrawing => self.edit_route_action(command),
+            FoldLinks => {
+                if let Some(mut all) = self.suspended_relations.take() {
+                    all.append(&mut self.open_relations);
+                    self.open_relations = all;
+                    self.status = "Relations dépliées restaurées".into();
                 } else {
-                    self.cycle_module_color();
+                    self.suspended_relations = Some(std::mem::take(&mut self.open_relations));
+                    self.status =
+                        "Relations repliées / Cliquer sur ×N pour déplier une relation".into();
                 }
             }
+            GoCableSource | GoCableDestination => {
+                let id = *self.selected_ids().first().unwrap();
+                let cable = &self.doc.cables[&id];
+                let is_output = |end: &crate::document::End| {
+                    self.doc
+                        .socket(end)
+                        .is_some_and(|s| s.role == crate::document::Role::Output)
+                };
+                let from_a = self
+                    .signal
+                    .as_ref()
+                    .and_then(|sim| {
+                        if cable.is_front() {
+                            sim.front_flows_from_a(id)
+                        } else {
+                            sim.rear_flows_from_a(id)
+                        }
+                    })
+                    .unwrap_or_else(|| is_output(&cable.a) || !is_output(&cable.b));
+                let at = if from_a == (command == GoCableSource) {
+                    &cable.a
+                } else {
+                    &cable.b
+                }
+                .clone();
+                self.focus_port(&at);
+                self.select_cable(id);
+            }
+            CableProps if self.selected_multipair().is_some() => self.open_multipair(),
             CableProps => self.open_cable_props(),
             InsertY => self.toggle_insert_y(),
             ConnectTo if self.matrix.is_some() => self.matrix_address(),
             ConnectTo => self.open_connect_to(),
             RangePolicy => self.range_policy(),
             CommitRange => self.commit_range(),
-            CableColor1 => self.paint(0),
-            CableColor2 => self.paint(1),
-            CableColor3 => self.paint(2),
-            CableColor4 => self.paint(3),
+            CableAutoColor | CableColor1 | CableColor2 | CableColor3 | CableColor4 => (),
+            FoldFrame | CreateFrame | RenameFrame | ColorFrame | LockFrame | AddFrameMembers
+            | RemoveFrameMembers | DissolveFrame => self.change_frame(command),
+            AlignLeft | AlignRight | AlignCenter | DistributeX | DistributeY => {
+                self.arrange(command)
+            }
             Overview => self.overview(),
             Matrix => self.toggle_matrix(),
+            ToggleParc => {
+                self.dock.left = !self.dock.left;
+                self.update_viewports();
+            }
+            ToggleDock => {
+                self.dock.open = !self.dock.open;
+                self.update_viewports();
+            }
+            ToggleFrontFocus => self.dock.front_focus = !self.dock.front_focus,
+            ToggleGrid => self.dock.grid = !self.dock.grid,
+            ToggleBridges => self.dock.bridges = !self.dock.bridges,
+            ToggleIds => self.dock.ids = !self.dock.ids,
             ToggleLinks => self.show_rear_links = !self.show_rear_links,
             ToggleConnectorIcons => {
                 self.show_connector_icons = !self.show_connector_icons;
@@ -221,16 +319,21 @@ impl App {
                 self.set_split(Some(SplitAxis::Stacked));
             }
             AddSignalSource => self.source_picker = Some(0),
+            AddMonoSource => self.add_instrument(crate::instance::Instrument::Synth),
+            AddStereoSource => self.add_instrument(crate::instance::Instrument::StereoSynth),
             AddQuadSource => self.add_instrument(crate::instance::Instrument::Drum),
             ToggleSignalSource => self.toggle_signal_source(),
             ToggleSignal => self.toggle_signal(),
             AnimateSignal => self.toggle_animation(),
             PathTests => self.open_path_tests(),
+            AssembleMultipair => self.assemble_selection(),
             EditMultipair => self.open_multipair(),
+            DissolveMultipair => self.dissolve_selection(),
             ListMultipairs => self.open_multipairs(),
             PatchPresets => self.open_presets(),
             Inventory => self.open_inventory(),
             ExportCsv => self.export_csv(),
+            ExportPurchases => self.export_purchases(false),
             EditPatchLabel => self.open_label_editor(),
             ExportStikbay => {
                 if let Selection::Unit(unit) = self.sel {
@@ -282,14 +385,55 @@ impl App {
             self.catalog_key(sym);
         } else if self.editor.is_some() {
             self.editor_key(sym, ctrl);
+        } else if self.parc_search && self.menu.is_none() {
+            match chord.key() {
+                ESC => {
+                    self.parc_filter.clear();
+                    self.parc_search = false;
+                }
+                ENTER => self.parc_search = false,
+                0xff08 => {
+                    self.parc_filter.pop();
+                }
+                _ => {
+                    if let Some(c) = crate::commands::character(sym)
+                        .filter(|_| self.parc_filter.chars().count() < 48)
+                    {
+                        self.parc_filter.push(c);
+                    }
+                }
+            }
+            self.sidebar_offset = 0;
+        } else if self.frame_name.is_some() && self.menu.is_none() {
+            let (id, mut text) = self.frame_name.take().unwrap();
+            match chord.key() {
+                ENTER if !text.trim().is_empty() => {
+                    if let Some(mut f) = self.frames.get(&id).cloned() {
+                        f.name = text.trim().into();
+                        self.edit_frame(id, Some(f));
+                    }
+                }
+                ESC => (),
+                _ => {
+                    if chord.key() == 0xff08 {
+                        text.pop();
+                    } else if let Some(c) =
+                        crate::commands::character(sym).filter(|_| text.chars().count() < 48)
+                    {
+                        text.push(c);
+                    }
+                    self.frame_name = Some((id, text));
+                }
+            }
+        } else if self.studio_edit.is_some() && self.menu.is_none() {
+            self.studio_key(chord, sym);
         } else if self.menu.is_none() && self.matrix.is_some() && self.matrix_key(chord, sym) {
             // The matrix consumed this key.
         } else if chord.key() == ESC {
-            if self.paths.draft.take().is_some() {
-                self.status = "Test de trajet annule".into();
-            } else if self.menu.take().is_none()
+            if self.menu.take().is_none()
                 && self.context_menu.take().is_none()
                 && self.cable_context.take().is_none()
+                && !self.cancel_path_draft()
             {
                 self.paths.located = None;
                 self.cancel();

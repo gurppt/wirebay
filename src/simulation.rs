@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod flow;
 mod path_tests;
+#[cfg(test)]
+mod studio_tests;
 pub use path_tests::{Interruption, PathOutcome, PathResult, PathTest};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -53,6 +55,7 @@ pub struct Simulation {
     locations: Vec<Option<End>>,
     active_sources: BTreeSet<Terminal>,
     front_flow: BTreeMap<u32, bool>,
+    rear_flow: BTreeMap<u32, bool>,
     pub rejected_sources: Vec<usize>,
     pub unresolved_inserts: Vec<u32>,
     pub undefined_inputs: Vec<End>,
@@ -60,12 +63,20 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    pub fn is_active_source(&self, source: &Terminal) -> bool {
+        self.active_sources.contains(source)
+    }
+
     pub fn front_flows(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
         self.front_flow.iter().map(|(&id, &from_a)| (id, from_a))
     }
 
     pub fn front_flows_from_a(&self, id: u32) -> Option<bool> {
         self.front_flow.get(&id).copied()
+    }
+
+    pub fn rear_flows_from_a(&self, id: u32) -> Option<bool> {
+        self.rear_flow.get(&id).copied()
     }
 
     fn network(&self, terminal: &Terminal) -> Option<usize> {
@@ -450,11 +461,11 @@ pub fn simulate_with_flow(doc: &Document, sources: &[Terminal], track_flow: bool
             }
         }
     }
-    let front_flow = topo
+    let (front_flow, rear_flow) = topo
         .passive_edges
         .as_ref()
-        .map_or_else(BTreeMap::new, |edges| {
-            flow::front_directions(doc, &topo.terminals, edges, &roots, &signals, &drivers)
+        .map_or_else(Default::default, |edges| {
+            flow::cable_directions(doc, &topo.terminals, edges, &roots, &signals, &drivers)
         });
     let mut terminals = BTreeMap::<_, [Option<usize>; 3]>::new();
     let mut locations = vec![None; n];
@@ -474,6 +485,7 @@ pub fn simulate_with_flow(doc: &Document, sources: &[Terminal], track_flow: bool
         arcs,
         active_sources,
         front_flow,
+        rear_flow,
         locations,
         interruptions: topo
             .interruptions

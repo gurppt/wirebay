@@ -2,8 +2,8 @@
 use crate::document::Definition;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, BufWriter, Write},
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -66,35 +66,28 @@ pub fn list() -> Result<Vec<String>, String> {
     Ok(keys)
 }
 pub fn save(path: &Path, unit: &str, def: &Definition) -> Result<(), String> {
-    def.validate()?;
-    fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| e.to_string())?;
-    let result = (|| -> io::Result<()> {
-        let mut out = BufWriter::new(file);
-        serde_json::to_writer_pretty(
-            &mut out,
-            &Entry {
-                schema_version: 1,
-                model: unit.into(),
-                definition: Some(def.clone()),
-                bay: None,
-            },
-        )?;
-        out.write_all(b"\n")?;
-        out.flush()?;
-        out.get_ref().sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result.map_err(|e| e.to_string())
+    write_model(path, unit, def, true)
 }
+
+pub(crate) fn create_model(path: &Path, unit: &str, def: &Definition) -> Result<(), String> {
+    write_model(path, unit, def, false)
+}
+
+fn write_model(path: &Path, unit: &str, def: &Definition, replace: bool) -> Result<(), String> {
+    def.validate()?;
+    fs::create_dir_all(path.parent().ok_or("Dossier de bibliothèque absent")?)
+        .map_err(|error| error.to_string())?;
+    let entry = Entry {
+        schema_version: 1,
+        model: unit.into(),
+        definition: Some(def.clone()),
+        bay: None,
+    };
+    let bytes = serde_json::to_vec_pretty(&entry).map_err(|error| error.to_string())?;
+    wirebay::document::project::atomic_write(path, &bytes, replace)
+        .map_err(|error| error.to_string())
+}
+
 pub fn save_bay(path: &Path, key: &str, bay: BayTemplate) -> Result<(), String> {
     bay.config.validate()?;
     fs::create_dir_all(path.parent().ok_or("Dossier de bibliothèque absent")?)
@@ -204,6 +197,8 @@ mod tests {
             4
         );
         a.editor_press(1, 970, 18, false, false);
+        assert!(a.editor.is_some());
+        a.editor_press(1, 970, 18, false, false);
         assert!(a.editor.is_none());
         assert_eq!(
             a.doc
@@ -218,7 +213,8 @@ mod tests {
         a.editor_press(1, 680, controls, false, false);
         a.editor_press(1, 100, 55, false, false);
         a.editor_press(1, 700, a.height - 65, false, false);
-        assert!(a.editor.is_none());
+        assert!(a.editor.is_some());
+        assert!(!a.editor.as_ref().unwrap().dirty());
         assert_eq!(
             a.doc
                 .device(crate::document::reference_unit("DL241"))

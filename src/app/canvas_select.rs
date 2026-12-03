@@ -77,30 +77,50 @@ impl App {
         };
         if self.view == View::Rear {
             return self
-                .rear_traces()
-                .into_iter()
+                .rear_geometry()
+                .paths
+                .iter()
                 .map(|path| (path.id, distance(&path.points)))
                 .filter(|(_, d)| *d <= 5.)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(id, _)| id);
         }
-        let camera = self.front_camera;
-        self.doc
-            .cables
-            .iter()
-            .filter(|(_, c)| c.is_front())
-            .map(|(&id, c)| {
-                (
-                    id,
-                    distance(&[
-                        camera.screen(self.front_layout.anchor(&c.a)),
-                        camera.screen(self.front_layout.anchor(&c.b)),
-                    ]),
-                )
-            })
+        self.front_paths()
+            .map(|path| (path.id, distance(&path.points)))
             .filter(|(_, d)| *d <= 5.)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
+    }
+
+    pub(super) fn cycle_rear_cable_at(&self, at: P, closest: u32) -> u32 {
+        let Selection::Cable(selected) = self.sel else {
+            return closest;
+        };
+        let geometry = self.rear_geometry();
+        let distance = |path: &super::rear_geometry::RearTrace| {
+            path.nearest(at, false).map_or(f64::INFINITY, |p| p.2)
+        };
+        let limit = geometry
+            .paths
+            .iter()
+            .filter(|path| path.id == closest)
+            .map(distance)
+            .reduce(f64::min)
+            .unwrap_or(0.)
+            + 1.;
+        let hits = || {
+            geometry
+                .paths
+                .iter()
+                .filter(|path| distance(path) <= limit.min(5.))
+        };
+        if !hits().any(|path| path.id == selected) {
+            return closest;
+        }
+        hits()
+            .find(|path| path.id > selected)
+            .or_else(|| hits().next())
+            .map_or(closest, |path| path.id)
     }
 
     pub(crate) fn finish_canvas_box(&mut self, screen: Rect, toggle: bool) {
@@ -114,8 +134,10 @@ impl App {
             let hits: BTreeSet<_> = layout
                 .blocks
                 .iter()
-                .filter(|(_, block)| {
-                    world.contains(block.pos) && world.contains(block.pos + block.size)
+                .filter(|(unit, block)| {
+                    self.folded_owner(**unit).is_none()
+                        && world.contains(block.pos)
+                        && world.contains(block.pos + block.size)
                 })
                 .map(|(&id, _)| id)
                 .collect();
@@ -135,7 +157,9 @@ impl App {
         }
         let mut pins: BTreeSet<_> = layout
             .blocks
-            .values()
+            .iter()
+            .filter(|(u, _)| self.view == View::Front || self.folded_owner(**u).is_none())
+            .map(|(_, block)| block)
             .filter(|block| block.ports_visible(&camera))
             .flat_map(|block| {
                 block
@@ -163,32 +187,16 @@ impl App {
                 .any(|line| screen.intersects_segment(line[0], line[1]))
         };
         let cables = if self.view == View::Rear {
-            let mut ids: BTreeSet<_> = self
-                .rear_traces()
-                .into_iter()
+            self.rear_geometry()
+                .paths
+                .iter()
                 .filter(|path| crosses(&path.points))
                 .map(|path| path.id)
-                .collect();
-            if self.show_rear_links {
-                for (pair, at) in self.rear_badges() {
-                    if screen.contains(at) {
-                        ids.extend(&self.rear_links[&pair]);
-                    }
-                }
-            }
-            ids
+                .collect()
         } else {
-            self.doc
-                .cables
-                .iter()
-                .filter(|(_, c)| {
-                    c.is_front()
-                        && crosses(&[
-                            camera.screen(layout.anchor(&c.a)),
-                            camera.screen(layout.anchor(&c.b)),
-                        ])
-                })
-                .map(|(&id, _)| id)
+            self.front_paths()
+                .filter(|path| crosses(&path.points))
+                .map(|path| path.id)
                 .collect()
         };
         self.set_cables(cables, toggle);

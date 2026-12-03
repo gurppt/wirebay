@@ -26,7 +26,7 @@ pub enum Role {
     Insert,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Socket {
     pub group: String,
     pub id: String,
@@ -70,7 +70,7 @@ impl Socket {
         ConnectorKind::from_name(&self.connector)
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Definition {
     #[serde(default)]
     pub last_socket_serial: u32,
@@ -618,34 +618,76 @@ impl Document {
             return Err("Conserver la face du cordon");
         }
         if let Some(id) = self.attached(from) {
-            let c = &self.cables[&id];
-            let termination = c.termination_at(from).unwrap();
-            if from == to {
-                return Err("Prise d'origine");
+            if from != to && self.occupied(to) {
+                return Err("Prise occupee");
             }
-            if c.insert_y.is_some() {
-                if c.ends().any(|e| e == to) || self.occupied(to) {
-                    return Err("Prise occupee");
-                }
-                let position = if &c.a == from {
-                    InsertTerminal::Insert
-                } else if &c.b == from {
-                    InsertTerminal::Send
-                } else {
-                    InsertTerminal::Return
-                };
-                self.validate_insert_terminal(to, position)?;
-            } else {
-                let other = if c.a == *from { &c.b } else { &c.a };
-                self.validate_link(other, to, Some(id))?;
-            }
-            if !termination.fits(self.socket(to).unwrap()) {
-                return Err("Fiche differente");
-            }
-            Ok(())
+            self.validate_repatch_shape(&self.cables[&id], from, to)
         } else {
             self.validate_link(from, to, None)
         }
+    }
+
+    fn validate_repatch_shape(
+        &self,
+        cable: &Cable,
+        from: &End,
+        to: &End,
+    ) -> Result<(), &'static str> {
+        if from.is_front() != to.is_front() {
+            return Err("Conserver la face du cordon");
+        }
+        if from == to {
+            return Err("Prise d'origine");
+        }
+        if cable.insert_y.is_some() {
+            let position = if &cable.a == from {
+                InsertTerminal::Insert
+            } else if &cable.b == from {
+                InsertTerminal::Send
+            } else {
+                InsertTerminal::Return
+            };
+            self.validate_insert_terminal(to, position)?;
+        } else {
+            let other = if cable.a == *from { &cable.b } else { &cable.a };
+            self.validate_link_shape(other, to)?;
+        }
+        if !cable
+            .termination_at(from)
+            .unwrap()
+            .fits(self.socket(to).unwrap())
+        {
+            return Err("Fiche differente");
+        }
+        Ok(())
+    }
+
+    pub fn repatch_ordered(&mut self, moves: &[(End, End)]) -> Result<Vec<u32>, &'static str> {
+        use std::collections::BTreeSet;
+
+        let current = self.cabled_ports();
+        let sources: BTreeSet<_> = moves.iter().map(|(from, _)| from).collect();
+        let mut ids = BTreeSet::new();
+        let mut dests = BTreeSet::new();
+        let mut plan = Vec::with_capacity(moves.len());
+        for (from, to) in moves {
+            let id = current.attached(from).ok_or("Cordon absent")?;
+            if !ids.insert(id) || !dests.insert(to) {
+                return Err("Prise ou cordon répété dans le déplacement");
+            }
+            if current.occupied(to) && !sources.contains(to) {
+                return Err("Prise occupée");
+            }
+            self.validate_repatch_shape(&self.cables[&id], from, to)?;
+            plan.push(id);
+        }
+        for ((from, to), id) in moves.iter().zip(&plan) {
+            self.cables
+                .get_mut(id)
+                .unwrap()
+                .replace_end(from, to.clone());
+        }
+        Ok(plan)
     }
     pub fn drop_end(&mut self, from: &End, to: End) -> Result<u32, &'static str> {
         self.validate_drop(from, &to)?;

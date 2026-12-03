@@ -15,6 +15,7 @@ pub enum Field {
     InstanceName,
     RenameInstance,
     LibraryKey,
+    Condition,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditorTab {
@@ -22,6 +23,30 @@ pub enum EditorTab {
     Connectors,
     Routing,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorConfirm {
+    Close,
+    Reload,
+}
+
+pub const MODEL_ACTIONS: [&str; 5] = [
+    "Recharger",
+    "Enregistrer",
+    "Enregistrer sous…",
+    "Appliquer",
+    "Installer",
+];
+
+pub fn model_button(width: i32, height: i32, index: usize) -> crate::layout::Viewport {
+    let bw = (width - 32) / 5;
+    crate::layout::Viewport {
+        x: 12 + index as i32 * (bw + 2),
+        y: height - 70,
+        width: bw,
+        height: 28,
+    }
+}
+
 pub fn preview_bounds(width: i32, height: i32) -> crate::layout::Viewport {
     let x = width * 62 / 100;
     crate::layout::Viewport {
@@ -55,6 +80,9 @@ pub struct Editor {
     pub target: Option<UnitId>,
     pub library_key: String,
     pub draft: Definition,
+    baseline: Definition,
+    applied_color: Option<usize>,
+    confirmation: Option<EditorConfirm>,
     pub color: Option<usize>,
     pub index: usize,
     pub selected: std::collections::BTreeSet<usize>,
@@ -78,6 +106,9 @@ impl Editor {
             series_tools: false,
             target,
             library_key,
+            baseline: draft.clone(),
+            applied_color: None,
+            confirmation: None,
             draft,
             color: None,
             relations: None,
@@ -90,6 +121,17 @@ impl Editor {
             role: Role::Input,
             connector: 0,
             notice: "Choisir une prise ou ajouter une serie.".into(),
+        }
+    }
+    pub fn dirty(&self) -> bool {
+        self.draft != self.baseline || self.target.is_some() && self.color != self.applied_color
+    }
+    fn reset_rows(&mut self) {
+        self.index = 0;
+        self.selected = (0..self.draft.sockets.len().min(1)).collect();
+        self.scroll = 0;
+        if let Some(routes) = &mut self.relations {
+            *routes = Default::default();
         }
     }
     pub fn rows(height: i32) -> usize {
@@ -111,13 +153,21 @@ impl Editor {
             Field::Count => self.count.to_string(),
             Field::InstanceName | Field::RenameInstance => String::new(),
             Field::LibraryKey => self.draft.name.clone(),
+            Field::Condition => self
+                .relations
+                .as_ref()
+                .map(|r| r.condition.clone())
+                .unwrap_or_default(),
         };
         self.field = Some(field);
         self.notice = "Saisir le texte. Ctrl+A efface, Entree accepte, Echap annule.".into();
     }
     fn finish_field(&mut self) {
+        if self.field.is_none() {
+            return;
+        }
         let value = self.input.trim();
-        if value.is_empty() {
+        if value.is_empty() && self.field != Some(Field::Condition) {
             self.notice = "Valeur vide".into();
             return;
         }
@@ -146,6 +196,11 @@ impl Editor {
                 }
             },
             Some(Field::InstanceName | Field::RenameInstance | Field::LibraryKey) => return,
+            Some(Field::Condition) => {
+                if let Some(routes) = &mut self.relations {
+                    routes.condition = value.into();
+                }
+            }
             None => (),
         }
         self.field = None;
@@ -177,10 +232,123 @@ impl Editor {
 }
 pub const BUTTON_H: i32 = 27;
 impl App {
+    fn editor_action(&mut self, action: usize) {
+        let Some(mut ed) = self.editor.take() else {
+            return;
+        };
+        match action {
+            0 => {
+                if ed.dirty() && ed.confirmation != Some(EditorConfirm::Reload) {
+                    ed.confirmation = Some(EditorConfirm::Reload);
+                    ed.notice =
+                        "Brouillon modifié / Cliquer à nouveau sur Recharger pour l’écarter".into();
+                    self.editor = Some(ed);
+                    return;
+                }
+                let loaded = library::path(&ed.library_key)
+                    .and_then(|path| library::load(&path, &ed.library_key))
+                    .or_else(|error| {
+                        if library::path(&ed.library_key).is_ok_and(|path| path.exists()) {
+                            return Err(error);
+                        }
+                        self.doc
+                            .device(ed.target.ok_or(error.clone())?)
+                            .cloned()
+                            .ok_or(error)
+                    });
+                match loaded {
+                    Ok(model) => {
+                        ed.baseline = model.clone();
+                        ed.draft = model;
+                        ed.color = ed.applied_color;
+                        ed.reset_rows();
+                        ed.notice = "Définition rechargée".into();
+                    }
+                    Err(error) => ed.notice = error,
+                }
+            }
+            1 if !ed.library_key.is_empty() => {
+                let saved = library::path(&ed.library_key).and_then(|path| {
+                    if path.exists() {
+                        library::load(&path, &ed.library_key)?;
+                        library::save(&path, &ed.library_key, &ed.draft)
+                    } else {
+                        library::create_model(&path, &ed.library_key, &ed.draft)
+                    }
+                });
+                match saved {
+                    Ok(()) => {
+                        ed.baseline = ed.draft.clone();
+                        ed.notice = "Modèle enregistré / Appliquer pour modifier le studio".into();
+                    }
+                    Err(error) => ed.notice = error,
+                }
+            }
+            1 | 2 => {
+                ed.start(Field::LibraryKey);
+                ed.input = if ed.library_key.is_empty() {
+                    ed.draft.name.clone()
+                } else {
+                    format!("{} copie", ed.library_key)
+                };
+            }
+            3 => {
+                let result = ed
+                    .target
+                    .ok_or_else(|| "Installer un exemplaire pour appliquer ce brouillon".to_owned())
+                    .and_then(|unit| self.apply_hardware(unit, ed.draft.clone(), ed.color));
+                match result {
+                    Ok(()) => {
+                        ed.baseline = ed.draft.clone();
+                        ed.applied_color = ed.color;
+                        ed.notice =
+                            "Instance mise à jour / Enregistrer l’installation pour la conserver"
+                                .into();
+                    }
+                    Err(error) => ed.notice = error,
+                }
+            }
+            4 => {
+                ed.start(Field::InstanceName);
+                ed.input = format!("{} {}", ed.draft.name, self.doc.count() + 1);
+            }
+            _ => (),
+        }
+        ed.confirmation = None;
+        self.editor = Some(ed);
+    }
+
+    fn close_editor(&mut self) {
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        if ed.dirty() && ed.confirmation != Some(EditorConfirm::Close) {
+            ed.confirmation = Some(EditorConfirm::Close);
+            ed.notice = "Brouillon modifié / Fermer de nouveau pour ignorer les changements".into();
+        } else {
+            self.editor = None;
+        }
+    }
+
     pub fn editor_key(&mut self, sym: u32, ctrl: bool) {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
+        if sym != 0xff1b {
+            ed.confirmation = None;
+        }
+        if ctrl && sym == b'z' as u32 && ed.field.is_none() {
+            if let Some(routes) = &mut ed.relations {
+                if let Some(previous) = routes.undo.pop() {
+                    ed.draft.relations = previous;
+                    routes.selected = None;
+                    routes.from = None;
+                    routes.to = None;
+                    ed.notice = "Dernière modification du routage annulée".into();
+                }
+            }
+            return;
+        }
         if let Some(r) = ed
             .relations
             .as_mut()
@@ -199,17 +367,14 @@ impl App {
             }
         } else if ed.field == Some(Field::LibraryKey) && matches!(sym, 0xff0d | 0xff8d) {
             let key = ed.input.trim();
-            let result = library::path(key).and_then(|path| {
-                if path.exists() && key != ed.library_key {
-                    return Err("Nom deja utilise. Choisir un autre nom.".into());
-                }
-                library::save(&path, key, &ed.draft)
-            });
+            let result =
+                library::path(key).and_then(|path| library::create_model(&path, key, &ed.draft));
             match result {
                 Ok(()) => {
                     ed.library_key = key.into();
                     ed.field = None;
-                    ed.notice = "Copie enregistree".into();
+                    ed.baseline = ed.draft.clone();
+                    ed.notice = "Copie enregistrée".into();
                 }
                 Err(error) => ed.notice = error,
             }
@@ -222,13 +387,16 @@ impl App {
                     if let Some(color) = ed.color {
                         self.module_colors.insert(u, color);
                     }
-                    self.editor = None;
+                    ed.field = None;
+                    ed.baseline = ed.draft.clone();
+                    ed.applied_color = ed.color;
+                    ed.notice = "Module installé dans le studio".into();
                     self.place_unit(u);
                 }
                 Err(message) => ed.notice = message,
             }
         } else if !ed.key(sym, ctrl) && sym == 0xff1b {
-            self.editor = None;
+            self.close_editor();
         }
     }
     pub fn open_editor(&mut self) {
@@ -244,6 +412,7 @@ impl App {
                     instance.definition.clone(),
                 );
                 editor.color = self.module_colors.get(&u).copied();
+                editor.applied_color = editor.color;
                 self.editor = Some(editor);
                 return;
             }
@@ -255,7 +424,16 @@ impl App {
         ed: &Editor,
     ) -> (crate::layout::Block, crate::layout::Camera) {
         use crate::layout::{p, Block, Camera};
-        let area = preview_bounds(self.width, self.height);
+        let area = if ed.tab == EditorTab::Routing {
+            crate::layout::Viewport {
+                x: self.width * 38 / 100,
+                y: 82,
+                width: self.width * 62 / 100 - 227,
+                height: self.height - 166,
+            }
+        } else {
+            preview_bounds(self.width, self.height)
+        };
         let unit = ed.target.unwrap_or(UnitId(0));
         let horizontal = ed
             .target
@@ -275,22 +453,87 @@ impl App {
         (block, camera)
     }
 
-    pub(crate) fn release_editor_route(&mut self, at: crate::layout::P) {
-        let graph = crate::relations::RelationEditor::graph_area(self.width, self.height);
-        if let Some(ed) = self.editor.as_mut() {
-            if let Some(routes) = ed.relations.as_mut() {
-                let dragged = std::mem::take(&mut routes.drag_from);
-                if dragged && graph.contains(at) {
-                    if let Err(error) = routes.graph_pick(&mut ed.draft, graph, at, true) {
-                        ed.notice = error;
-                    }
+    fn editor_route_at(&self, at: crate::layout::P) -> Option<(String, Role)> {
+        let ed = self.editor.as_ref()?;
+        let (block, camera) = self.editor_preview(ed);
+        if !camera.viewport.contains(at) {
+            return None;
+        }
+        block
+            .pins
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pin)| {
+                let socket = &ed.draft.sockets[index];
+                if !matches!(socket.role, Role::Input | Role::Output) {
+                    return None;
                 }
+                let delta = camera.screen(pin.offset) - at;
+                let distance = delta.x.hypot(delta.y);
+                (distance <= 8.).then_some((socket, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(socket, _)| (socket.id.clone(), socket.role))
+    }
+
+    fn pick_editor_route(&mut self, at: crate::layout::P, release: bool) {
+        let port = self.editor_route_at(at);
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(routes) = &mut ed.relations else {
+            return;
+        };
+        if release && !std::mem::take(&mut routes.drag_from) {
+            return;
+        }
+        if let Some((id, role)) = port {
+            let before = ed.draft.relations.len();
+            match routes.pick_port(&mut ed.draft, &id, role, release) {
+                Ok(()) if ed.draft.relations.len() != before => {
+                    ed.notice =
+                        "Chemin ajouté / Appliquer au studio ou Enregistrer le modèle".into()
+                }
+                Ok(()) => (),
+                Err(error) => ed.notice = error,
             }
+        }
+    }
+
+    pub(crate) fn release_editor_route(&mut self, at: crate::layout::P) {
+        if self
+            .editor
+            .as_ref()
+            .and_then(|ed| ed.relations.as_ref())
+            .is_some_and(|routes| routes.drag_from)
+        {
+            self.pick_editor_route(at, true);
         }
     }
 
     pub fn editor_press(&mut self, button: u8, x: i32, y: i32, shift: bool, ctrl: bool) {
         let at = crate::layout::p(f64::from(x), f64::from(y));
+        if button == 1 {
+            if y < 38 && x >= self.width - 100 {
+                self.close_editor();
+                return;
+            }
+            if let Some(index) = (0..MODEL_ACTIONS.len())
+                .find(|&index| model_button(self.width, self.height, index).contains(at))
+            {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.finish_field();
+                    if ed.field.is_some() {
+                        return;
+                    }
+                }
+                self.editor_action(index);
+                return;
+            }
+        }
+        if let Some(ed) = self.editor.as_mut() {
+            ed.confirmation = None;
+        }
         if button == 1 && preview_bounds(self.width, self.height).contains(at) {
             if let Some(ed) = self
                 .editor
@@ -325,36 +568,22 @@ impl App {
                 return;
             }
         }
+        if button == 1
+            && self.editor.as_ref().is_some_and(|ed| {
+                ed.field.is_none()
+                    && ed
+                        .relations
+                        .as_ref()
+                        .is_some_and(|r| r.page == crate::relations::RelationPage::List)
+                    && self.editor_preview(ed).1.viewport.contains(at)
+            })
+        {
+            self.pick_editor_route(at, false);
+            return;
+        }
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
-        let graph = crate::relations::RelationEditor::graph_area(self.width, self.height);
-        let at = crate::layout::p(f64::from(x), f64::from(y));
-        if let Some(r) = ed.relations.as_mut().filter(|r| {
-            r.page == crate::relations::RelationPage::List
-                && graph.width >= 228
-                && graph.contains(at)
-        }) {
-            if button == 1 {
-                if let Err(error) = r.graph_pick(&mut ed.draft, graph, at, false) {
-                    ed.notice = error;
-                }
-            } else if matches!(button, 4 | 5) {
-                let side = usize::from(at.x > f64::from(graph.x + graph.width / 2));
-                let role = if side == 0 { Role::Input } else { Role::Output };
-                let limit = ed
-                    .draft
-                    .sockets
-                    .iter()
-                    .filter(|socket| socket.role == role)
-                    .count()
-                    .saturating_sub(1);
-                r.graph_offset[side] = r.graph_offset[side]
-                    .saturating_add_signed(if button == 4 { -3 } else { 3 })
-                    .min(limit);
-            }
-            return;
-        }
         let rows = if ed.relations.is_some() {
             Editor::rows(self.height)
         } else {
@@ -381,10 +610,6 @@ impl App {
         if button != 1 {
             return;
         }
-        if y < 38 && x >= self.width - 100 {
-            self.editor = None;
-            return;
-        }
         if ed.field.is_some() {
             ed.finish_field();
             if ed.field.is_some() {
@@ -408,58 +633,9 @@ impl App {
                 ed.start(Field::Name);
                 return;
             }
-            let action_y = self.height - 70;
-            if (action_y..action_y + 28).contains(&y) {
-                let index = (x - 12).max(0) / ((self.width - 32) / 5 + 2);
-                match index {
-                    0 => match library::path(&ed.library_key)
-                        .and_then(|p| library::load(&p, &ed.library_key))
-                    {
-                        Ok(d) => {
-                            ed.draft = d;
-                            ed.notice = "Copie locale rechargee".into();
-                        }
-                        Err(e) => ed.notice = e,
-                    },
-                    1 if ed.library_key.is_empty() => ed.start(Field::LibraryKey),
-                    1 => match library::path(&ed.library_key)
-                        .and_then(|p| library::save(&p, &ed.library_key, &ed.draft))
-                    {
-                        Ok(()) => ed.notice = "Modele enregistre".into(),
-                        Err(e) => ed.notice = e,
-                    },
-                    2 => ed.start(Field::LibraryKey),
-                    3 => {
-                        let Some(u) = ed.target else {
-                            ed.notice =
-                                "Ce brouillon n'est pas encore une instance du studio".into();
-                            return;
-                        };
-                        if self.history.compatible(&self.doc, u, &ed.draft)
-                            && self.doc.apply_definition(u, ed.draft.clone()).is_ok()
-                        {
-                            if let Some(color) = ed.color {
-                                self.module_colors.insert(u, color);
-                            }
-                            self.layout.rebuild_device(&self.doc, u);
-                            self.editor = None;
-                            self.refresh_signal();
-                            self.focus(u);
-                        } else {
-                            ed.notice =
-                                "Definition incompatible avec le cablage ou l'historique".into();
-                        }
-                    }
-                    4 => {
-                        ed.start(Field::InstanceName);
-                        ed.input = format!("{} {}", ed.draft.name, self.doc.count() + 1);
-                    }
-                    _ => (),
-                }
-            }
             return;
         }
-        if y < LIST_Y {
+        if y < LIST_Y || y >= self.height - 72 {
             return;
         }
         if let Some(r) = &mut ed.relations {
@@ -471,14 +647,14 @@ impl App {
             } else {
                 let n = ((y - LIST_Y) / BUTTON_H) as usize;
                 if n == 8 {
+                    let before = ed.draft.relations.clone();
                     ed.notice = r
                         .generate_defaults(&mut ed.draft)
                         .err()
                         .unwrap_or_else(|| "Routes principales ajoutées au brouillon".into());
+                    r.remember(before, &ed.draft);
                 } else if n == 5 {
-                    ed.tab = EditorTab::Connectors;
-                    ed.relations = None;
-                    ed.notice = "Editeur de ports".into();
+                    ed.start(Field::Condition);
                 } else {
                     ed.notice = r
                         .action(&mut ed.draft, n)
@@ -560,4 +736,83 @@ impl App {
             _ => (),
         }
     }
+}
+
+#[test]
+fn graph_edit_applies_to_running_split_and_survives_reload() {
+    use crate::{
+        commands::Command,
+        document::{Document, End, NormalMode},
+        instance::Instrument,
+    };
+    use wirebay::simulation::{simulate, Terminal};
+
+    let mut doc = Document::empty();
+    let bay = doc.install_patchbay(4).unwrap();
+    let model = Document::reference_hardware().remove("DL241").unwrap();
+    let drawmer = doc.install("DL241", "Drawmer".into(), model).unwrap();
+    let source = doc
+        .install_source(Instrument::Synth, "Synth".into(), true)
+        .unwrap();
+    let port = |socket| End::new(bay, socket);
+    let output = End::new(source, "front-user-1");
+    let input = End::new(drawmer, "in1");
+    let dest = port("rear-bottom-3");
+    for (a, b) in [
+        (output.clone(), port("front-bottom-1")),
+        (port("rear-bottom-1"), input.clone()),
+        (End::new(drawmer, "out1"), port("rear-top-2")),
+        (port("front-top-2"), port("front-bottom-3")),
+    ] {
+        doc.connect(a, b).unwrap();
+    }
+    for pair in 1..=4 {
+        doc.set_normal_mode(bay, pair, Some(NormalMode::Thru));
+    }
+    let mut app = App::with_document(1024, 600, doc);
+    app.execute(Command::SplitSide);
+    app.focus(drawmer);
+    app.signal_sources.push(Terminal::jack(output));
+    app.execute(Command::ToggleSignal);
+    assert!(app
+        .signal_at(&input)
+        .is_some_and(|s| s.confirmed.contains(&0)));
+    assert!(app.signal_at(&dest).is_none_or(|s| s.confirmed.is_empty()));
+    app.execute(Command::EditRouting);
+    let (b, c) = app.editor_preview(app.editor.as_ref().unwrap());
+    let pin = |name| c.screen(b.pins.iter().find(|p| p.end.socket == name).unwrap().offset);
+    let from = pin("in1");
+    let to = pin("out1");
+    app.editor_press(
+        1,
+        from.x.round() as i32,
+        from.y.round() as i32,
+        false,
+        false,
+    );
+    app.release_editor_route(to);
+    let camera = app.camera;
+    let apply = model_button(1024, 600, 3);
+    app.editor_press(1, apply.x + 5, apply.y + 5, false, false);
+    assert!(app.editor.is_some());
+    assert_eq!(app.camera.origin, camera.origin);
+    assert_eq!(app.camera.zoom, camera.zoom);
+    assert!(app
+        .signal_at(&dest)
+        .is_some_and(|s| s.confirmed.contains(&0)));
+    let file = std::env::temp_dir().join(format!("wirebay-a05-route-{}.json", std::process::id()));
+    app.project().save(&file, true).unwrap();
+    let project = wirebay::document::project::Project::load(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(project.document.cables, app.doc.cables);
+    assert!(simulate(&project.document, &project.sources)
+        .at(&Terminal::jack(dest.clone()))
+        .is_some_and(|s| s.confirmed.contains(&0)));
+    app.editor_key(0xff1b, false);
+    app.undo(false);
+    assert!(app.signal_at(&dest).is_none_or(|s| s.confirmed.is_empty()));
+    app.undo(true);
+    assert!(app
+        .signal_at(&dest)
+        .is_some_and(|s| s.confirmed.contains(&0)));
 }

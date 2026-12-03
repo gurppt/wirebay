@@ -10,7 +10,10 @@ use wirebay::simulation::{simulate_with_flow, Contact, Signal, Terminal};
 impl App {
     pub(crate) fn animation_visible(&self) -> bool {
         self.animate_signal
-            && (self.view == View::Front || self.split.is_some())
+            && self.relation_picker.is_none()
+            && self.menu.is_none()
+            && self.context_menu.is_none()
+            && self.cable_context.is_none()
             && self.matrix.is_none()
             && self.source_picker.is_none()
             && self.preferences_dialog.is_none()
@@ -28,19 +31,86 @@ impl App {
             && self.editor.is_none()
             && self.about.is_none()
             && self.signal.as_ref().is_some_and(|simulation| {
-                let camera = self.front_camera;
-                let area = camera.viewport;
-                simulation.front_flows().any(|(id, _)| {
-                    let cable = &self.doc.cables[&id];
-                    let a = camera.screen(self.front_layout.anchor(&cable.a));
-                    let b = camera.screen(self.front_layout.anchor(&cable.b));
-                    a.x.max(b.x) >= f64::from(area.x)
-                        && a.y.max(b.y) >= f64::from(area.y)
-                        && a.x.min(b.x) < f64::from(area.right())
-                        && a.y.min(b.y) < f64::from(area.bottom())
-                        && (b.x - a.x).hypot(b.y - a.y) >= 12.
-                })
+                if self.signal_sources.iter().any(|source| {
+                    let face = if source.end.is_front() {
+                        View::Front
+                    } else {
+                        View::Rear
+                    };
+                    let camera = self.camera_for(face);
+                    (face == self.view || self.split.is_some())
+                        && (face == View::Front || self.folded_owner(source.end.unit).is_none())
+                        && simulation.is_active_source(source)
+                        && self
+                            .layout_for(face)
+                            .blocks
+                            .get(&source.end.unit)
+                            .is_some_and(|block| block.ports_visible(camera))
+                        && camera
+                            .viewport
+                            .contains(camera.screen(self.layout_for(face).anchor(&source.end)))
+                }) {
+                    return true;
+                }
+                let visible = |face, points: &[P]| {
+                    let area = self.camera_for(face).viewport;
+                    let bounds = crate::selection::Rect {
+                        a: crate::layout::p(area.x.into(), area.y.into()),
+                        b: crate::layout::p(area.right().into(), area.bottom().into()),
+                    };
+                    let mut length = 0.;
+                    let mut intersects = false;
+                    for line in points.windows(2) {
+                        let d = line[1] - line[0];
+                        length += d.x.hypot(d.y);
+                        intersects |= bounds.intersects_segment(line[0], line[1]);
+                    }
+                    intersects && length >= 12.
+                };
+                if (self.view == View::Front || self.split.is_some())
+                    && self.front_paths().any(|path| {
+                        simulation.front_flows_from_a(path.id).is_some()
+                            && visible(View::Front, &path.points)
+                    })
+                {
+                    return true;
+                }
+                (self.view == View::Rear || self.split.is_some())
+                    && (self.rear_geometry().paths.iter().any(|path| {
+                        simulation.rear_flows_from_a(path.id).is_some()
+                            && visible(View::Rear, &path.points)
+                    }) || self.show_rear_links
+                        && self.rear_badges().iter().any(|(pair, _)| {
+                            let (a, b, _) = self.rear_line(*pair);
+                            !self.open_relations.contains(pair)
+                                && visible(View::Rear, &[a, b])
+                                && self.aggregate_flow(*pair).is_some()
+                        }))
             })
+    }
+
+    pub(crate) fn aggregate_flow(&self, pair: super::DevicePair) -> Option<(bool, Vec<usize>)> {
+        let sim = self.signal.as_ref()?;
+        let mut direction = None;
+        let mut sources = Vec::new();
+        for &id in &self.rear_links[&pair] {
+            let cable = &self.doc.cables[&id];
+            let Some(signal) = self.rear_cable_signal(pair, cable) else {
+                continue;
+            };
+            let from_a = sim.rear_flows_from_a(id)?;
+            let forward = from_a == (cable.a.unit == pair.0);
+            if direction.is_some_and(|prior| prior != forward) {
+                return None;
+            }
+            direction = Some(forward);
+            for &source in &signal.confirmed {
+                if sources.len() < 3 && !sources.contains(&source) {
+                    sources.push(source);
+                }
+            }
+        }
+        direction.map(|forward| (forward, sources))
     }
 
     pub(super) fn toggle_animation(&mut self) {
@@ -93,7 +163,7 @@ impl App {
 
     pub fn source_picker_bounds(&self) -> Viewport {
         let width = self.width.saturating_sub(24).clamp(1, 298);
-        let height = 166;
+        let height = 34 + Instrument::ALL.len() as i32 * 22;
         Viewport {
             x: (self.width - width) / 2,
             y: (self.height - height) / 2,
@@ -119,11 +189,12 @@ impl App {
 
     pub(super) fn source_key(&mut self, chord: Chord) {
         let index = self.source_picker.unwrap();
+        let count = Instrument::ALL.len();
         match chord.key() {
             ESC => self.source_picker = None,
             ENTER => self.add_instrument(Instrument::ALL[index]),
-            0xff52 => self.source_picker = Some((index + 5) % 6),
-            0xff54 => self.source_picker = Some((index + 1) % 6),
+            0xff52 => self.source_picker = Some((index + count - 1) % count),
+            0xff54 => self.source_picker = Some((index + 1) % count),
             _ => (),
         }
     }
@@ -220,6 +291,31 @@ impl App {
 mod tests {
     use super::*;
     use crate::document::Document;
+
+    #[test]
+    fn stereo_and_typed_source_presets_reopen_with_the_same_ports() {
+        let mut app = App::with_document(1024, 600, Document::empty());
+        app.show(View::Rear);
+        app.execute(crate::commands::Command::AddStereoSource);
+        let stereo = app.doc.units().next().unwrap();
+        assert_eq!(app.signal_sources.len(), 2);
+        app.add_instrument(Instrument::Mic);
+        let microphone = app.doc.units().last().unwrap();
+        let file = std::env::temp_dir().join(format!(
+            "wirebay-stereo-source-{}.wirebay.json",
+            std::process::id()
+        ));
+        use wirebay::document::project::Project;
+        app.project().save(&file, true).unwrap();
+        let project = Project::load(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(project.sources, app.signal_sources);
+        assert_eq!(project.document.device(stereo).unwrap().sockets.len(), 2);
+        assert_eq!(
+            project.document.device(microphone).unwrap().sockets[0].connector_kind(),
+            crate::document::ConnectorKind::XlrMale,
+        );
+    }
 
     #[test]
     fn four_outputs_on_front_survive_undo_preset_and_saved_project() {
