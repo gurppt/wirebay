@@ -3,13 +3,20 @@ use std::collections::BTreeSet;
 
 impl Definition {
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_ports(false)
+    }
+
+    pub(super) fn validate_ports(&self, source_front: bool) -> Result<(), String> {
         let text = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
         if !text(&self.name) {
             return Err("Nom de modele vide ou non affichable".into());
         }
         let mut ids = BTreeSet::new();
         for p in &self.sockets {
-            if !text(&p.id) || !p.id.is_ascii() || p.id.starts_with("front-") || !ids.insert(&p.id)
+            if !text(&p.id)
+                || !p.id.is_ascii()
+                || p.id.starts_with("front-") != source_front
+                || !ids.insert(&p.id)
             {
                 return Err("Identifiant de prise invalide ou duplique".into());
             }

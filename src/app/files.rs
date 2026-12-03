@@ -324,12 +324,22 @@ impl App {
                 "Câblage exporté"
             }
             Action::Stikbay(unit) => {
-                self.doc.save_stikbay(unit, path, replace, |peer| {
-                    self.module_colors
-                        .get(&peer)
-                        .map(|&index| crate::render::MODULE_COLORS[index])
-                })?;
-                "Étiquettes exportées"
+                self.doc.save_stikbay(
+                    unit,
+                    path,
+                    replace,
+                    |peer| Some(self.preferences.devices[self.module_color_index(peer)]),
+                    |color| match color {
+                        crate::document::PatchColor::Palette(n) => self
+                            .preferences
+                            .labels
+                            .get(n as usize)
+                            .copied()
+                            .unwrap_or_else(|| color.rgb()),
+                        _ => color.rgb(),
+                    },
+                )?;
+                "Étiquettes Stikbay exportées"
             }
             _ => return self.write_file(path, replace),
         };
@@ -370,6 +380,7 @@ impl App {
         let mut next = Self::from_project(self.width, self.height, path, project);
         next.animate_signal = self.animate_signal;
         next.keymap = std::mem::take(&mut self.keymap);
+        next.preferences = std::mem::take(&mut self.preferences);
         next.keymap_error = self.keymap_error.take();
         *self = next;
     }

@@ -52,7 +52,7 @@ impl App {
         if self.drag.is_some() {
             return false;
         }
-        let device = matches!(self.sel, Selection::Unit(unit) if !self.doc.is_bay(unit) && self.view == View::Rear);
+        let device = matches!(self.sel, Selection::Unit(unit) if !self.doc.is_bay(unit) && self.doc.instrument(unit).is_none() && self.view == View::Rear);
         match command {
             Undo => self.history.can_step(false),
             Redo => self.history.can_step(true),
@@ -67,17 +67,30 @@ impl App {
             CableProps | CableColor1 | CableColor2 | CableColor3 | CableColor4 => {
                 matches!(self.sel, Selection::Cable(_) | Selection::Group(_))
             }
-            EditRouting | Duplicate | SaveModel => device,
+            EditRouting | Duplicate => device,
+            SaveModel => {
+                device || matches!(self.sel, Selection::Unit(unit) if self.doc.is_bay(unit))
+            }
             EditPatchLabel => self.label_port().is_some(),
             ExportStikbay => matches!(self.sel, Selection::Unit(unit) if self.doc.is_bay(unit)),
-            RenameModule => matches!(self.sel, Selection::Unit(_)),
-            EditModule => !matches!(self.sel, Selection::Unit(unit) if self.doc.is_bay(unit)),
+            RenameModule => {
+                matches!(self.sel, Selection::Unit(unit) if self.doc.instrument(unit).is_none())
+            }
+            EditModule => {
+                !matches!(self.sel, Selection::Unit(unit) if self.doc.instrument(unit).is_some())
+            }
+            CycleColor if matches!(self.sel, Selection::Cable(_) | Selection::Group(_)) => true,
             CycleColor | Rotate => {
                 self.view == View::Rear && matches!(self.sel, Selection::Unit(_))
             }
             InsertY => self.view == View::Rear,
             ToggleLinks => self.view == View::Rear,
-            ConnectTo => self.connection_source().is_some() && self.insert_y.is_none(),
+            ConnectTo => {
+                (self.matrix.is_some()
+                    || matches!(self.sel, Selection::Ports(_))
+                    || self.connection_source().is_some())
+                    && self.insert_y.is_none()
+            }
             CommitRange => self.range_start.is_some() && !self.range_targets.is_empty(),
             RangePolicy => matches!(self.sel, Selection::Ports(_)),
             ToggleSignalSource => self.signal_candidate().is_some(),
@@ -95,7 +108,7 @@ impl App {
         }
     }
 
-    pub(super) fn execute(&mut self, command: Command) {
+    pub(crate) fn execute(&mut self, command: Command) {
         use Command::*;
         if !self.available(command) {
             return;
@@ -112,6 +125,7 @@ impl App {
             Quit => self.request_quit(),
             NewPatchbay => self.open_bay_dialog(None),
             Shortcuts => self.open_shortcuts(),
+            Preferences => self.open_preferences(),
             Undo => self.undo(false),
             Redo => self.undo(true),
             Delete => self.delete(),
@@ -149,15 +163,28 @@ impl App {
             Duplicate => self.duplicate_selected_unit(),
             SaveModel => {
                 self.open_editor();
+                if self.bay_dialog.is_some() {
+                    self.bay_model_prompt();
+                }
                 if let Some(editor) = &mut self.editor {
                     editor.tab = crate::editor::EditorTab::Definition;
                     editor.start(crate::editor::Field::LibraryKey);
                 }
             }
             ModuleMenu => self.toggle_menu(Menu::Module),
-            CycleColor => self.cycle_module_color(),
+            CycleColor => {
+                if let Some(id) = self.selected_ids().first() {
+                    let color = self.doc.cables[id]
+                        .color
+                        .map_or(0, |n| (n + 1) % crate::document::Cable::COLOR_COUNT);
+                    self.paint(color);
+                } else {
+                    self.cycle_module_color();
+                }
+            }
             CableProps => self.open_cable_props(),
             InsertY => self.toggle_insert_y(),
+            ConnectTo if self.matrix.is_some() => self.matrix_address(),
             ConnectTo => self.open_connect_to(),
             RangePolicy => self.range_policy(),
             CommitRange => self.commit_range(),
@@ -166,6 +193,7 @@ impl App {
             CableColor3 => self.paint(2),
             CableColor4 => self.paint(3),
             Overview => self.overview(),
+            Matrix => self.toggle_matrix(),
             ToggleLinks => self.show_rear_links = !self.show_rear_links,
             ToggleConnectorIcons => {
                 self.show_connector_icons = !self.show_connector_icons;
@@ -180,11 +208,20 @@ impl App {
             Front => self.show(View::Front),
             Rotate => self.rotate(),
             Split if self.split.is_some() => self.show(self.view),
-            Split => self.set_split(Some(self.last_split)),
-            SplitSide => self.set_split(Some(SplitAxis::SideBySide)),
-            SplitStack => self.set_split(Some(SplitAxis::Stacked)),
-            AddSignalSource => self.add_signal_source(1),
-            AddQuadSource => self.add_signal_source(4),
+            Split => {
+                self.matrix = None;
+                self.set_split(Some(self.last_split));
+            }
+            SplitSide => {
+                self.matrix = None;
+                self.set_split(Some(SplitAxis::SideBySide));
+            }
+            SplitStack => {
+                self.matrix = None;
+                self.set_split(Some(SplitAxis::Stacked));
+            }
+            AddSignalSource => self.source_picker = Some(0),
+            AddQuadSource => self.add_instrument(crate::instance::Instrument::Drum),
             ToggleSignalSource => self.toggle_signal_source(),
             ToggleSignal => self.toggle_signal(),
             AnimateSignal => self.toggle_animation(),
@@ -211,7 +248,13 @@ impl App {
     pub fn dispatch_key(&mut self, chord: Chord, sym: u32) {
         use crate::commands::CTRL;
         let ctrl = chord.modifiers() & CTRL != 0;
-        if self.files.dialog.is_some() {
+        if self.relation_picker.is_some() {
+            self.relation_picker_key(chord);
+        } else if self.preferences_dialog.is_some() {
+            self.preferences_key(chord, sym);
+        } else if self.source_picker.is_some() {
+            self.source_key(chord);
+        } else if self.files.dialog.is_some() {
             self.file_key(chord, sym);
         } else if self.paths.open {
             self.path_key(chord, sym);
@@ -239,10 +282,15 @@ impl App {
             self.catalog_key(sym);
         } else if self.editor.is_some() {
             self.editor_key(sym, ctrl);
+        } else if self.menu.is_none() && self.matrix.is_some() && self.matrix_key(chord, sym) {
+            // The matrix consumed this key.
         } else if chord.key() == ESC {
             if self.paths.draft.take().is_some() {
                 self.status = "Test de trajet annule".into();
-            } else if self.menu.take().is_none() && self.context_menu.take().is_none() {
+            } else if self.menu.take().is_none()
+                && self.context_menu.take().is_none()
+                && self.cable_context.take().is_none()
+            {
                 self.paths.located = None;
                 self.cancel();
             }
@@ -284,6 +332,7 @@ impl App {
                 if command != Command::ModuleMenu {
                     self.menu = None;
                     self.context_menu = None;
+                    self.cable_context = None;
                 }
                 self.execute(command);
             }

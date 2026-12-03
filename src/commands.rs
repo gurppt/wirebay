@@ -133,6 +133,7 @@ macro_rules! commands {
 }
 commands! {
     Catalog => ("Fichier", "Bibliotheque", Some(Chord::new(0xff63, 0)));
+    Preferences => ("Fichier", "Préférences", None);
     Shortcuts => ("Fichier", "Raccourcis clavier", Some(Chord::new(b'k' as u32, CTRL)));
     About => ("Fichier", "À propos de Wirebay", None);
     OpenProject => ("Fichier", "Ouvrir une installation…", None);
@@ -150,7 +151,7 @@ commands! {
     Duplicate => ("Module", "Dupliquer le module", Some(Chord::new(b'd' as u32, CTRL)));
     SaveModel => ("Module", "Enregistrer comme modele", None);
     ModuleMenu => ("Module", "Ouvrir le menu Module", Some(Chord::new(b'm' as u32, ALT)));
-    CycleColor => ("Module", "Couleur de module suivante", Some(Chord::new(b'c' as u32, 0)));
+    CycleColor => ("Module", "Couleur suivante de la sélection", Some(Chord::new(b'c' as u32, 0)));
     CableProps => ("Cablage", "Proprietes des cordons", Some(Chord::new(0xffc0, 0)));
     Inventory => ("Inventaire", "Inventaire et stock", None);
     EditPatchLabel => ("Inventaire", "Éditer l’étiquette visée", None);
@@ -170,13 +171,14 @@ commands! {
     Overview => ("Vue", "Vue globale", Some(Chord::new(b'f' as u32, 0)));
     ToggleLinks => ("Vue", "Afficher / masquer les liens", Some(Chord::new(b'l' as u32, 0)));
     ToggleConnectorIcons => ("Vue", "Icônes de connectique", None);
+    Matrix => ("Vue", "Matrice de câblage", None);
     Rear => ("Vue", "Arriere", None);
     Front => ("Vue", "Facades de patchbay", None);
     Rotate => ("Vue", "Pivoter le module", Some(Chord::new(b'r' as u32, 0)));
     Split => ("Vue", "Basculer le split", None);
     SplitSide => ("Vue", "Split cote a cote", None);
     SplitStack => ("Vue", "Split haut / bas", None);
-    AddSignalSource => ("Simulation", "Ajouter une source factice", None);
+    AddSignalSource => ("Simulation", "Ajouter une source…", None);
     AddQuadSource => ("Simulation", "Ajouter une source 4 voies", None);
     ToggleSignalSource => ("Simulation", "Activer / retirer la sortie visee", Some(Chord::new(b's' as u32, 0)));
     ToggleSignal => ("Simulation", "Demarrer / arreter la simulation", Some(Chord::new(b's' as u32, SHIFT)));
@@ -192,13 +194,14 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
         Menu::File => &[
             Catalog,
             Shortcuts,
+            Preferences,
             OpenProject,
             SaveProject,
             SaveProjectAs,
             About,
             Quit,
         ],
-        Menu::Edit => &[Undo, Redo, Delete, CableProps],
+        Menu::Edit => &[Undo, Redo, Delete],
         Menu::Module => &[
             Catalog,
             NewModule,
@@ -215,15 +218,13 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             ConnectTo,
             RangePolicy,
             CommitRange,
-            CableColor1,
-            CableColor2,
-            CableColor3,
-            CableColor4,
+            CycleColor,
             PatchPresets,
             EditMultipair,
         ],
         Menu::View => &[
             Overview,
+            Matrix,
             Rear,
             Front,
             Rotate,

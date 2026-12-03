@@ -71,12 +71,10 @@ impl Document {
             .cables
             .get(ids.first().unwrap())
             .ok_or("Câble absent")?;
-        let left = first.a.unit.min(first.b.unit);
-        let right = first.a.unit.max(first.b.unit);
-        if left == right {
-            return Err("Choisir deux appareils distincts pour orienter les voies".into());
+        let plugs = (first.plug_a.plug, first.plug_b.plug);
+        if matches!(plugs, (Plug::Unknown, _) | (_, Plug::Unknown)) {
+            return Err("Fiches connues et homogènes requises sur chaque côté".into());
         }
-        let mut plugs = None;
         let mut lanes = Vec::with_capacity(ids.len());
         let mut length = first.length_mm;
         for &id in ids {
@@ -84,24 +82,21 @@ impl Document {
             if cable.is_front() || cable.insert_y.is_some() || self.multipair_for(id).is_some() {
                 return Err("Choisir des câbles arrière simples et libres".into());
             }
-            if (
-                cable.a.unit.min(cable.b.unit),
-                cable.a.unit.max(cable.b.unit),
-            ) != (left, right)
-            {
-                return Err("Choisir les câbles entre deux mêmes appareils".into());
-            }
-            let reversed = cable.a.unit != left;
-            let (a, b) = if reversed {
-                (cable.plug_b.plug, cable.plug_a.plug)
-            } else {
-                (cable.plug_a.plug, cable.plug_b.plug)
+            let ordered = (cable.plug_a.plug, cable.plug_b.plug);
+            let reversed = match (ordered == plugs, (ordered.1, ordered.0) == plugs) {
+                (true, true) => {
+                    let direct = u8::from(cable.a.unit == first.a.unit)
+                        + u8::from(cable.b.unit == first.b.unit);
+                    let reverse = u8::from(cable.b.unit == first.a.unit)
+                        + u8::from(cable.a.unit == first.b.unit);
+                    reverse > direct
+                }
+                (true, false) => false,
+                (false, true) => true,
+                (false, false) => {
+                    return Err("Fiches connues et homogènes requises sur chaque côté".into())
+                }
             };
-            if a == Plug::Unknown || b == Plug::Unknown || plugs.is_some_and(|pair| pair != (a, b))
-            {
-                return Err("Fiches connues et homogènes requises sur chaque côté".into());
-            }
-            plugs = Some((a, b));
             if length != cable.length_mm {
                 length = None;
             }
@@ -110,7 +105,7 @@ impl Document {
                 reversed,
             }));
         }
-        let (left, right) = plugs.unwrap();
+        let (left, right) = plugs;
         Ok(Multipair {
             name: String::new(),
             left,
@@ -269,4 +264,40 @@ mod tests {
         assert_eq!(doc.swap_multipair(id, None).unwrap(), Some(pair));
         assert_eq!(doc.cables, original);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn one_physical_multipair_can_fan_out_to_four_modules() {
+    use crate::document::{Definition, End, Role};
+    let mut doc = Document::empty();
+    let bay = doc.install_patchbay(8).unwrap();
+    let mut ports = Definition::new("Effect");
+    ports.add_series("IN", 1, Role::Input, "TRS").unwrap();
+    let mut ids = BTreeSet::new();
+    for i in 1..=4 {
+        let unit = doc
+            .install("effects", format!("FX {i}"), ports.clone())
+            .unwrap();
+        let a = End::new(bay, format!("rear-bottom-{i}"));
+        let b = End::new(unit, "user-1");
+        let (a, b) = if i % 2 == 0 { (b, a) } else { (a, b) };
+        ids.insert(doc.connect(a, b).unwrap());
+    }
+    let mut pair = doc.propose_multipair(&ids).unwrap();
+    assert_eq!(pair.member_ids().collect::<BTreeSet<_>>(), ids);
+    assert_eq!(
+        pair.lanes
+            .iter()
+            .flatten()
+            .map(|lane| lane.reversed)
+            .collect::<Vec<_>>(),
+        [false, true, false, true]
+    );
+    pair.name = "Rack FX".into();
+    let key = doc.next_multipair().unwrap();
+    let spec = pair.spec();
+    doc.swap_multipair(key, Some(pair)).unwrap();
+    assert_eq!(doc.inventory().rows[&spec].required(false), 1);
+    assert_eq!(doc.cables.len(), 4);
 }

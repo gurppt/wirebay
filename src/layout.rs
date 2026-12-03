@@ -40,6 +40,12 @@ impl std::ops::Add for P {
         p(self.x + b.x, self.y + b.y)
     }
 }
+impl std::ops::Mul<f64> for P {
+    type Output = P;
+    fn mul(self, scale: f64) -> P {
+        p(self.x * scale, self.y * scale)
+    }
+}
 impl std::ops::Sub for P {
     type Output = P;
     fn sub(self, b: P) -> P {
@@ -151,8 +157,25 @@ impl Block {
 
     fn new(doc: &Document, u: UnitId, pos: P, horizontal: bool, front: bool) -> Self {
         let patch_pairs = doc.patch_pairs(u);
+        let definition = doc.device(u).unwrap();
+        let title = if patch_pairs > 0 {
+            format!("{} / {}", doc.alias(u), definition.name)
+        } else {
+            doc.name(u).into()
+        };
+        Self::from_definition(definition, patch_pairs, u, &title, pos, horizontal, front)
+    }
+
+    pub(crate) fn from_definition(
+        dev: &crate::document::Definition,
+        patch_pairs: usize,
+        u: UnitId,
+        title: &str,
+        pos: P,
+        horizontal: bool,
+        front: bool,
+    ) -> Self {
         let bay = patch_pairs > 0;
-        let dev = doc.device(u).unwrap();
         let visible = || {
             dev.sockets
                 .iter()
@@ -179,11 +202,6 @@ impl Block {
             let row = far(s) as usize;
             pitch[row] = pitch[row].max(s.label.chars().count() as f64 * GLYPH + 12.);
         }
-        let title = if bay {
-            format!("{} / {}", doc.alias(u), dev.name)
-        } else {
-            doc.name(u).to_uppercase()
-        };
         let title_width = title.chars().count() as f64 * GLYPH + 24.;
         let width = title_width.max(
             (0..2)
@@ -193,7 +211,7 @@ impl Block {
         let size = if horizontal {
             p(
                 width,
-                if front {
+                if front && bay {
                     FRONT_BAY_HEIGHT
                 } else if bay {
                     REAR_BAY_HEIGHT
@@ -299,7 +317,7 @@ impl Layout {
         }
         let mut layout = Self { blocks };
         for unit in doc.units() {
-            if !layout.blocks.contains_key(&unit) {
+            if !doc.front_source(unit) && !layout.blocks.contains_key(&unit) {
                 layout.append(doc, unit, false);
             }
         }
@@ -317,7 +335,11 @@ impl Layout {
                 )
             })
             .collect();
-        Self { blocks }
+        let mut layout = Self { blocks };
+        for unit in doc.units().filter(|&unit| doc.front_source(unit)) {
+            layout.append(doc, unit, true);
+        }
+        layout
     }
     pub fn append(&mut self, doc: &Document, unit: UnitId, front: bool) {
         let bay = doc.is_bay(unit);
@@ -333,6 +355,12 @@ impl Layout {
         self.blocks
             .insert(unit, Block::new(doc, unit, p(x, y).snap(), true, front));
     }
+    pub(crate) fn rebuild_bay(&mut self, doc: &Document, u: UnitId, horizontal: bool, front: bool) {
+        let pos = self.blocks[&u].pos;
+        self.blocks
+            .insert(u, Block::new(doc, u, pos, horizontal, front));
+    }
+
     pub fn rebuild_device(&mut self, doc: &Document, u: UnitId) {
         let old = &self.blocks[&u];
         self.blocks

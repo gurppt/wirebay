@@ -1,0 +1,8 @@
+The embedded 6x12, 6x13B and 5x7 bitmap glyphs come from the X.Org
+font-misc-misc package, with this upstream distribution notice:
+
+    Public domain font.  Share and enjoy.
+
+Upstream source: https://gitlab.freedesktop.org/xorg/font/misc-misc
+These data are subsets of the Unicode PCF files shipped by xfonts-base.
+Regenerate them with tools/build_font.py.

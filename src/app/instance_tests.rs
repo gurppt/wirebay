@@ -14,6 +14,7 @@ mod tests {
         let bay = a.doc.install_patchbay(1).unwrap();
         a.place_unit(bay);
         a.execute(Command::AddSignalSource);
+        a.dispatch_key(Chord::new(ENTER, 0), ENTER);
         let source = a.signal_sources[0].end.clone();
         let id = a
             .doc
@@ -85,6 +86,7 @@ mod tests {
     fn simulation_refreshes_after_a_mode_change_and_its_undo() {
         let mut a = App::with_document(1024, 600, Document::empty());
         a.execute(Command::AddSignalSource);
+        a.dispatch_key(Chord::new(ENTER, 0), ENTER);
         let source = a.signal_sources[0].end.clone();
         let bay = a.doc.install_patchbay(1).unwrap();
         a.place_unit(bay);
@@ -109,6 +111,13 @@ mod tests {
         let mut a = App::with_document(1024, 600, Document::empty());
         assert!(a.camera.origin.x.is_finite() && a.front_camera.origin.y.is_finite());
         a.press(1, p(122., 42.), false, false);
+        let field = crate::app::BayPanel::new(a.width, a.height).fields()[4];
+        a.press(
+            1,
+            p(f64::from(field.x + 5), f64::from(field.y + 5)),
+            false,
+            false,
+        );
         for (base, keypad) in [(0xff9b, 0xffb3), (0xff99, 0xffb2)] {
             a.dispatch_key(Chord::from_event(base, keypad, 0), keypad);
         }

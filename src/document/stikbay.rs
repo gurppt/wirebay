@@ -34,6 +34,15 @@ impl Document {
         unit: UnitId,
         automatic_color: impl Fn(UnitId) -> Option<u32>,
     ) -> Result<String, String> {
+        self.stikbay_json_with_palette(unit, automatic_color, super::PatchColor::rgb)
+    }
+
+    fn stikbay_json_with_palette(
+        &self,
+        unit: UnitId,
+        automatic_color: impl Fn(UnitId) -> Option<u32>,
+        label_color: impl Fn(super::PatchColor) -> u32,
+    ) -> Result<String, String> {
         let pairs = self.patch_pairs(unit);
         if pairs == 0 {
             return Err("Sélectionner une patchbay".into());
@@ -48,7 +57,7 @@ impl Document {
                     if p.automatic {
                         automatic_color(p.peer).unwrap_or(p.color.rgb())
                     } else {
-                        p.color.rgb()
+                        label_color(p.color)
                     }
                 ),
                 group: p.group,
@@ -56,7 +65,11 @@ impl Document {
         };
         let export = Export {
             schema_version: 1,
-            patchbay_model: if definition.name == "Samson S-Patch Plus" && pairs == 24 {
+            patchbay_model: if pairs == 24
+                && (definition.name == "Samson S-Patch Plus"
+                    || (definition.manufacturer.eq_ignore_ascii_case("Samson")
+                        && definition.name.eq_ignore_ascii_case("S-Patch Plus")))
+            {
                 "samson_s_patch_plus"
             } else {
                 "generic_trs"
@@ -86,8 +99,9 @@ impl Document {
         path: &Path,
         replace: bool,
         automatic_color: impl Fn(UnitId) -> Option<u32>,
+        label_color: impl Fn(super::PatchColor) -> u32,
     ) -> Result<(), String> {
-        let data = self.stikbay_json(unit, automatic_color)?;
+        let data = self.stikbay_json_with_palette(unit, automatic_color, label_color)?;
         super::project::atomic_write(path, data.as_bytes(), replace)
             .map_err(|error| error.to_string())
     }

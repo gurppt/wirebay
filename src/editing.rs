@@ -1,4 +1,5 @@
 //! Session transactions, rectangle selection and rear-panel range patching.
+use crate::document::bay::BayConfig;
 use crate::instance::UnitId;
 use crate::{
     app::{App, Selection, View},
@@ -6,7 +7,6 @@ use crate::{
         Cable, ConnectorKind, End, NormalMode, PatchLabelOverride, PatchState, RemovedUnit,
     },
     layout::{connector_icon_fits, Block, CONNECTOR_RADIUS, P},
-    selection::Rect,
 };
 use std::collections::{BTreeSet, VecDeque};
 use wirebay::document::inventory::CableSpec;
@@ -24,11 +24,13 @@ enum Change {
     Label(End, Option<PatchLabelOverride>),
     Restore(Box<RemovedUnit>, Box<Placement>),
     Remove(UnitId),
+    Bay(UnitId, Box<BayConfig>, bool, Option<usize>),
 }
 struct Placement {
-    rear: Block,
+    rear: Option<Block>,
     front: Option<Block>,
     color: Option<usize>,
+    sources: Vec<(usize, wirebay::simulation::Terminal)>,
 }
 #[derive(Default)]
 pub struct History {
@@ -204,11 +206,50 @@ impl App {
         self.update_rear_links();
     }
     pub(crate) fn created(&mut self, ids: &[u32]) {
-        self.record(ids.iter().map(|&id| (id, None)).collect())
+        self.record(ids.iter().map(|&id| (id, None)).collect());
+        self.flash_connections(ids);
     }
     pub(crate) fn record_placement(&mut self, unit: UnitId) {
         self.history.push_change(Change::Remove(unit));
     }
+    pub(crate) fn edit_bay(
+        &mut self,
+        unit: UnitId,
+        config: BayConfig,
+        horizontal: bool,
+        color: Option<usize>,
+    ) -> Result<(), String> {
+        let inverse = self.swap_bay(unit, config, horizontal, color)?;
+        self.history.push_change(inverse);
+        Ok(())
+    }
+
+    fn swap_bay(
+        &mut self,
+        unit: UnitId,
+        config: BayConfig,
+        horizontal: bool,
+        color: Option<usize>,
+    ) -> Result<Change, String> {
+        let previous = self.doc.swap_bay_config(unit, config)?;
+        let orientation = self.layout.blocks[&unit].horizontal;
+        let old_color = if let Some(color) = color {
+            self.module_colors.insert(unit, color)
+        } else {
+            self.module_colors.remove(&unit)
+        };
+        self.layout.rebuild_bay(&self.doc, unit, horizontal, false);
+        self.front_layout.rebuild_bay(&self.doc, unit, true, true);
+        self.update_viewports();
+        self.update_rear_links();
+        Ok(Change::Bay(
+            unit,
+            Box::new(previous),
+            orientation,
+            old_color,
+        ))
+    }
+
     pub fn undo(&mut self, redo: bool) {
         let Some(entry) = (if redo {
             self.history.redo.pop()
@@ -218,6 +259,21 @@ impl App {
             return;
         };
         let inverse = match entry {
+            Change::Bay(unit, config, horizontal, color) => {
+                match self.swap_bay(unit, (*config).clone(), horizontal, color) {
+                    Ok(inverse) => inverse,
+                    Err(error) => {
+                        let change = Change::Bay(unit, config, horizontal, color);
+                        if redo {
+                            self.history.redo.push(change);
+                        } else {
+                            self.history.undo.push_back(change);
+                        }
+                        self.status = error;
+                        return;
+                    }
+                }
+            }
             Change::Positions(positions) => Change::Positions(
                 positions
                     .into_iter()
@@ -295,12 +351,18 @@ impl App {
             }
             Change::Restore(value, placement) => match self.doc.restore_unit(*value) {
                 Ok(unit) => {
-                    self.layout.blocks.insert(unit, placement.rear);
+                    if let Some(rear) = placement.rear {
+                        self.layout.blocks.insert(unit, rear);
+                    }
                     if let Some(front) = placement.front {
                         self.front_layout.blocks.insert(unit, front);
                     }
                     if let Some(color) = placement.color {
                         self.module_colors.insert(unit, color);
+                    }
+                    for (index, source) in placement.sources {
+                        self.signal_sources
+                            .insert(index.min(self.signal_sources.len()), source);
                     }
                     self.update_rear_links();
                     self.update_viewports();
@@ -375,8 +437,18 @@ impl App {
 
     fn remove_unit(&mut self, unit: UnitId) -> Option<Change> {
         let value = self.doc.remove_unit(unit)?;
+        let mut sources = Vec::new();
+        let mut index = 0;
+        self.signal_sources.retain(|source| {
+            if source.end.unit == unit {
+                sources.push((index, source.clone()));
+            }
+            index += 1;
+            source.end.unit != unit
+        });
         let placement = Placement {
-            rear: self.layout.blocks.remove(&unit).unwrap(),
+            sources,
+            rear: self.layout.blocks.remove(&unit),
             front: self.front_layout.blocks.remove(&unit),
             color: self.module_colors.remove(&unit),
         };
@@ -388,120 +460,6 @@ impl App {
                 .saturating_sub(self.sidebar_rows()),
         );
         Some(Change::Restore(Box::new(value), Box::new(placement)))
-    }
-    pub(crate) fn finish_box(&mut self, r: Rect, ports: bool, toggle: bool) {
-        let camera = *self.active_camera();
-        let screen = r;
-        let r = Rect {
-            a: camera.world(r.a),
-            b: camera.world(r.b),
-        };
-        self.pending = None;
-        self.range_start = None;
-        self.range_targets.clear();
-        if ports {
-            let mut selected = if toggle {
-                match &self.sel {
-                    Selection::Ports(p) => p.clone(),
-                    _ => vec![],
-                }
-            } else {
-                vec![]
-            };
-            for b in self.layout.blocks.values() {
-                if !b.ports_visible(&camera) {
-                    continue;
-                }
-                for pin in &b.pins {
-                    if r.contains(b.pos + pin.offset) {
-                        if let Some(i) = selected.iter().position(|e| *e == pin.end) {
-                            selected.remove(i);
-                        } else {
-                            selected.push(pin.end.clone());
-                        }
-                    }
-                }
-            }
-            if selected.is_empty() {
-                self.sel = Selection::None;
-                self.status = "Aucune prise selectionnee".into();
-                return;
-            }
-            let b = &self.layout.blocks[&selected[0].unit];
-            let row = b
-                .pins
-                .iter()
-                .find(|p| p.end == selected[0])
-                .unwrap()
-                .far_side;
-            let ordered: Vec<_> = b
-                .pins
-                .iter()
-                .filter(|p| p.far_side == row && selected.contains(&p.end))
-                .map(|p| p.end.clone())
-                .collect();
-            let group = &self.doc.socket(&selected[0]).unwrap().group;
-            if ordered.len() != selected.len()
-                || selected
-                    .iter()
-                    .any(|e| &self.doc.socket(e).unwrap().group != group)
-            {
-                self.status = "Choisir un groupe sur une seule rangee".into();
-                self.sel = Selection::None;
-                return;
-            }
-            self.status = format!(
-                "{} prises   /   Cliquer un depart sur une rangee de PB",
-                ordered.len()
-            );
-            self.sel = Selection::Ports(ordered);
-        } else {
-            let front = self.view == View::Front;
-            let layout = self.active_layout();
-            let mut hits: BTreeSet<_> = self
-                .doc
-                .cables
-                .iter()
-                .filter(|(_, cable)| {
-                    cable.is_front() == front
-                        && cable.ends().any(|end| {
-                            layout.blocks[&end.unit].ports_visible(&camera)
-                                && r.contains(layout.anchor(end))
-                        })
-                })
-                .map(|(&id, _)| id)
-                .collect();
-            if hits.is_empty() && !front && self.show_rear_links {
-                hits.extend(
-                    self.rear_links
-                        .iter()
-                        .filter_map(|(&pair, ids)| {
-                            let (_, _, center) = self.rear_line(pair);
-                            (camera.viewport.contains(center) && screen.contains(center))
-                                .then_some(ids)
-                        })
-                        .flatten()
-                        .copied(),
-                );
-            }
-            let ids = if toggle {
-                self.selected_ids()
-                    .symmetric_difference(&hits)
-                    .copied()
-                    .collect()
-            } else {
-                hits
-            };
-            self.status = format!(
-                "{} cables   /   1-4 : couleur   /   Suppr : retirer",
-                ids.len()
-            );
-            self.sel = if ids.is_empty() {
-                Selection::None
-            } else {
-                Selection::Group(ids)
-            };
-        }
     }
     pub fn range_policy(&mut self) {
         if matches!(self.sel, Selection::Ports(_)) {
@@ -545,18 +503,16 @@ impl App {
             return;
         };
         match self.doc.connect_range(src, start, self.skip_busy) {
-            Ok(ids) => {
-                self.created(&ids);
-                self.status = format!(
-                    "{} cables crees   /   1-4 : couleur   /   Ctrl+Z : annuler",
-                    ids.len()
-                );
-                self.sel = Selection::Group(ids.into_iter().collect());
-                self.range_start = None;
-                self.range_targets.clear();
-            }
+            Ok(ids) => self.connected_batch(ids),
             Err(msg) => self.status = msg.into(),
         }
+    }
+    pub(crate) fn connected_batch(&mut self, ids: Vec<u32>) {
+        self.created(&ids);
+        self.status = format!("{} câbles créés / Ctrl+Z : annuler", ids.len());
+        self.sel = Selection::Group(ids.into_iter().collect());
+        self.range_start = None;
+        self.range_targets.clear();
     }
     pub(crate) fn pick_pin(&self, s: P, from: Option<&End>) -> Result<Option<End>, &'static str> {
         self.pick_pin_in(self.view, s, from)
@@ -629,6 +585,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::selection::Rect;
     use crate::{document::Origin, layout::p};
     fn app() -> App {
         App::new(1000, 532)
@@ -735,17 +692,27 @@ mod tests {
             a: anchor(1) - p(2., 2.),
             b: anchor(2) + p(2., 2.),
         };
-        a.finish_box(rect, false, false);
-        let selected = a.selected_ids();
-        assert!(selected.len() >= 2);
+        a.finish_canvas_box(rect, false);
+        assert!(matches!(&a.sel, Selection::Ports(ends) if ends.len() == 2));
+        let pair = a
+            .rear_links
+            .iter()
+            .find(|(pair, ids)| {
+                pair.0 == crate::document::reference_unit("PB-01") && ids.len() >= 2
+            })
+            .unwrap();
+        let selected = pair.1.clone();
+        let pair = *pair.0;
+        a.toggle_relation(pair);
+        a.set_cables(selected.clone(), false);
         a.paint(1);
         assert_eq!(
             selected.len(),
             a.doc.cables.values().filter(|c| c.color == Some(1)).count()
         );
-        a.finish_box(rect, false, true);
+        a.set_cables(selected.clone(), true);
         assert!(a.selected_ids().is_empty());
-        a.finish_box(rect, false, false);
+        a.set_cables(selected.clone(), false);
         let old = a.doc.cables.clone();
         a.delete();
         assert_eq!(a.doc.cables.len() + selected.len(), old.len());
@@ -765,10 +732,15 @@ mod tests {
             a: center - p(0.5, 0.5),
             b: center + p(0.5, 0.5),
         };
-        a.finish_box(rect(anchor), false, false);
+        a.finish_canvas_box(rect(anchor), false);
         assert!(a.selected_ids().is_empty());
-        let (_, _, center) = a.rear_line(pair);
-        a.finish_box(rect(center), false, false);
+        let center = a
+            .rear_badges()
+            .into_iter()
+            .find(|(id, _)| *id == pair)
+            .unwrap()
+            .1;
+        a.finish_canvas_box(rect(center), false);
         assert_eq!(a.selected_ids(), expected);
     }
     #[test]

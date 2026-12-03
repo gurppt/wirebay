@@ -5,7 +5,6 @@ impl Surface<'_> {
     pub(super) fn shortcut_editor(&self, a: &App, editor: &ShortcutEditor) -> Result<()> {
         let geometry = ShortcutLayout::new(a.width, a.height);
         let b = geometry.bounds;
-        self.rect(0, 0, a.width, a.height, BG)?;
         self.clip(b)?;
         self.rect(b.x, b.y, b.width, b.height, RIM)?;
         self.rect(b.x + 1, b.y + 1, b.width - 2, b.height - 2, DARK)?;

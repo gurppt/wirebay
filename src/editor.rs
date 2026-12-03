@@ -22,6 +22,25 @@ pub enum EditorTab {
     Connectors,
     Routing,
 }
+pub fn preview_bounds(width: i32, height: i32) -> crate::layout::Viewport {
+    let x = width * 62 / 100;
+    crate::layout::Viewport {
+        x,
+        y: 82,
+        width: width - x - 12,
+        height: height - 216,
+    }
+}
+
+pub fn preview_swatch(area: crate::layout::Viewport, index: usize) -> crate::layout::Viewport {
+    crate::layout::Viewport {
+        x: area.x + 8 + index as i32 * 22,
+        y: area.y + 25,
+        width: 18,
+        height: 14,
+    }
+}
+
 pub const ROW_H: i32 = 19;
 pub const PORT_ROW_H: i32 = if crate::layout::CONNECTOR_SIZE + 2 > ROW_H {
     crate::layout::CONNECTOR_SIZE + 2
@@ -36,6 +55,7 @@ pub struct Editor {
     pub target: Option<UnitId>,
     pub library_key: String,
     pub draft: Definition,
+    pub color: Option<usize>,
     pub index: usize,
     pub selected: std::collections::BTreeSet<usize>,
     pub port_tools: bool,
@@ -59,6 +79,7 @@ impl Editor {
             target,
             library_key,
             draft,
+            color: None,
             relations: None,
             index: 0,
             scroll: 0,
@@ -160,7 +181,13 @@ impl App {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
-        if ed.field == Some(Field::RenameInstance) && matches!(sym, 0xff0d | 0xff8d) {
+        if let Some(r) = ed
+            .relations
+            .as_mut()
+            .filter(|_| sym == 0xffff && ed.field.is_none())
+        {
+            let _ = r.action(&mut ed.draft, 4);
+        } else if ed.field == Some(Field::RenameInstance) && matches!(sym, 0xff0d | 0xff8d) {
             let unit = ed.target.unwrap();
             match self.doc.rename(unit, &ed.input) {
                 Ok(()) => {
@@ -192,6 +219,9 @@ impl App {
                 .install(&ed.library_key, ed.input.clone(), ed.draft.clone())
             {
                 Ok(u) => {
+                    if let Some(color) = ed.color {
+                        self.module_colors.insert(u, color);
+                    }
                     self.editor = None;
                     self.place_unit(u);
                 }
@@ -203,21 +233,128 @@ impl App {
     }
     pub fn open_editor(&mut self) {
         if let Selection::Unit(u) = self.sel {
+            if self.doc.is_bay(u) {
+                self.open_bay_dialog(Some(u));
+                return;
+            }
             if let Some(instance) = self.doc.instance(u).filter(|_| !self.doc.is_bay(u)) {
-                self.editor = Some(Editor::new(
+                let mut editor = Editor::new(
                     Some(u),
                     instance.library_key.clone(),
                     instance.definition.clone(),
-                ));
+                );
+                editor.color = self.module_colors.get(&u).copied();
+                self.editor = Some(editor);
                 return;
             }
         }
         self.open_catalog();
     }
+    pub(crate) fn editor_preview(
+        &self,
+        ed: &Editor,
+    ) -> (crate::layout::Block, crate::layout::Camera) {
+        use crate::layout::{p, Block, Camera};
+        let area = preview_bounds(self.width, self.height);
+        let unit = ed.target.unwrap_or(UnitId(0));
+        let horizontal = ed
+            .target
+            .is_none_or(|id| self.layout.blocks[&id].horizontal);
+        let name = ed
+            .target
+            .map_or(ed.draft.name.as_str(), |id| self.doc.name(id));
+        let block = Block::from_definition(&ed.draft, 0, unit, name, p(0., 0.), horizontal, false);
+        let mut camera = Camera::new(area);
+        camera.zoom = (f64::from(area.width - 32) / block.size.x)
+            .min(f64::from(area.height - 70) / block.size.y)
+            .clamp(0.06, 2.);
+        camera.origin = p(
+            (block.size.x - f64::from(area.width) / camera.zoom) * 0.5,
+            (block.size.y - f64::from(area.height + 16) / camera.zoom) * 0.5,
+        );
+        (block, camera)
+    }
+
+    pub(crate) fn release_editor_route(&mut self, at: crate::layout::P) {
+        let graph = crate::relations::RelationEditor::graph_area(self.width, self.height);
+        if let Some(ed) = self.editor.as_mut() {
+            if let Some(routes) = ed.relations.as_mut() {
+                let dragged = std::mem::take(&mut routes.drag_from);
+                if dragged && graph.contains(at) {
+                    if let Err(error) = routes.graph_pick(&mut ed.draft, graph, at, true) {
+                        ed.notice = error;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn editor_press(&mut self, button: u8, x: i32, y: i32, shift: bool, ctrl: bool) {
+        let at = crate::layout::p(f64::from(x), f64::from(y));
+        if button == 1 && preview_bounds(self.width, self.height).contains(at) {
+            if let Some(ed) = self
+                .editor
+                .as_ref()
+                .filter(|ed| ed.tab == EditorTab::Connectors && ed.field.is_none())
+            {
+                let area = preview_bounds(self.width, self.height);
+                if let Some(color) = (0..10).find(|&index| preview_swatch(area, index).contains(at))
+                {
+                    self.editor.as_mut().unwrap().color = Some(color);
+                    return;
+                }
+                let (block, camera) = self.editor_preview(ed);
+                let pick = block
+                    .pins
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, pin)| {
+                        let delta = camera.screen(pin.offset) - at;
+                        let distance = delta.x.hypot(delta.y);
+                        (distance <= 8.).then_some((i, distance))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((index, _)) = pick {
+                    let ed = self.editor.as_mut().unwrap();
+                    ed.select_ports(index, shift, ctrl);
+                    ed.scroll = ed.scroll.clamp(
+                        index.saturating_sub(Editor::port_rows(self.height) - 1),
+                        index,
+                    );
+                }
+                return;
+            }
+        }
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
+        let graph = crate::relations::RelationEditor::graph_area(self.width, self.height);
+        let at = crate::layout::p(f64::from(x), f64::from(y));
+        if let Some(r) = ed.relations.as_mut().filter(|r| {
+            r.page == crate::relations::RelationPage::List
+                && graph.width >= 228
+                && graph.contains(at)
+        }) {
+            if button == 1 {
+                if let Err(error) = r.graph_pick(&mut ed.draft, graph, at, false) {
+                    ed.notice = error;
+                }
+            } else if matches!(button, 4 | 5) {
+                let side = usize::from(at.x > f64::from(graph.x + graph.width / 2));
+                let role = if side == 0 { Role::Input } else { Role::Output };
+                let limit = ed
+                    .draft
+                    .sockets
+                    .iter()
+                    .filter(|socket| socket.role == role)
+                    .count()
+                    .saturating_sub(1);
+                r.graph_offset[side] = r.graph_offset[side]
+                    .saturating_add_signed(if button == 4 { -3 } else { 3 })
+                    .min(limit);
+            }
+            return;
+        }
         let rows = if ed.relations.is_some() {
             Editor::rows(self.height)
         } else {
@@ -301,6 +438,9 @@ impl App {
                         if self.history.compatible(&self.doc, u, &ed.draft)
                             && self.doc.apply_definition(u, ed.draft.clone()).is_ok()
                         {
+                            if let Some(color) = ed.color {
+                                self.module_colors.insert(u, color);
+                            }
                             self.layout.rebuild_device(&self.doc, u);
                             self.editor = None;
                             self.refresh_signal();
@@ -330,7 +470,13 @@ impl App {
                 }
             } else {
                 let n = ((y - LIST_Y) / BUTTON_H) as usize;
-                if n == 5 {
+                if n == 8 {
+                    ed.notice = r
+                        .generate_defaults(&mut ed.draft)
+                        .err()
+                        .unwrap_or_else(|| "Routes principales ajoutées au brouillon".into());
+                } else if n == 5 {
+                    ed.tab = EditorTab::Connectors;
                     ed.relations = None;
                     ed.notice = "Editeur de ports".into();
                 } else {

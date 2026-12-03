@@ -1,4 +1,5 @@
 use super::{App, Selection, TablePanel, View};
+use crate::layout::p;
 use crate::{
     commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
     layout::{Viewport, P},
@@ -198,8 +199,9 @@ impl App {
         }
     }
 
-    fn focus_multipair(&mut self, id: u32) {
+    pub(super) fn focus_multipair(&mut self, id: u32) {
         self.multipair_panel = None;
+        self.matrix = None;
         self.activate(View::Rear);
         self.reset_edit();
         let pair = &self.doc.multipairs()[&id];
@@ -258,6 +260,55 @@ impl App {
         }
     }
 
+    pub(super) fn reverse_lane(&mut self) {
+        let state = self.multipair_panel.as_mut().unwrap();
+        let Some(editor) = &mut state.editor else {
+            return;
+        };
+        if editor.pair.left != editor.pair.right {
+            state.notice = "Les fiches des deux côtés diffèrent".into();
+        } else if let Some(Some(lane)) = editor.pair.lanes.get_mut(state.selected) {
+            lane.reversed = !lane.reversed;
+            state.notice = "Voie inversée A/B".into();
+        }
+    }
+
+    pub(crate) fn ribbon(&self) -> Option<Ribbon> {
+        let id = self.shown_multipair?;
+        let pair = self.doc.multipairs().get(&id)?;
+        let mut center_a = p(0., 0.);
+        let mut center_b = p(0., 0.);
+        let branches: Vec<_> = pair
+            .lanes
+            .iter()
+            .flatten()
+            .filter_map(|lane| {
+                let cable = self.doc.cables.get(&lane.cable)?;
+                let (a, b) = if lane.reversed {
+                    (&cable.b, &cable.a)
+                } else {
+                    (&cable.a, &cable.b)
+                };
+                let a = self.camera.screen(self.layout.anchor(a));
+                let b = self.camera.screen(self.layout.anchor(b));
+                center_a = center_a + a;
+                center_b = center_b + b;
+                Some((a, b))
+            })
+            .collect();
+        if branches.is_empty() {
+            return None;
+        }
+        let count = branches.len() as f64;
+        let dock = |t| (center_a + (center_b - center_a) * t) * (1. / count);
+        Some(Ribbon {
+            id,
+            branches,
+            start: dock(0.30),
+            end: dock(0.70),
+        })
+    }
+
     pub(super) fn multipair_key(&mut self, chord: Chord, sym: u32) {
         let state = self.multipair_panel.as_mut().unwrap();
         let total = state.row_count(self.doc.multipairs().len());
@@ -299,6 +350,13 @@ impl App {
                     };
                 }
             }
+            0x72 if state
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.field.is_none()) =>
+            {
+                self.reverse_lane();
+            }
             _ => {
                 let Some(editor) = &mut state.editor else {
                     return;
@@ -326,4 +384,11 @@ impl App {
             }
         }
     }
+}
+
+pub(crate) struct Ribbon {
+    pub id: u32,
+    pub branches: Vec<(P, P)>,
+    pub start: P,
+    pub end: P,
 }

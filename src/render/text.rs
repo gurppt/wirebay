@@ -1,10 +1,11 @@
-//! X11 core bitmap fonts. Chasses natives, avec un glyphe de repli explicite.
+//! Chasses fixes en pixels écran, via X11 ou les glyphes bitmap embarqués.
 use super::Result;
 use x11rb::{connection::Connection, protocol::xproto::*, rust_connection::RustConnection};
 
 pub(super) const MAIN_CELL: u8 = 6;
 pub(super) const SMALL_CELL: u8 = 5;
 
+#[derive(Clone, Copy)]
 pub(super) enum Face {
     Main,
     Bold,
@@ -18,14 +19,18 @@ pub(super) struct TextStyle {
 }
 
 pub(super) struct BitmapFont {
-    pub id: Font,
-    coverage: Box<[u8; 8192]>,
+    pub id: Option<Font>,
+    coverage: Option<Box<[u8; 8192]>>,
+    bitmap: &'static [u8],
     ascent: i16,
     descent: i16,
 }
 
 impl BitmapFont {
-    pub fn open(c: &RustConnection, face: Face) -> Result<Option<Self>> {
+    pub fn open(c: &RustConnection, face: Face) -> Result<Self> {
+        if std::env::var_os("WIREBAY_EMBEDDED_FONT").is_some() {
+            return Ok(Self::embedded(face));
+        }
         let (names, width): (&[&[u8]], u8) = match face {
             Face::Main => (
                 &[
@@ -77,16 +82,69 @@ impl BitmapFont {
                         }
                     }
                 }
-                return Ok(Some(Self {
-                    id,
-                    coverage,
+                return Ok(Self {
+                    id: Some(id),
+                    coverage: Some(coverage),
+                    bitmap: &[],
                     ascent: metrics.font_ascent,
                     descent: metrics.font_descent,
-                }));
+                });
             }
             c.close_font(id)?;
         }
-        Ok(None)
+        Ok(Self::embedded(face))
+    }
+
+    fn embedded(face: Face) -> Self {
+        let (ascent, descent, bitmap): (_, _, &[u8]) = match face {
+            Face::Main => (10, 2, include_bytes!("../../gfx/font/6x12.bin")),
+            Face::Bold => (11, 2, include_bytes!("../../gfx/font/6x13B.bin")),
+            Face::Small => (6, 1, include_bytes!("../../gfx/font/5x7.bin")),
+        };
+        Self {
+            id: None,
+            coverage: None,
+            bitmap,
+            ascent,
+            descent,
+        }
+    }
+
+    pub fn raster(&self, x: i32, y: i32, advance: u8, text: &str) -> Vec<Rectangle> {
+        let height = (self.ascent + self.descent) as usize;
+        let mut pixels = Vec::new();
+        for (i, ch) in text.chars().take(250).enumerate() {
+            let code = match ch {
+                ' '..='~' => ch as usize - 32,
+                '\u{a0}'..='ÿ' => ch as usize - 160 + 95,
+                'Œ' => 191,
+                'œ' => 192,
+                'Ÿ' => 193,
+                '’' => 194,
+                '…' => 195,
+                '←'..='↓' => ch as usize - '←' as usize + 196,
+                _ => '?' as usize - 32,
+            };
+            for (row, &bits) in self.bitmap[code * height..(code + 1) * height]
+                .iter()
+                .enumerate()
+            {
+                let mut tail = bits;
+                while tail != 0 {
+                    let start = tail.trailing_zeros();
+                    let length = (tail >> start).trailing_ones();
+                    let span = ((1u8 << length) - 1) << start;
+                    tail &= !span;
+                    pixels.push(Rectangle {
+                        x: (x + i as i32 * i32::from(advance) + start as i32) as i16,
+                        y: (y - i32::from(self.ascent) + row as i32) as i16,
+                        width: length as u16,
+                        height: 1,
+                    });
+                }
+            }
+        }
+        pixels
     }
 
     pub fn baseline(&self, top: i32, bottom: i32) -> Option<i32> {
@@ -99,7 +157,8 @@ impl BitmapFont {
         let supported = |ch: char| {
             let code = ch as usize;
             self.coverage
-                .get(code / 8)
+                .as_deref()
+                .and_then(|coverage| coverage.get(code / 8))
                 .is_some_and(|byte| byte & (1 << (code % 8)) != 0)
         };
         if supported(ch) {

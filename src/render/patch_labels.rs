@@ -1,4 +1,4 @@
-use super::{App, Result, Surface, DARK, MUTED, PANEL, RIM, SELECTED, TEAL, WHITE};
+use super::{label_color, App, Result, Surface, DARK, MUTED, PANEL, RIM, SELECTED, TEAL, WHITE};
 use crate::app::{LabelPanel, LABEL_COLORS};
 
 impl Surface<'_> {
@@ -60,7 +60,7 @@ impl Surface<'_> {
                 area.y + 3,
                 area.width - 6,
                 area.height - 6,
-                color.rgb(),
+                label_color(a, color),
             )?;
         }
         for (area, label) in panel.actions.into_iter().zip(["Automatique", "Appliquer"]) {

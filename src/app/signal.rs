@@ -1,11 +1,21 @@
 use super::{App, Hit, View};
-use crate::document::{Definition, End, Role};
+use crate::{
+    commands::{Chord, ENTER, ESC},
+    document::{End, Role},
+    instance::Instrument,
+    layout::{Viewport, P},
+};
 use wirebay::simulation::{simulate_with_flow, Contact, Signal, Terminal};
 
 impl App {
     pub(crate) fn animation_visible(&self) -> bool {
         self.animate_signal
             && (self.view == View::Front || self.split.is_some())
+            && self.matrix.is_none()
+            && self.source_picker.is_none()
+            && self.preferences_dialog.is_none()
+            && self.bay_dialog.is_none()
+            && self.connect_to.is_none()
             && self.files.dialog.is_none()
             && self.shortcuts.is_none()
             && !self.paths.open
@@ -81,30 +91,73 @@ impl App {
         }
     }
 
-    pub(super) fn add_signal_source(&mut self, channels: usize) {
-        let mut definition = Definition::new("Source factice");
-        definition
-            .add_series("OUT", channels, Role::Output, "TRS")
-            .unwrap();
-        let index = (1..)
-            .find(|index| {
-                let name = format!("Source {index}");
+    pub fn source_picker_bounds(&self) -> Viewport {
+        let width = self.width.saturating_sub(24).clamp(1, 298);
+        let height = 166;
+        Viewport {
+            x: (self.width - width) / 2,
+            y: (self.height - height) / 2,
+            width,
+            height,
+        }
+    }
+
+    pub(super) fn source_press(&mut self, button: u8, at: P) {
+        if button != 1 {
+            return;
+        }
+        let bounds = self.source_picker_bounds();
+        let row = at.y as i32 - bounds.y - 27;
+        if bounds.contains(at) && row >= 0 {
+            if let Some(&instrument) = Instrument::ALL.get((row / 22) as usize) {
+                self.add_instrument(instrument);
+            }
+        } else {
+            self.source_picker = None;
+        }
+    }
+
+    pub(super) fn source_key(&mut self, chord: Chord) {
+        let index = self.source_picker.unwrap();
+        match chord.key() {
+            ESC => self.source_picker = None,
+            ENTER => self.add_instrument(Instrument::ALL[index]),
+            0xff52 => self.source_picker = Some((index + 5) % 6),
+            0xff54 => self.source_picker = Some((index + 1) % 6),
+            _ => (),
+        }
+    }
+
+    pub(super) fn add_instrument(&mut self, instrument: Instrument) {
+        self.source_picker = None;
+        let name = (1..)
+            .map(|i| format!("{} {i}", instrument.label()))
+            .find(|name| {
                 !self
                     .doc
                     .units()
-                    .any(|id| self.doc.name(id).eq_ignore_ascii_case(&name))
+                    .any(|id| self.doc.name(id).eq_ignore_ascii_case(name))
             })
             .unwrap();
         match self
             .doc
-            .install("source-factice", format!("Source {index}"), definition)
+            .install_source(instrument, name, self.view == View::Front)
         {
             Ok(unit) => {
                 self.signal_sources.extend(
-                    (1..=channels)
-                        .map(|channel| Terminal::jack(End::new(unit, format!("user-{channel}")))),
+                    self.doc
+                        .device(unit)
+                        .unwrap()
+                        .sockets
+                        .iter()
+                        .map(|socket| Terminal::jack(End::new(unit, &socket.id))),
                 );
                 self.place_unit(unit);
+                self.status = format!(
+                    "{} / {} sortie(s) de simulation",
+                    self.doc.name(unit),
+                    instrument.channels()
+                );
             }
             Err(error) => self.status = error,
         }
@@ -160,5 +213,57 @@ impl App {
             describe(Contact::Send)?,
             describe(Contact::Return)?
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::Document;
+
+    #[test]
+    fn four_outputs_on_front_survive_undo_preset_and_saved_project() {
+        let mut doc = Document::empty();
+        let bay = doc.install_patchbay(8).unwrap();
+        let mut app = App::with_document(1024, 600, doc);
+        app.show(View::Front);
+        app.add_instrument(Instrument::Mpc);
+        let unit = app.doc.units().last().unwrap();
+        let outputs = app.signal_sources.clone();
+        assert_eq!(outputs.len(), 4);
+        assert!(app.front_layout.blocks.contains_key(&unit));
+        assert!(!app.layout.blocks.contains_key(&unit));
+        app.undo(false);
+        assert!(app.signal_sources.is_empty());
+        app.undo(true);
+        assert_eq!(app.signal_sources, outputs);
+        let from = outputs[0].end.clone();
+        let to = End::new(bay, "front-bottom-1");
+        app.doc.connect(from.clone(), to.clone()).unwrap();
+        app.doc
+            .set_normal_mode(bay, 1, Some(crate::document::NormalMode::HalfNormal));
+        app.doc
+            .swap_preset("MPC".into(), Some(app.doc.capture_patch()));
+        app.toggle_signal();
+        assert!(app
+            .signal_at(&to)
+            .is_some_and(|signal| signal.confirmed.contains(&0)));
+        let file = std::env::temp_dir().join(format!(
+            "wirebay-front-source-{}.wirebay.json",
+            std::process::id()
+        ));
+        wirebay::document::project::Project {
+            document: app.doc,
+            sources: outputs.clone(),
+            tests: vec![],
+            layout: Default::default(),
+        }
+        .save(&file, true)
+        .unwrap();
+        let p = wirebay::document::project::Project::load(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(p.sources, outputs);
+        assert_eq!(p.document.instrument(unit), Some(Instrument::Mpc));
+        assert_eq!(p.document.presets()["MPC"].cord_count(), 1);
     }
 }

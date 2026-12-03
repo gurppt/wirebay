@@ -1,5 +1,5 @@
 use super::{App, Result, Surface, AMBER, BG, DARK, MUTED, PANEL, RIM, SELECTED, TEAL, WHITE};
-use crate::app::{TablePanel, INVENTORY_ACTIONS, INVENTORY_WIDTH};
+use crate::app::{stock_cell, TablePanel, INVENTORY_ACTIONS, INVENTORY_WIDTH};
 use wirebay::document::inventory::CableSpec;
 
 impl Surface<'_> {
@@ -30,6 +30,8 @@ impl Surface<'_> {
             let y = list.y + index as i32 * TablePanel::ROW;
             if state.offset + index == state.selected {
                 self.rect(list.x, y, list.width, TablePanel::ROW, SELECTED)?;
+            } else if index.is_multiple_of(2) {
+                self.rect(list.x, y, list.width, TablePanel::ROW, DARK)?;
             }
             Ok::<_, Box<dyn std::error::Error>>(y + 15)
         };
@@ -119,6 +121,15 @@ impl Surface<'_> {
                     q.remaining(cover).to_string(),
                 ];
                 let y = draw_row(row)?;
+                let area = stock_cell(list, row);
+                let edit = state
+                    .stock
+                    .as_ref()
+                    .filter(|form| !form.new && row + state.offset == state.selected);
+                self.rect(area.x, area.y, area.width, area.height, DARK)?;
+                self.rim(area, if edit.is_some() { super::ACTIVE } else { RIM })?;
+                let count =
+                    edit.map_or_else(|| q.owned.to_string(), |form| format!("{}_", form.quantity));
                 for (i, value) in values.iter().enumerate() {
                     let color = if i == 6 && need > 0 {
                         AMBER
@@ -127,7 +138,13 @@ impl Surface<'_> {
                     } else {
                         WHITE
                     };
-                    cell(y, columns[i], columns[i + 1], color, value)?;
+                    cell(
+                        y,
+                        columns[i],
+                        columns[i + 1],
+                        color,
+                        if i == 5 { &count } else { value },
+                    )?;
                 }
             }
         }
@@ -137,7 +154,7 @@ impl Surface<'_> {
         } else if stock.is_some_and(|form| form.new) {
             "Choisir les fiches / Tab change de champ / longueur facultative".into()
         } else if stock.is_some() {
-            "Total possédé, câbles installés compris / 0 retire la référence du stock".into()
+            "Entrée : valider   Tab : cellule suivante   Échap : annuler".into()
         } else if state.individual {
             a.doc.cables.iter().nth(state.selected).map_or_else(
                 || "Aucun cordon dans l’installation".into(),
@@ -176,7 +193,7 @@ impl Surface<'_> {
             },
             &notice,
         )?;
-        if let Some(form) = stock {
+        if let Some(form) = stock.filter(|form| form.new) {
             let fields = form.fields(&panel);
             for (i, text) in [
                 format!("Longueur mm  {}", form.length),

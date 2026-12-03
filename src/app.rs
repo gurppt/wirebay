@@ -1,26 +1,31 @@
 mod about;
 mod command_dispatch;
 pub use about::About;
+mod canvas_select;
 mod connect_to;
 mod files;
 mod inventory;
+mod matrix;
 mod multipairs;
 pub use files::FileDialog;
-pub use inventory::{ACTIONS as INVENTORY_ACTIONS, PANEL_WIDTH as INVENTORY_WIDTH};
+pub use inventory::{stock_cell, ACTIONS as INVENTORY_ACTIONS, PANEL_WIDTH as INVENTORY_WIDTH};
+pub use matrix::{Grid as MatrixGrid, Matrix};
 pub use multipairs::{MultPanel, MULTIPAIR_ACTIONS, MULTIPAIR_WIDTH};
 mod patch_labels;
 mod patchbay;
 pub use patch_labels::{LabelPanel, LABEL_COLORS};
 mod paths;
+mod preferences;
 mod presets;
 pub use paths::{outcome_label, PathPanel};
+pub use preferences::{Preferences, PreferencesDialog, INTERACTION_COLORS};
 pub use presets::ACTIONS as PRESET_ACTIONS;
 mod table_panel;
 pub use table_panel::TablePanel;
 mod rear;
 pub use connect_to::ConnectTo;
-pub use patchbay::BayDialog;
-pub use rear::{badge_width, DevicePair};
+pub use patchbay::{BayDialog, BayPanel, BayTab, BAY_FIELDS, BAY_MODES};
+pub use rear::{badge_width, segment_distance, DevicePair, RelationPicker};
 #[cfg(test)]
 mod instance_tests;
 mod shortcuts;
@@ -69,19 +74,30 @@ pub struct ModuleMenu {
     pub x: i32,
     pub y: i32,
 }
+pub const CABLE_ACTIONS: [Command; 4] = [
+    Command::CableProps,
+    Command::CycleColor,
+    Command::EditMultipair,
+    Command::Delete,
+];
+pub const CABLE_MENU_WIDTH: i32 = 234;
 #[derive(Clone, PartialEq)]
 pub enum Hit {
     Pin(End),
     Unit(UnitId),
     Mode(UnitId, usize),
     Relation(DevicePair),
+    Cable(u32),
+    Ribbon(u32),
 }
 pub enum Drag {
     Divider,
     Box {
         rect: Rect,
-        ports: bool,
         toggle: bool,
+    },
+    Range {
+        origin: P,
     },
     Plug {
         from: End,
@@ -104,6 +120,11 @@ pub enum Drag {
         origins: Vec<(UnitId, P)>,
     },
 }
+pub struct ConnectionFlash {
+    pub expires: std::time::Instant,
+    pub ids: BTreeSet<u32>,
+    pub ends: BTreeSet<End>,
+}
 pub struct App {
     pub sidebar_offset: usize,
     pub cable_props: Option<crate::cable_props::CableProps>,
@@ -120,6 +141,7 @@ pub struct App {
     pub width: i32,
     pub height: i32,
     pub view: View,
+    pub matrix: Option<Matrix>,
     pub split: Option<SplitAxis>,
     last_split: SplitAxis,
     split_ratio: f64,
@@ -142,6 +164,10 @@ pub struct App {
     pub show_rear_links: bool,
     pub show_connector_icons: bool,
     pub about: Option<About>,
+    pub flash: Option<ConnectionFlash>,
+    pub preferences: Preferences,
+    pub preferences_dialog: Option<PreferencesDialog>,
+    pub source_picker: Option<usize>,
     pub signal_sources: Vec<wirebay::simulation::Terminal>,
     pub signal: Option<wirebay::simulation::Simulation>,
     pub animate_signal: bool,
@@ -153,8 +179,11 @@ pub struct App {
     pub shown_multipair: Option<u32>,
     pub label_editor: Option<patch_labels::LabelEditor>,
     pub files: files::Files,
+    pub relation_picker: Option<RelationPicker>,
+    pub open_relations: BTreeSet<DevicePair>,
     pub rear_links: std::collections::BTreeMap<DevicePair, BTreeSet<u32>>,
     pub context_menu: Option<ModuleMenu>,
+    pub cable_context: Option<P>,
     pub module_colors: std::collections::BTreeMap<UnitId, usize>,
 }
 impl App {
@@ -199,6 +228,10 @@ impl App {
             show_rear_links: true,
             show_connector_icons: true,
             about: None,
+            flash: None,
+            preferences: Preferences::default(),
+            preferences_dialog: None,
+            source_picker: None,
             signal_sources: Vec::new(),
             signal: None,
             animate_signal: false,
@@ -211,9 +244,13 @@ impl App {
             label_editor: None,
             files: files::Files::default(),
             rear_links,
+            relation_picker: None,
+            open_relations: BTreeSet::new(),
             context_menu: None,
+            cable_context: None,
             module_colors: std::collections::BTreeMap::new(),
             view: View::Rear,
+            matrix: None,
             split: None,
             last_split: SplitAxis::SideBySide,
             split_ratio: 0.5,
@@ -230,6 +267,7 @@ impl App {
     pub fn toggle_menu(&mut self, menu: Menu) {
         self.menu_row = 0;
         self.context_menu = None;
+        self.cable_context = None;
         self.menu = if self.menu == Some(menu) {
             None
         } else {
@@ -267,6 +305,7 @@ impl App {
                 crate::document::PatchColor::Amber => 1,
                 crate::document::PatchColor::Blue => 2,
                 crate::document::PatchColor::Violet => 3,
+                crate::document::PatchColor::Palette(n) => usize::from(n),
             }
         })
     }
@@ -307,8 +346,10 @@ impl App {
     }
 
     pub(crate) fn place_unit(&mut self, unit: UnitId) {
-        self.layout.append(&self.doc, unit, false);
-        if self.doc.is_bay(unit) {
+        if !self.doc.front_source(unit) {
+            self.layout.append(&self.doc, unit, false);
+        }
+        if self.doc.has_front_block(unit) {
             self.front_layout.append(&self.doc, unit, true);
         } else if self.view == View::Front {
             self.show(View::Rear);
@@ -359,11 +400,10 @@ impl App {
         }
     }
     pub fn visible_units(&self) -> impl DoubleEndedIterator<Item = UnitId> + '_ {
-        self.doc
-            .units()
-            .filter(|&u| self.view == View::Rear || self.doc.is_bay(u))
+        self.active_layout().blocks.keys().copied()
     }
     fn show(&mut self, view: View) {
+        self.matrix = None;
         if self.split.is_some() {
             self.set_split(None);
             self.status = if view == View::Rear {
@@ -430,18 +470,7 @@ impl App {
         if !units.insert(unit) {
             units.remove(&unit);
         }
-        self.reset_edit();
-        self.sel = match units.len() {
-            0 => Selection::None,
-            1 => Selection::Unit(*units.first().unwrap()),
-            _ => Selection::Units(units),
-        };
-        let count = match &self.sel {
-            Selection::Unit(_) => 1,
-            Selection::Units(units) => units.len(),
-            _ => 0,
-        };
-        self.status = format!("{count} module(s) / Ctrl+clic : ajuster / Glisser : déplacer");
+        self.set_units(units);
     }
 
     fn select_unit(&mut self, u: UnitId) {
@@ -536,6 +565,7 @@ impl App {
         }
         match &self.hover {
             Some(Hit::Pin(e)) => self.doc.attached(e),
+            Some(Hit::Cable(id)) => Some(*id),
             _ => None,
         }
     }
@@ -585,6 +615,8 @@ impl App {
     }
     pub(crate) fn update_rear_links(&mut self) {
         self.rear_links = rear::groups(&self.doc);
+        self.open_relations
+            .retain(|pair| self.rear_links.contains_key(pair));
         self.refresh_signal();
         if matches!(self.hover, Some(Hit::Relation(pair)) if !self.rear_links.contains_key(&pair)) {
             self.hover = None;
@@ -676,6 +708,18 @@ impl App {
         }
     }
     pub fn press(&mut self, button: u8, s: P, shift: bool, ctrl: bool) {
+        if self.relation_picker.is_some() {
+            self.relation_picker_press(button, s);
+            return;
+        }
+        if self.preferences_dialog.is_some() {
+            self.preferences_press(button, s);
+            return;
+        }
+        if self.source_picker.is_some() {
+            self.source_press(button, s);
+            return;
+        }
         if self.files.dialog.is_some() {
             self.file_press(button, s);
             return;
@@ -710,7 +754,7 @@ impl App {
             return;
         }
         if self.bay_dialog.is_some() {
-            self.bay_press(button, s);
+            self.bay_press(button, s, shift, ctrl);
             return;
         }
         if self.connect_to.is_some() {
@@ -734,6 +778,17 @@ impl App {
         if self.editor.is_some() {
             self.editor_press(button, s.x as i32, s.y as i32, shift, ctrl);
             return;
+        }
+        if let Some(origin) = self.cable_context.take() {
+            let at = s - origin;
+            if button == 1 && (0.0..f64::from(CABLE_MENU_WIDTH)).contains(&at.x) && at.y >= 3. {
+                if let Some(&command) =
+                    CABLE_ACTIONS.get(((at.y - 3.) / f64::from(MENU_ROW)) as usize)
+                {
+                    self.execute(command);
+                    return;
+                }
+            }
         }
         if let Some(context) = self.context_menu {
             if button == 1 {
@@ -811,6 +866,8 @@ impl App {
                     self.execute(Command::Front);
                 } else if (316.0..388.0).contains(&s.x) {
                     self.execute(Command::Split);
+                } else if (394.0..480.0).contains(&s.x) {
+                    self.execute(Command::Matrix);
                 } else if s.x >= f64::from(self.width - 52) {
                     self.execute(Command::Overview);
                 }
@@ -840,13 +897,17 @@ impl App {
                     .visible_units()
                     .nth(self.sidebar_offset + (y / self.step()) as usize);
                 if let Some(u) = picked {
-                    if ctrl && !shift && self.view == View::Rear {
+                    if (ctrl || shift) && self.view == View::Rear {
                         self.toggle_unit(u);
                     } else {
                         self.focus(u);
                     }
                 }
             }
+            return;
+        }
+        if self.matrix.is_some() {
+            self.matrix_press(button, s, shift);
             return;
         }
         if button == 1 && self.press_divider(s) {
@@ -883,6 +944,31 @@ impl App {
                         return;
                     }
                 }
+                let hit = self.hit(s);
+                match hit {
+                    Some(Hit::Cable(id)) if !self.selected_ids().contains(&id) => {
+                        self.select_cable(id)
+                    }
+                    Some(Hit::Ribbon(id)) => self.focus_multipair(id),
+                    Some(Hit::Relation(pair)) if self.selected_ids().is_empty() => {
+                        self.set_cables(self.rear_links[&pair].clone(), false);
+                    }
+                    _ => (),
+                }
+                if !self.selected_ids().is_empty()
+                    && matches!(
+                        hit,
+                        Some(Hit::Cable(_) | Hit::Ribbon(_) | Hit::Relation(_)) | None
+                    )
+                {
+                    self.cable_context = Some(p(
+                        s.x.min(f64::from(self.width - CABLE_MENU_WIDTH))
+                            .max(f64::from(SIDEBAR)),
+                        s.y.min(f64::from(self.height - FOOT - 88))
+                            .max(f64::from(HEADER)),
+                    ));
+                    return;
+                }
                 let unit = match (self.view == View::Rear).then(|| self.hit(s)).flatten() {
                     Some(Hit::Unit(unit)) => Some(unit),
                     Some(Hit::Pin(end)) => Some(end.unit),
@@ -906,28 +992,33 @@ impl App {
             1 => (),
             _ => return,
         }
-        let rectangle = |ports| Drag::Box {
-            rect: Rect { a: s, b: s },
-            ports,
-            toggle: ctrl,
-        };
-        if ctrl && !shift && self.view == View::Rear {
-            if let Some(Hit::Unit(unit)) = self.hit(s) {
-                self.toggle_unit(unit);
-                return;
+        let hit = self.hit(s);
+        if shift || ctrl {
+            match hit {
+                Some(Hit::Unit(unit)) if self.view == View::Rear => self.toggle_unit(unit),
+                Some(Hit::Pin(end)) => self.toggle_port(end),
+                Some(Hit::Cable(id)) => self.set_cables(BTreeSet::from([id]), true),
+                Some(Hit::Relation(pair)) => self.set_cables(self.rear_links[&pair].clone(), true),
+                _ => {
+                    self.drag = Some(Drag::Box {
+                        rect: Rect { a: s, b: s },
+                        toggle: true,
+                    })
+                }
             }
-        }
-        if (shift && self.view == View::Rear) || ctrl {
-            self.drag = Some(rectangle(shift && self.view == View::Rear));
             return;
         }
         if self.pick_pin(s, None).is_err() {
             self.status = "Prises trop proches : zoomer".into();
             return;
         }
-        match self.hit(s) {
+        match hit {
             Some(Hit::Pin(e)) => {
-                if matches!(self.sel, Selection::Ports(_)) && self.doc.is_bay(e.unit) {
+                if self.view == View::Rear
+                    && matches!(&self.sel, Selection::Ports(ends) if ends.contains(&e))
+                {
+                    self.drag = Some(Drag::Range { origin: s });
+                } else if matches!(self.sel, Selection::Ports(_)) && self.doc.is_bay(e.unit) {
                     self.range_start = Some(e);
                     self.range_preview();
                 } else {
@@ -953,24 +1044,20 @@ impl App {
                     }
                 }
                 self.select_unit(unit);
-                if self.view == View::Rear {
-                    let offset = w - self.layout.blocks[&unit].pos;
+                if self.view == View::Rear || self.doc.front_source(unit) {
+                    let offset = w - self.active_layout().blocks[&unit].pos;
                     self.drag = Some(Drag::Block { unit, offset });
                 }
             }
             Some(Hit::Mode(unit, pair)) => self.cycle_normal_mode(unit, pair),
-            Some(Hit::Relation(pair)) => {
-                let ids = self.rear_links[&pair].clone();
-                self.status = format!(
-                    "{} / {} / {} cordons",
-                    self.doc.alias(pair.0),
-                    self.doc.alias(pair.1),
-                    ids.len()
-                );
-                self.sel = Selection::Group(ids);
-            }
+            Some(Hit::Relation(pair)) => self.click_relation(s, pair),
+            Some(Hit::Cable(id)) => self.select_cable(id),
+            Some(Hit::Ribbon(id)) => self.focus_multipair(id),
             None => {
-                self.drag = Some(rectangle(false));
+                self.drag = Some(Drag::Box {
+                    rect: Rect { a: s, b: s },
+                    toggle: false,
+                })
             }
         }
     }
@@ -992,6 +1079,14 @@ impl App {
                 }
             }
         }
+        if let Some(ribbon) = self.ribbon().filter(|_| self.view == View::Rear) {
+            if rear::segment_distance(s, ribbon.start, ribbon.end) <= 8. {
+                return Some(Hit::Ribbon(ribbon.id));
+            }
+        }
+        if let Some(pair) = self.rear_hit(s) {
+            return Some(Hit::Relation(pair));
+        }
         self.visible_units()
             .rev()
             .find(|unit| {
@@ -1003,13 +1098,14 @@ impl App {
                 .contains(world)
             })
             .map(Hit::Unit)
-            .or_else(|| self.rear_hit(s).map(Hit::Relation))
+            .or_else(|| self.cable_hit(s).map(Hit::Cable))
     }
     pub fn clear_hover(&mut self) -> bool {
         self.hover.take().is_some()
     }
     pub fn motion(&mut self, s: P) -> bool {
         if self.files.dialog.is_some()
+            || self.relation_picker.is_some()
             || self.paths.open
             || self.presets.is_some()
             || self.inventory.is_some()
@@ -1022,6 +1118,8 @@ impl App {
             || self.editor.is_some()
             || self.catalog.is_some()
             || self.cable_props.is_some()
+            || self.source_picker.is_some()
+            || self.preferences_dialog.is_some()
         {
             return false;
         }
@@ -1031,6 +1129,9 @@ impl App {
                 return true;
             }
             return false;
+        }
+        if self.matrix.is_some() {
+            return self.matrix_hover(s);
         }
         let w = self.active_camera().world(s);
         if let Some(Drag::Plug {
@@ -1068,6 +1169,22 @@ impl App {
         match self.drag {
             Some(Drag::Plug { .. }) => unreachable!(),
             Some(Drag::Divider) => self.move_divider(s),
+            Some(Drag::Range { origin }) => {
+                let delta = s - origin;
+                let target = if delta.x.hypot(delta.y) >= 5. {
+                    self.pick_pin(s, None)
+                        .ok()
+                        .flatten()
+                        .filter(|end| self.doc.is_bay(end.unit))
+                } else {
+                    None
+                };
+                if self.range_start == target {
+                    return false;
+                }
+                self.range_start = target;
+                self.range_preview();
+            }
             Some(Drag::Box { ref mut rect, .. }) => {
                 rect.b = p(
                     s.x.clamp(viewport.x as f64, viewport.right() as f64),
@@ -1097,9 +1214,14 @@ impl App {
             }
             Some(Drag::Block { unit, offset }) => {
                 let pos = (w - offset).snap();
-                if self.layout.blocks[&unit].pos != pos {
-                    self.camera.auto_fit = false;
-                    self.layout.blocks.get_mut(&unit).unwrap().pos = pos;
+                let (layout, camera) = match self.view {
+                    View::Rear => (&mut self.layout, &mut self.camera),
+                    View::Front => (&mut self.front_layout, &mut self.front_camera),
+                };
+                let block = layout.blocks.get_mut(&unit).unwrap();
+                if block.pos != pos {
+                    camera.auto_fit = false;
+                    block.pos = pos;
                 }
             }
             Some(Drag::Blocks { start, ref origins }) => {
@@ -1115,6 +1237,21 @@ impl App {
         }
         true
     }
+    pub(crate) fn flash_connections(&mut self, ids: &[u32]) {
+        if cfg!(unix) && self.preferences.effects {
+            let ends = ids
+                .iter()
+                .flat_map(|id| self.doc.cables[id].ends())
+                .cloned()
+                .collect();
+            self.flash = Some(ConnectionFlash {
+                expires: std::time::Instant::now() + std::time::Duration::from_millis(190),
+                ids: ids.iter().copied().collect(),
+                ends,
+            });
+        }
+    }
+
     fn commit_drop(&mut self, from: &End, to: End) -> Result<(), &'static str> {
         let old = self.snapshot(self.doc.attached(from));
         let id = self.doc.drop_end(from, to.clone())?;
@@ -1122,6 +1259,7 @@ impl App {
             self.created(&[id]);
         } else {
             self.record(old);
+            self.flash_connections(&[id]);
         }
         self.pending = None;
         self.port_context = Some(to);
@@ -1139,11 +1277,12 @@ impl App {
                 );
                 self.record_positions(origins);
             }
-            Some(Drag::Box {
-                rect,
-                ports,
-                toggle,
-            }) => self.finish_box(rect, ports, toggle),
+            Some(Drag::Box { rect, toggle }) => self.finish_canvas_box(rect, toggle),
+            Some(Drag::Range { .. }) if !self.range_targets.is_empty() => self.commit_range(),
+            Some(Drag::Range { .. }) => {
+                self.range_start = None;
+                self.range_targets.clear();
+            }
             Some(Drag::Plug {
                 from, moved: false, ..
             }) => self.pin(from),
@@ -1297,7 +1436,11 @@ mod tests {
         assert_eq!(a.front_camera.zoom, front_zoom);
         assert_eq!(a.front_camera.origin, front_origin);
 
-        a.menu_action(Menu::View, 5);
+        let split_row = crate::commands::menu_entries(Menu::View)
+            .iter()
+            .position(|&entry| entry == Command::SplitStack)
+            .unwrap();
+        a.menu_action(Menu::View, split_row);
         assert_eq!(a.split, Some(SplitAxis::Stacked));
         assert!(a.camera.viewport.bottom() < a.front_camera.viewport.y);
         a.press(1, p(195., 44.), false, false);

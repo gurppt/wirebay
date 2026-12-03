@@ -20,6 +20,16 @@ pub struct InventoryPanel {
     pub notice: String,
 }
 
+pub fn stock_cell(list: Viewport, row: usize) -> Viewport {
+    let x = list.x + 67 * list.width / 100;
+    Viewport {
+        x: x + 1,
+        y: list.y + row as i32 * TablePanel::ROW + 2,
+        width: list.x + 78 * list.width / 100 - x - 5,
+        height: TablePanel::ROW - 4,
+    }
+}
+
 pub struct StockForm {
     pub ends: CableEnds,
     pub length: String,
@@ -28,6 +38,7 @@ pub struct StockForm {
     pub lanes: String,
     pub new: bool,
     spec: CableSpec,
+    replace: bool,
 }
 
 impl StockForm {
@@ -44,6 +55,7 @@ impl StockForm {
             lanes: "8".into(),
             new,
             spec,
+            replace: !new,
         }
     }
 
@@ -279,6 +291,18 @@ impl App {
             if button == 1 {
                 if panel.actions[4].contains(at) {
                     self.finish_stock();
+                } else if !form.new && panel.list.contains(at) {
+                    let row = ((at.y as i32 - panel.list.y) / TablePanel::ROW) as usize;
+                    let index = p.offset + row;
+                    if index < count && stock_cell(panel.list, row).contains(at) {
+                        self.finish_stock();
+                        if self.inventory.as_ref().unwrap().stock.is_none() {
+                            self.select_inventory(
+                                index.min(self.inventory_count().saturating_sub(1)),
+                            );
+                            self.inventory_action(1);
+                        }
+                    }
                 } else if form.new {
                     let count = if form.has_capacity() { 3 } else { 2 };
                     if let Some(field) = form.fields(&panel)[..count]
@@ -305,7 +329,11 @@ impl App {
                 let row = ((at.y as i32 - panel.list.y) / TablePanel::ROW) as usize;
                 if row < panel.rows() && p.offset + row < count {
                     let index = p.offset + row;
+                    let stock = !p.individual && stock_cell(panel.list, row).contains(at);
                     self.select_inventory(index);
+                    if stock {
+                        self.inventory_action(1);
+                    }
                 }
             }
         }
@@ -326,18 +354,43 @@ impl App {
                 }
                 ENTER => self.finish_stock(),
                 0xff09 if form.new => {
-                    form.field = (form.field + 1) % if form.has_capacity() { 3 } else { 2 }
+                    let fields = if form.has_capacity() { 3 } else { 2 };
+                    let delta = if chord.modifiers() & SHIFT != 0 {
+                        fields - 1
+                    } else {
+                        1
+                    };
+                    form.field = (form.field + delta) % fields;
+                }
+                0xff09 => {
+                    let next = if chord.modifiers() & SHIFT != 0 {
+                        p.selected.saturating_sub(1)
+                    } else {
+                        p.selected + 1
+                    };
+                    self.finish_stock();
+                    if self.inventory.as_ref().unwrap().stock.is_none() {
+                        self.select_inventory(next);
+                        self.inventory_action(1);
+                    }
                 }
                 0xff08 => {
-                    input.pop();
+                    if std::mem::take(&mut form.replace) {
+                        input.clear();
+                    } else {
+                        input.pop();
+                    }
                     p.notice.clear();
                 }
                 0x61 if chord.modifiers() == CTRL => {
-                    input.clear();
+                    form.replace = true;
                     p.notice.clear();
                 }
-                _ if chord.modifiers() & !SHIFT == 0 && input.len() < 10 => {
+                _ if chord.modifiers() & !SHIFT == 0 && (form.replace || input.len() < 10) => {
                     if let Some(ch) = character(sym).filter(char::is_ascii_digit) {
+                        if std::mem::take(&mut form.replace) {
+                            input.clear();
+                        }
                         input.push(ch);
                         p.notice.clear();
                     }
@@ -349,11 +402,41 @@ impl App {
         let selected = p.selected;
         match chord.key() {
             ESC => self.inventory = None,
-            ENTER => self.inventory_action(1),
+            ENTER | 0xff09 => self.inventory_action(1),
             0xff52 => self.select_inventory(selected.saturating_sub(1)),
             0xff54 => self.select_inventory(selected + 1),
             0xff63 => self.inventory_action(2),
             _ => (),
         }
     }
+}
+
+#[test]
+fn stock_cells_edit_inline_and_tab_commits_the_previous_quantity() {
+    let mut app = App::with_document(1024, 600, crate::document::Document::dense_console());
+    app.open_inventory();
+    let panel = TablePanel::new(app.width, app.height, PANEL_WIDTH);
+    let cell = stock_cell(panel.list, 0);
+    let spec = *app
+        .inventory
+        .as_ref()
+        .unwrap()
+        .data
+        .rows
+        .keys()
+        .next()
+        .unwrap();
+    app.inventory_press(
+        1,
+        crate::layout::p(f64::from(cell.x + 5), f64::from(cell.y + 5)),
+    );
+    assert!(app.inventory.as_ref().unwrap().stock.is_some());
+    app.inventory_key(Chord::new(b'7'.into(), 0), b'7'.into());
+    app.inventory_key(Chord::new(0xff09, 0), 0xff09);
+    assert_eq!(app.doc.owned_stock(spec), 7);
+    assert_eq!(app.inventory.as_ref().unwrap().selected, 1);
+    app.inventory_key(Chord::new(ESC, 0), ESC);
+    assert!(app.inventory.as_ref().unwrap().stock.is_none());
+    app.undo(false);
+    assert_eq!(app.doc.owned_stock(spec), 0);
 }

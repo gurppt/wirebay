@@ -1,9 +1,8 @@
 use super::{
-    p, point, App, Result, Surface, AMBER, BG, DARK, MUTED, PAINT, PANEL, RIM, SELECTED, TEAL,
-    WHITE,
+    p, point, App, Hit, Result, Surface, AMBER, BG, DARK, MUTED, PANEL, PICKED, RIM, SELECTED,
+    SMALL_CELL, TEAL, WHITE,
 };
 use crate::app::{MultPanel, TablePanel, MULTIPAIR_ACTIONS, MULTIPAIR_WIDTH};
-use std::collections::BTreeSet;
 
 impl Surface<'_> {
     pub(super) fn multipair_panel(&self, a: &App) -> Result<()> {
@@ -119,7 +118,7 @@ impl Surface<'_> {
                         area.y + 6,
                         12,
                         10,
-                        editor.pair.color.map_or(TEAL, |n| PAINT[n]),
+                        editor.pair.color.map_or(TEAL, |n| a.preferences.cables[n]),
                     )?;
                 }
             }
@@ -156,7 +155,7 @@ impl Surface<'_> {
         let notice = if !state.notice.is_empty() {
             state.notice.as_str()
         } else if state.editor.is_some() {
-            "Vérifier l’ordre des voies et saisir la capacité et la longueur communes"
+            "R : inverser A/B / Ctrl+↑↓ : ordonner / Longueur commune en mm"
         } else {
             "Câblage → Assembler / éditer un multipaire depuis une sélection de câbles"
         };
@@ -173,60 +172,46 @@ impl Surface<'_> {
         )
     }
 
-    pub(super) fn multipair_fanout(&self, a: &App, selected: &BTreeSet<u32>) -> Result<()> {
-        let Some(pair) = a.shown_multipair.and_then(|id| a.doc.multipairs().get(&id)) else {
+    pub(super) fn multipair_fanout(&self, a: &App) -> Result<()> {
+        let Some(ribbon) = a.ribbon() else {
             return Ok(());
         };
-        if selected.is_empty()
-            || selected.len() != pair.connected(&a.doc)
-            || selected
-                .iter()
-                .any(|id| !pair.member_ids().any(|member| member == *id))
-        {
-            return Ok(());
-        }
-        let mut anchors = Vec::with_capacity(selected.len());
-        let mut left = p(0., 0.);
-        let mut right = p(0., 0.);
-        for lane in pair.lanes.iter().flatten() {
-            let Some(cable) = a.doc.cables.get(&lane.cable) else {
-                continue;
-            };
-            let (x, y) = if lane.reversed {
-                (&cable.b, &cable.a)
-            } else {
-                (&cable.a, &cable.b)
-            };
-            let (x, y) = (
-                a.camera.screen(a.layout.anchor(x)),
-                a.camera.screen(a.layout.anchor(y)),
-            );
-            anchors.push((x, y));
-            left = left + x;
-            right = right + y;
-        }
-        let n = anchors.len() as f64;
-        let dock = |t| {
-            p(
-                (left.x + (right.x - left.x) * t) / n,
-                (left.y + (right.y - left.y) * t) / n,
-            )
-        };
-        let (start, end) = (dock(0.30), dock(0.70));
-        let color = pair.color.map_or(TEAL, |n| PAINT[n]);
-        for (x, y) in anchors {
-            self.line(&[point(x), point(start)], color)?;
-            self.line(&[point(end), point(y)], color)?;
-        }
-        let delta = end - start;
-        let side = if delta.x.abs() > delta.y.abs() {
-            p(0., 1.)
+        let pair = &a.doc.multipairs()[&ribbon.id];
+        let selected = a.hover == Some(Hit::Ribbon(ribbon.id));
+        let color = if selected {
+            PICKED
         } else {
-            p(1., 0.)
+            pair.color.map_or(TEAL, |n| a.preferences.cables[n])
         };
-        for offset in [p(0., 0.), side, p(-side.x, -side.y)] {
+        let (start, end) = (ribbon.start, ribbon.end);
+        let horizontal = (end.x - start.x).abs() >= (end.y - start.y).abs();
+        for (x, y) in &ribbon.branches {
+            let join_a = if horizontal {
+                p(start.x, x.y)
+            } else {
+                p(x.x, start.y)
+            };
+            let join_b = if horizontal {
+                p(end.x, y.y)
+            } else {
+                p(y.x, end.y)
+            };
+            let mid_a = (*x + join_a) * 0.5;
+            let mid_b = (*y + join_b) * 0.5;
+            self.line(&[point(*x), point(mid_a), point(start)], color)?;
+            self.line(&[point(end), point(mid_b), point(*y)], color)?;
+        }
+        let side = if horizontal { p(0., 1.) } else { p(1., 0.) };
+        for offset in [p(0., 0.), side, side * -1.] {
             self.line(&[point(start + offset), point(end + offset)], color)?;
         }
-        Ok(())
+        let label = format!("×{}/{}", ribbon.branches.len(), pair.lanes.len());
+        let center = (start + end) * 0.5;
+        let width = label.chars().count() as i32 * i32::from(SMALL_CELL) + 8;
+        let x = center.x.round() as i32 - width / 2;
+        let y = center.y.round() as i32 - 7;
+        self.rect(x, y, width, 15, color)?;
+        self.rect(x + 1, y + 1, width - 2, 13, DARK)?;
+        self.raster_text(x + 4, y + 11, color, SMALL_CELL, &label)
     }
 }

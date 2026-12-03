@@ -1,13 +1,16 @@
+mod bay_editor;
 mod bitmap;
 mod cable_props;
 mod editor;
 mod files;
 mod hardware;
 mod inventory;
+mod matrix;
 mod multipairs;
 mod patch_labels;
 mod patchbay;
 mod paths;
+mod preferences;
 mod presets;
 mod shortcuts;
 mod text;
@@ -21,15 +24,18 @@ use std::collections::{BTreeMap, HashSet};
 use text::{BitmapFont, Face, TextStyle, MAIN_CELL, SMALL_CELL};
 use x11rb::{connection::Connection, protocol::xproto::*, rust_connection::RustConnection};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const ERROR: u32 = 0xf96562;
+const ERROR: u32 = crate::app::INTERACTION_COLORS[4];
+const PICKED: u32 = crate::app::INTERACTION_COLORS[0];
+const ACTIVE: u32 = crate::app::INTERACTION_COLORS[1];
+const READY: u32 = crate::app::INTERACTION_COLORS[2];
+const PENDING: u32 = crate::app::INTERACTION_COLORS[3];
 const CONNECTOR_RING: u16 = CONNECTOR_RADIUS + 2;
-const PAINT: [u32; 4] = [TEAL, VIOLET, BLUE, AMBER];
 fn bay_color(a: &App, unit: UnitId) -> u32 {
     let number = a
         .doc
         .alias(unit)
-        .strip_prefix("PB-")
-        .and_then(|n| n.parse::<usize>().ok())
+        .strip_prefix("PB")
+        .and_then(|n| n.trim_start_matches('-').parse::<usize>().ok())
         .unwrap_or(1);
     [TEAL, VIOLET, BLUE, GREEN, AMBER, PINK][number.saturating_sub(1) % 6]
 }
@@ -52,14 +58,19 @@ const ORANGE: u32 = 0xe49b63;
 const CYAN: u32 = 0x79c7d3;
 const PINK: u32 = 0xd58bad;
 const SAND: u32 = 0xd7c486;
-pub(crate) const MODULE_COLORS: [u32; wirebay::document::project::MODULE_COLOR_COUNT] = [
-    TEAL, AMBER, BLUE, VIOLET, GREEN, RED, ORANGE, CYAN, PINK, SAND,
-];
 fn device_color(a: &App, device: UnitId) -> u32 {
-    a.module_colors.get(&device).map_or_else(
-        || a.doc.unit_patch_color(device).rgb(),
-        |&n| MODULE_COLORS[n],
-    )
+    a.preferences.devices[a.module_color_index(device)]
+}
+fn label_color(a: &App, color: crate::document::PatchColor) -> u32 {
+    if let crate::document::PatchColor::Palette(slot) = color {
+        a.preferences
+            .labels
+            .get(usize::from(slot))
+            .copied()
+            .unwrap_or_else(|| color.rgb())
+    } else {
+        color.rgb()
+    }
 }
 fn signal_color(signal: &wirebay::simulation::Signal) -> u32 {
     if signal.conflict {
@@ -83,14 +94,17 @@ pub struct Surface<'a> {
     gcs: BTreeMap<u32, u32>,
     main_font: BitmapFont,
     small_font: BitmapFont,
-    bold_font: Option<BitmapFont>,
+    bold_font: BitmapFont,
     small_gcs: BTreeMap<u32, u32>,
     bold_gcs: BTreeMap<u32, u32>,
     size: (u16, u16),
     dashed: u32,
+    custom: u32,
+    custom_style: std::cell::Cell<(u32, Option<u32>)>,
     masks: [u32; 3],
     connectors: bitmap::Bitmap,
     about_logo: Option<bitmap::Bitmap>,
+    caret_ink: std::cell::Cell<bool>,
 }
 fn i(v: f64) -> i16 {
     v.round() as i16
@@ -114,10 +128,8 @@ impl<'a> Surface<'a> {
         }
         let masks = [visual.red_mask, visual.green_mask, visual.blue_mask];
         let connectors = bitmap::CONNECTORS.upload(c, win, screen.root_depth, masks)?;
-        let missing_font =
-            "Polices bitmap X11 absentes. Installer xfonts-base (Terminus en option).";
-        let main_font = BitmapFont::open(c, Face::Main)?.ok_or(missing_font)?;
-        let small_font = BitmapFont::open(c, Face::Small)?.ok_or(missing_font)?;
+        let main_font = BitmapFont::open(c, Face::Main)?;
+        let small_font = BitmapFont::open(c, Face::Small)?;
         let bold_font = BitmapFont::open(c, Face::Bold)?;
         let buf = c.generate_id()?;
         c.create_pixmap(screen.root_depth, buf, win, w, h)?
@@ -127,26 +139,22 @@ impl<'a> Surface<'a> {
         let mut bold_gcs = BTreeMap::new();
         for color in [
             BG, GRID, DARK, PANEL, RIM, WHITE, MUTED, AMBER, TEAL, TEAL_DARK, SELECTED, BLUE,
-            VIOLET, GREEN, RED, ORANGE, CYAN, PINK, SAND, ERROR,
+            VIOLET, GREEN, RED, ORANGE, CYAN, PINK, SAND, ERROR, PICKED, ACTIVE, READY, PENDING,
         ] {
             let pixel = bitmap::true_color(color, masks);
             for (font, map) in [
-                (Some(&main_font), &mut gcs),
-                (Some(&small_font), &mut small_gcs),
-                (bold_font.as_ref(), &mut bold_gcs),
+                (&main_font, &mut gcs),
+                (&small_font, &mut small_gcs),
+                (&bold_font, &mut bold_gcs),
             ] {
-                let Some(font) = font else {
-                    continue;
-                };
                 let gc = c.generate_id()?;
-                c.create_gc(
-                    gc,
-                    win,
-                    &CreateGCAux::new()
-                        .foreground(pixel)
-                        .font(font.id)
-                        .graphics_exposures(0),
-                )?;
+                let style = CreateGCAux::new().foreground(pixel).graphics_exposures(0);
+                let style = if let Some(id) = font.id {
+                    style.font(id)
+                } else {
+                    style
+                };
+                c.create_gc(gc, win, &style)?;
                 map.insert(color, gc);
             }
         }
@@ -157,8 +165,12 @@ impl<'a> Surface<'a> {
             dashed,
             &ChangeGCAux::new().line_style(LineStyle::ON_OFF_DASH),
         )?;
+        let custom = c.generate_id()?;
+        c.create_gc(custom, win, &CreateGCAux::new().graphics_exposures(0))?;
         Ok(Self {
             c,
+            custom,
+            custom_style: std::cell::Cell::new((u32::MAX, None)),
             win,
             dashed,
             buf,
@@ -173,8 +185,29 @@ impl<'a> Surface<'a> {
             masks,
             connectors,
             about_logo: None,
+            caret_ink: std::cell::Cell::new(false),
         })
     }
+    fn color_gc(&self, color: u32, registered: Option<u32>, font: Option<u32>) -> Result<u32> {
+        if let Some(gc) = registered {
+            return Ok(gc);
+        }
+        let (previous_color, previous_font) = self.custom_style.get();
+        let mut style = ChangeGCAux::new();
+        if previous_color != color {
+            style = style.foreground(bitmap::true_color(color, self.masks));
+        }
+        let font = font.or(previous_font);
+        if font != previous_font {
+            style = style.font(font.unwrap());
+        }
+        if (previous_color, previous_font) != (color, font) {
+            self.c.change_gc(self.custom, &style)?;
+            self.custom_style.set((color, font));
+        }
+        Ok(self.custom)
+    }
+
     fn rect(&self, x: i32, y: i32, w: i32, h: i32, color: u32) -> Result<()> {
         let x2 = (x + w).min(self.size.0.into());
         let y2 = (y + h).min(self.size.1.into());
@@ -183,7 +216,7 @@ impl<'a> Surface<'a> {
         if x2 > x && y2 > y {
             self.c.poly_fill_rectangle(
                 self.buf,
-                self.gcs[&color],
+                self.color_gc(color, self.gcs.get(&color).copied(), None)?,
                 &[Rectangle {
                     x: x as i16,
                     y: y as i16,
@@ -194,6 +227,13 @@ impl<'a> Surface<'a> {
         }
         Ok(())
     }
+    pub(super) fn rim(&self, b: Viewport, color: u32) -> Result<()> {
+        self.rect(b.x, b.y, b.width, 1, color)?;
+        self.rect(b.x, b.bottom() - 1, b.width, 1, color)?;
+        self.rect(b.x, b.y, 1, b.height, color)?;
+        self.rect(b.right() - 1, b.y, 1, b.height, color)
+    }
+
     fn text(&self, x: i32, y: i32, color: u32, s: &str) -> Result<()> {
         self.raster_text(x, y, color, MAIN_CELL, s)
     }
@@ -236,13 +276,10 @@ impl<'a> Surface<'a> {
         )
     }
     fn styled_text(&self, x: i32, y: i32, color: u32, style: TextStyle, s: &str) -> Result<()> {
-        let (font, gc) = match (
-            style.advance,
-            self.bold_font.as_ref().filter(|_| style.bold),
-        ) {
-            (MAIN_CELL, Some(font)) => (font, self.bold_gcs[&color]),
-            (MAIN_CELL, None) => (&self.main_font, self.gcs[&color]),
-            (SMALL_CELL, _) => (&self.small_font, self.small_gcs[&color]),
+        let (font, gc) = match (style.advance, style.bold) {
+            (MAIN_CELL, true) => (&self.bold_font, self.bold_gcs.get(&color).copied()),
+            (MAIN_CELL, false) => (&self.main_font, self.gcs.get(&color).copied()),
+            (SMALL_CELL, _) => (&self.small_font, self.small_gcs.get(&color).copied()),
             _ => return Ok(()),
         };
         let advance = i32::from(style.advance);
@@ -254,21 +291,28 @@ impl<'a> Surface<'a> {
         {
             return Ok(());
         }
-        let (items, len) = font.items(s);
-        if len <= 2 {
-            return Ok(());
-        }
-        self.c
-            .poly_text16(self.buf, gc, x as i16, y as i16, &items[..len])?;
-        if style.bold && style.advance == MAIN_CELL && self.bold_font.is_none() {
-            self.c
-                .poly_text16(self.buf, gc, x as i16 + 1, y as i16, &items[..len])?;
+        let gc = self.color_gc(color, gc, font.id)?;
+        if font.id.is_some() {
+            let (items, len) = font.items(s);
+            if len > 2 {
+                self.c
+                    .poly_text16(self.buf, gc, x as i16, y as i16, &items[..len])?;
+            }
+        } else {
+            let pixels = font.raster(x, y, style.advance, s);
+            for chunk in pixels.chunks(2048) {
+                self.c.poly_fill_rectangle(self.buf, gc, chunk)?;
+            }
         }
         Ok(())
     }
     fn line(&self, points: &[Point], color: u32) -> Result<()> {
-        self.c
-            .poly_line(CoordMode::ORIGIN, self.buf, self.gcs[&color], points)?;
+        self.c.poly_line(
+            CoordMode::ORIGIN,
+            self.buf,
+            self.color_gc(color, self.gcs.get(&color).copied(), None)?,
+            points,
+        )?;
         Ok(())
     }
     fn dot(&self, pt: Point, r: u16, color: u32, solid: bool) -> Result<()> {
@@ -281,9 +325,17 @@ impl<'a> Surface<'a> {
             angle2: 360 * 64,
         };
         if solid {
-            self.c.poly_fill_arc(self.buf, self.gcs[&color], &[arc])?;
+            self.c.poly_fill_arc(
+                self.buf,
+                self.color_gc(color, self.gcs.get(&color).copied(), None)?,
+                &[arc],
+            )?;
         } else {
-            self.c.poly_arc(self.buf, self.gcs[&color], &[arc])?;
+            self.c.poly_arc(
+                self.buf,
+                self.color_gc(color, self.gcs.get(&color).copied(), None)?,
+                &[arc],
+            )?;
         }
         Ok(())
     }
@@ -299,44 +351,6 @@ impl<'a> Surface<'a> {
             self.buf = new;
             self.size = size;
         }
-        if let Some(dialog) = &a.files.dialog {
-            self.rect(0, 0, w, h, BG)?;
-            self.file_dialog(a, dialog)?;
-            return self.present();
-        }
-        if let Some(editor) = &a.shortcuts {
-            self.shortcut_editor(a, editor)?;
-            return self.present();
-        }
-        if a.paths.open {
-            self.rect(0, 0, w, h, BG)?;
-            self.path_panel(a)?;
-            return self.present();
-        }
-        if a.label_editor.is_some() {
-            self.rect(0, 0, w, h, BG)?;
-            self.label_panel(a)?;
-            return self.present();
-        }
-        if a.multipair_panel.is_some() {
-            self.rect(0, 0, w, h, BG)?;
-            self.multipair_panel(a)?;
-            return self.present();
-        }
-        if a.inventory.is_some() {
-            self.rect(0, 0, w, h, BG)?;
-            self.inventory_panel(a)?;
-            return self.present();
-        }
-        if a.presets.is_some() {
-            self.rect(0, 0, w, h, BG)?;
-            self.preset_panel(a)?;
-            return self.present();
-        }
-        if let Some(ed) = &a.cable_props {
-            self.cable_properties(a, ed)?;
-            return self.present();
-        }
         if let Some(cat) = &a.catalog {
             self.catalog(a, cat)?;
             return self.present();
@@ -347,12 +361,16 @@ impl<'a> Surface<'a> {
         }
         self.rect(0, 0, w, h, BG)?;
         let cabled = a.doc.cabled_ports();
-        if let Some(bar) = a.divider() {
+        if let Some(matrix) = &a.matrix {
+            self.matrix(a, matrix, &cabled)?;
+        } else if let Some(bar) = a.divider() {
             for face in [View::Rear, View::Front] {
                 self.clip(a.camera_for(face).viewport)?;
                 self.draw_canvas(a, face, &cabled)?;
             }
             self.clear_clip()?;
+            let active = a.active_camera().viewport;
+            self.rim(active, ACTIVE)?;
             self.rect(bar.x, bar.y, bar.width, bar.height, DARK)?;
             if bar.width < bar.height {
                 self.rect(
@@ -375,11 +393,126 @@ impl<'a> Surface<'a> {
             self.draw_canvas(a, a.view, &cabled)?;
         }
         self.chrome(a)?;
+        if a.drag.is_none()
+            && a.menu.is_none()
+            && a.context_menu.is_none()
+            && a.cable_context.is_none()
+        {
+            if let Some(Hit::Pin(end)) = &a.hover {
+                if let Some(address) = a.doc.patch_address(end) {
+                    let face = if end.is_front() {
+                        View::Front
+                    } else {
+                        View::Rear
+                    };
+                    let camera = a.camera_for(face);
+                    let at = camera.screen(a.layout_for(face).anchor(end));
+                    let area = camera.viewport;
+                    let width = address.chars().count() as i32 * i32::from(MAIN_CELL) + 10;
+                    let x = (at.x.round() as i32 + 11)
+                        .clamp(area.x, (area.right() - width).max(area.x));
+                    let y = (at.y.round() as i32 - 24).max(area.y + 3);
+                    self.rect(x, y, width, 16, DARK)?;
+                    self.rim(
+                        Viewport {
+                            x,
+                            y,
+                            width,
+                            height: 16,
+                        },
+                        RIM,
+                    )?;
+                    self.text(x + 5, y + 12, WHITE, &address)?;
+                }
+            }
+        }
+
+        if let Some(picker) = &a.relation_picker {
+            let b = picker.area;
+            self.rect(b.x, b.y, b.width, b.height, DARK)?;
+            self.rim(b, RIM)?;
+            self.text_fit(
+                b.x + 7,
+                b.y + 16,
+                b.width - 14,
+                TEAL,
+                "CHOISIR UNE RELATION",
+            )?;
+            for (i, &pair) in picker
+                .pairs
+                .iter()
+                .enumerate()
+                .skip(picker.first())
+                .take(picker.rows())
+            {
+                let y = b.y + 24 + ((i - picker.first()) * crate::app::RelationPicker::ROW) as i32;
+                if i == picker.selected {
+                    self.rect(b.x + 2, y, b.width - 4, 18, SELECTED)?;
+                }
+                let label = format!(
+                    "{} · {}  ×{}",
+                    a.doc.alias(pair.0),
+                    a.doc.alias(pair.1),
+                    a.rear_links[&pair].len()
+                );
+                self.text_fit(b.x + 7, y + 13, b.width - 14, WHITE, &label)?;
+            }
+        }
+        if let Some(dialog) = &a.files.dialog {
+            self.file_dialog(a, dialog)?;
+        }
+        if let Some(editor) = &a.shortcuts {
+            self.shortcut_editor(a, editor)?;
+        }
+        if a.paths.open {
+            self.path_panel(a)?;
+        }
+        if a.label_editor.is_some() {
+            self.label_panel(a)?;
+        }
+        if a.multipair_panel.is_some() {
+            self.multipair_panel(a)?;
+        }
+        if a.inventory.is_some() {
+            self.inventory_panel(a)?;
+        }
+        if a.presets.is_some() {
+            self.preset_panel(a)?;
+        }
+        if let Some(ed) = &a.cable_props {
+            self.cable_properties(a, ed)?;
+        }
         if let Some(dialog) = &a.connect_to {
             self.connect_dialog(a, dialog)?;
         }
         if let Some(dialog) = &a.bay_dialog {
             self.bay_dialog(a, dialog)?;
+        }
+        if let Some(dialog) = &a.preferences_dialog {
+            self.preferences(a, dialog)?;
+        }
+        if let Some(index) = a.source_picker {
+            let b = a.source_picker_bounds();
+            self.rect(b.x, b.y, b.width, b.height, DARK)?;
+            self.rim(b, RIM)?;
+            self.text(b.x + 8, b.y + 18, TEAL, "SOURCE DE SIMULATION")?;
+            for (row, instrument) in crate::instance::Instrument::ALL.into_iter().enumerate() {
+                let y = b.y + 27 + row as i32 * 22;
+                if row == index {
+                    self.rect(b.x + 3, y, b.width - 6, 21, SELECTED)?;
+                }
+                self.text_fit(
+                    b.x + 8,
+                    y + 15,
+                    b.width - 16,
+                    if row == index { PICKED } else { WHITE },
+                    &format!(
+                        "{}  /  {} sortie(s)",
+                        instrument.label(),
+                        instrument.channels()
+                    ),
+                )?;
+            }
         }
         if let Some(about) = &a.about {
             self.draw_about(a, about)?;
@@ -456,7 +589,7 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed])
+            .chain([self.dashed, self.custom])
         {
             self.c
                 .set_clip_rectangles(ClipOrdering::UNSORTED, gc, 0, 0, &[rect])?;
@@ -471,7 +604,7 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed])
+            .chain([self.dashed, self.custom])
         {
             self.c.change_gc(gc, &ChangeGCAux::new().clip_mask(0u32))?;
         }
@@ -528,12 +661,43 @@ impl<'a> Surface<'a> {
         };
         let unit_is_active = |unit| active_unit == Some(unit) || (input && a.unit_selected(unit));
         let group_selected = input && matches!(a.sel, Selection::Units(_));
-        if face == View::Rear && input {
-            self.multipair_fanout(a, &selected)?;
+        if face == View::Rear {
+            for path in a.rear_traces() {
+                let cable = &a.doc.cables[&path.id];
+                let color = if a
+                    .flash
+                    .as_ref()
+                    .is_some_and(|flash| flash.ids.contains(&path.id))
+                {
+                    READY
+                } else if selected.contains(&path.id) || trace == Some(path.id) {
+                    PICKED
+                } else {
+                    cable.color.map_or(TEAL, |n| a.preferences.cables[n])
+                };
+                for segment in path.points.windows(2) {
+                    let [from, to] = [segment[0], segment[1]];
+                    let (x, y) = (
+                        from.x.min(to.x).round() as i32,
+                        from.y.min(to.y).round() as i32,
+                    );
+                    let w = (from.x - to.x).abs().round() as i32;
+                    let h = (from.y - to.y).abs().round() as i32;
+                    self.rect(x, y, w.max(2), h.max(2), color)?;
+                }
+                for at in [path.points[0], path.points[5]] {
+                    self.rect(at.x.round() as i32 - 3, at.y.round() as i32 - 3, 6, 6, RIM)?;
+                }
+            }
+            if input {
+                self.multipair_fanout(a)?;
+            }
         }
         if face == View::Rear && a.show_rear_links {
-            for (&pair, ids) in &a.rear_links {
-                let (start, end, center) = a.rear_line(pair);
+            for (pair, center) in a.rear_badges() {
+                let ids = &a.rear_links[&pair];
+                let (start, end, _) = a.rear_line(pair);
+                let opened = a.open_relations.contains(&pair);
                 let active = unit_is_active(pair.0)
                     || unit_is_active(pair.1)
                     || ids.iter().any(|id| selected.contains(id));
@@ -542,8 +706,16 @@ impl<'a> Surface<'a> {
                         .filter_map(|id| a.rear_cable_signal(pair, &a.doc.cables[id]))
                         .max_by_key(|s| (s.conflict, s.confirmed.len(), s.possible.len()))
                 });
-                let color = if a.hover == Some(Hit::Relation(pair)) {
-                    AMBER
+                let color = if a
+                    .flash
+                    .as_ref()
+                    .is_some_and(|flash| !ids.is_disjoint(&flash.ids))
+                {
+                    READY
+                } else if a.hover == Some(Hit::Relation(pair)) {
+                    PICKED
+                } else if opened {
+                    ACTIVE
                 } else if let Some(signal) = signal {
                     signal_color(signal)
                 } else if active {
@@ -553,21 +725,28 @@ impl<'a> Surface<'a> {
                 } else {
                     RIM
                 };
-                if !(input && a.shown_multipair.is_some() && ids == &selected) {
+                if !(opened || input && a.shown_multipair.is_some() && ids == &selected) {
                     self.line(&[point(start), point(end)], color)?;
                 }
                 let width = crate::app::badge_width(ids.len());
                 let x = center.x.round() as i32 - width / 2;
                 let y = center.y.round() as i32;
                 self.rect(x, y - 6, width, 13, DARK)?;
+                if opened || a.hover == Some(Hit::Relation(pair)) {
+                    self.rim(
+                        Viewport {
+                            x,
+                            y: y - 6,
+                            width,
+                            height: 13,
+                        },
+                        color,
+                    )?;
+                }
                 self.small_text(x + 3, y + 3, color, &format!("x{}", ids.len()))?;
             }
         }
-        let mut units: Vec<_> = a
-            .doc
-            .units()
-            .filter(|&u| face == View::Rear || a.doc.is_bay(u))
-            .collect();
+        let mut units: Vec<_> = layout.blocks.keys().copied().collect();
         units.sort_by_key(|&unit| unit_is_active(unit));
         let mut front_icons = Vec::new();
         for u in units {
@@ -587,14 +766,16 @@ impl<'a> Surface<'a> {
             let accent = if active {
                 AMBER
             } else if bay {
-                bay_color(a, u)
+                a.module_colors
+                    .get(&u)
+                    .map_or_else(|| bay_color(a, u), |&n| a.preferences.devices[n])
             } else {
                 device_color(a, u)
             };
-            if bay && b.horizontal {
+            if bay {
                 self.patchbay(a, face, u, accent, cabled)?;
             } else {
-                self.hardware_block(a, u, accent)?;
+                self.hardware_block(a, face, u, accent)?;
             }
             if !b.ports_visible(camera) {
                 continue;
@@ -613,12 +794,13 @@ impl<'a> Surface<'a> {
                     .min((bh as f64 / 8.).max(1.))
                     .clamp(1., 4.) as u16;
                 let hovered = matches!(&a.hover,Some(Hit::Pin(e)) if *e==pin.end);
-                let picked = (matches!(a.sel, Selection::Ports(_))
-                    && a.range_targets.contains(&pin.end))
-                    || matches!(&a.sel,Selection::Ports(ends) if ends.contains(&pin.end))
-                    || a.insert_y
-                        .as_ref()
-                        .is_some_and(|ends| ends.contains(&pin.end))
+                let port_selected =
+                    matches!(&a.sel,Selection::Ports(ends) if ends.contains(&pin.end));
+                let range_target = a.range_targets.contains(&pin.end);
+                let pending = a
+                    .insert_y
+                    .as_ref()
+                    .is_some_and(|ends| ends.contains(&pin.end))
                     || a.pending.as_ref() == Some(&pin.end)
                     || a.paths.draft_contains(&pin.end)
                     || matches!(&a.drag, Some(Drag::Plug { from, .. }) if from == &pin.end);
@@ -633,8 +815,10 @@ impl<'a> Surface<'a> {
                 };
                 let color = match candidate {
                     Some(false) => ERROR,
-                    Some(true) => TEAL,
-                    None if picked => AMBER,
+                    Some(true) => READY,
+                    None if range_target => READY,
+                    None if port_selected => PICKED,
+                    None if pending => PENDING,
                     None if hovered => WHITE,
                     None if connected => TEAL,
                     None => MUTED,
@@ -665,11 +849,37 @@ impl<'a> Surface<'a> {
                         center,
                         radius,
                         color,
-                        connected || picked || candidate == Some(true),
+                        connected
+                            || port_selected
+                            || pending
+                            || range_target
+                            || candidate == Some(true),
                     )?;
                 }
-                if (hovered && !typed_port) || picked || candidate.is_some() {
+                if (hovered && !typed_port) || pending || range_target || candidate.is_some() {
                     self.dot(center, marker_ring, color, false)?;
+                }
+                if port_selected {
+                    let d = if spacing >= 14. {
+                        marker_ring as i32 + 1
+                    } else {
+                        (spacing as i32 / 2).clamp(2, 6)
+                    };
+                    self.rim(
+                        Viewport {
+                            x: px - d,
+                            y: py - d,
+                            width: 2 * d + 1,
+                            height: 2 * d + 1,
+                        },
+                        PICKED,
+                    )?;
+                }
+                if a.flash
+                    .as_ref()
+                    .is_some_and(|flash| flash.ends.contains(&pin.end))
+                {
+                    self.dot(center, marker_ring + 2, READY, false)?;
                 }
                 if candidate == Some(false) {
                     self.line(&[point(s + p(-4., -4.)), point(s + p(4., 4.))], ERROR)?;
@@ -683,9 +893,7 @@ impl<'a> Surface<'a> {
                         self.line(&[point(s + p(r, -r)), point(s + p(-r, r))], ERROR)?;
                     }
                 }
-                if !(bay && b.horizontal)
-                    && (b.horizontal && bh >= 41 || !b.horizontal && spacing >= 12.)
-                {
+                if !bay && (b.horizontal && bh >= 41 || !b.horizontal && spacing >= 12.) {
                     let compact;
                     let label = if b.horizontal
                         && f64::from(text_width(&socket.label) + scale(4.)) > spacing
@@ -776,7 +984,7 @@ impl<'a> Surface<'a> {
                 } else if a.signal.is_some() {
                     a.signal_at(&cable.a).map_or(RIM, signal_color)
                 } else {
-                    cable.color.map_or(TEAL, |n| PAINT[n])
+                    cable.color.map_or(TEAL, |n| a.preferences.cables[n])
                 };
                 let start = camera.screen(layout.anchor(&cable.a));
                 let end = camera.screen(layout.anchor(&cable.b));
@@ -800,12 +1008,16 @@ impl<'a> Surface<'a> {
             }
         }
         if input {
-            if let Some(target) = a
+            if let Some(targets) = a
                 .connect_to
                 .as_ref()
-                .and_then(|dialog| dialog.validate(a).ok())
+                .and_then(|dialog| dialog.destinations(a).ok())
             {
-                self.endpoint_ring(a, &target, 7)?;
+                for target in targets.iter().take(32) {
+                    if a.doc.socket(target).is_some() {
+                        self.endpoint_ring(a, target, 7)?;
+                    }
+                }
             }
         }
         match input.then_some(&a.drag).and_then(Option::as_ref) {
@@ -900,20 +1112,66 @@ impl<'a> Surface<'a> {
         self.c.flush()?;
         Ok(())
     }
+    pub fn toggle_address_caret(&self, a: &App) -> Result<()> {
+        self.address_caret(a, !self.caret_ink.get())
+    }
+
+    pub fn address_caret(&self, a: &App, on: bool) -> Result<()> {
+        let Some(dialog) = &a.connect_to else {
+            return Ok(());
+        };
+        self.caret_ink.set(on);
+        let b = crate::app::ConnectTo::bounds(a.width, a.height);
+        let advance = i32::from(MAIN_CELL);
+        let (_, cursor) = dialog.text_window(((b.width - 26).max(advance) / advance) as usize);
+        let x = (b.x + 13 + cursor as i32 * advance).min(b.right() - 9);
+        let y = b.y + 49;
+        if on {
+            self.c.poly_fill_rectangle(
+                self.win,
+                self.gcs[&ACTIVE],
+                &[Rectangle {
+                    x: x as i16,
+                    y: y as i16,
+                    width: 4,
+                    height: 1,
+                }],
+            )?;
+        } else {
+            self.c.copy_area(
+                self.buf,
+                self.win,
+                self.gcs[&DARK],
+                x as i16,
+                y as i16,
+                x as i16,
+                y as i16,
+                4,
+                1,
+            )?;
+        }
+        self.c.flush()?;
+        Ok(())
+    }
+
     fn connect_dialog(&self, a: &App, dialog: &crate::app::ConnectTo) -> Result<()> {
         use crate::app::ConnectTo;
         let b = ConnectTo::bounds(a.width, a.height);
         self.rect(b.x, b.y, b.width, b.height, RIM)?;
         self.rect(b.x + 1, b.y + 1, b.width - 2, b.height - 2, DARK)?;
         self.rect(b.x + 1, b.y + 1, b.width - 2, 23, PANEL)?;
-        let label = &a.doc.socket(&dialog.from).unwrap().label;
-        self.text_fit(
-            b.x + 8,
-            b.y + 16,
-            b.width - 88,
-            TEAL,
-            &format!("CONNECTER  {} / {label}", a.doc.alias(dialog.from.unit)),
-        )?;
+        let source = &dialog.sources[0];
+        let title = if dialog.sources.len() == 1 {
+            format!(
+                "CONNECTER  {}",
+                a.doc
+                    .patch_address(source)
+                    .unwrap_or_else(|| a.doc.cable_address(source))
+            )
+        } else {
+            format!("CONNECTER  {} PRISES", dialog.sources.len())
+        };
+        self.text_fit(b.x + 8, b.y + 16, b.width - 88, TEAL, &title)?;
         self.text(b.right() - 60, b.y + 16, MUTED, "Annuler")?;
         self.rect(
             b.x + 8,
@@ -922,29 +1180,51 @@ impl<'a> Surface<'a> {
             23,
             if dialog.replace_text { SELECTED } else { PANEL },
         )?;
-        self.text_fit(b.x + 13, b.y + 47, b.width - 26, WHITE, &dialog.input)?;
+        let room = b.width - 26;
+        let (shown, _) = dialog.text_window((room.max(6) / 6) as usize);
+        self.text_fit(b.x + 13, b.y + 47, room, WHITE, shown)?;
+        self.text_fit(
+            b.x + 8,
+            b.y + 70,
+            b.width - 16,
+            MUTED,
+            "Exemple  PB03_T01-06,PB02_B23-24",
+        )?;
         let (color, message, enabled) = if dialog.input.is_empty() {
-            (
-                MUTED,
-                "Saisir une adresse, par exemple PB01T04".to_owned(),
-                false,
-            )
+            (MUTED, "Saisir une destination".into(), false)
         } else {
-            match dialog.validate(a) {
-                Ok(end) => (
-                    TEAL,
-                    format!(
-                        "{} / {} / {} / Libre",
-                        a.doc.alias(end.unit),
-                        if end.is_front() { "Front" } else { "Rear" },
-                        a.doc.socket(&end).unwrap().label
-                    ),
-                    true,
-                ),
+            match dialog.destinations(a) {
+                Ok(ends) => {
+                    let count = format!(
+                        "{} départ(s) / {} arrivée(s)",
+                        dialog.sources.len(),
+                        ends.len()
+                    );
+                    match dialog.validate(a, &ends) {
+                        Ok(()) => {
+                            let address = |end: &crate::document::End| {
+                                a.doc
+                                    .patch_address(end)
+                                    .unwrap_or_else(|| a.doc.cable_address(end))
+                            };
+                            let mut span = ends
+                                .iter()
+                                .take(4)
+                                .map(address)
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            if ends.len() > 4 {
+                                span.push_str(&format!(" … {}", address(ends.last().unwrap())));
+                            }
+                            (TEAL, format!("{count} / {span}"), true)
+                        }
+                        Err(error) => (AMBER, format!("{count} / {error}"), false),
+                    }
+                }
                 Err(error) => (AMBER, error.to_owned(), false),
             }
         };
-        self.text_fit(b.x + 8, b.y + 76, b.width - 16, color, &message)?;
+        self.text_fit(b.x + 8, b.y + 96, b.width - 16, color, &message)?;
         let button = ConnectTo::button(b);
         self.rect(button.x, button.y, button.width, button.height, PANEL)?;
         self.text(
@@ -955,33 +1235,6 @@ impl<'a> Surface<'a> {
         )
     }
 
-    fn bay_dialog(&self, a: &App, dialog: &crate::app::BayDialog) -> Result<()> {
-        use crate::app::BayDialog;
-        let b = BayDialog::bounds(a.width, a.height);
-        self.rect(b.x, b.y, b.width, b.height, RIM)?;
-        self.rect(b.x + 1, b.y + 1, b.width - 2, b.height - 2, DARK)?;
-        self.rect(b.x + 1, b.y + 1, b.width - 2, 23, PANEL)?;
-        let (title, label, action) = if dialog.rename.is_some() {
-            ("RENOMMER LA PATCHBAY", "Nom", "Renommer")
-        } else {
-            ("AJOUTER UNE PATCHBAY TRS", "Paires", "Ajouter")
-        };
-        self.text(b.x + 8, b.y + 16, TEAL, title)?;
-        self.text(b.right() - 57, b.y + 16, MUTED, "Annuler")?;
-        self.text(b.x + 9, b.y + 49, MUTED, label)?;
-        self.rect(
-            b.x + 61,
-            b.y + 33,
-            b.width - 71,
-            23,
-            if dialog.replace { SELECTED } else { PANEL },
-        )?;
-        self.text_fit(b.x + 68, b.y + 49, b.width - 83, WHITE, &dialog.input)?;
-        let button = BayDialog::button(b);
-        self.rect(button.x, button.y, button.width, button.height, TEAL_DARK)?;
-        self.text(button.x + 9, button.y + 15, TEAL, action)?;
-        self.text_fit(b.x + 9, b.y + 72, b.width - 18, AMBER, &dialog.error)
-    }
     fn endpoint_ring(
         &self,
         a: &App,
@@ -1142,9 +1395,10 @@ impl<'a> Surface<'a> {
         for (x, width, label, active) in [
             (8, 76, "+ MODULE", false),
             (90, 64, "+ PB", false),
-            (160, 72, "REAR", a.view == View::Rear),
+            (160, 72, "REAR", a.view == View::Rear && a.matrix.is_none()),
             (238, 72, "FRONT", a.view == View::Front),
-            (316, 72, "SPLIT", a.split.is_some()),
+            (316, 72, "SPLIT", a.split.is_some() && a.matrix.is_none()),
+            (394, 86, "MATRICE", a.matrix.is_some()),
         ] {
             self.rect(x, 31, width, 20, if active { TEAL_DARK } else { DARK })?;
             self.text(x + 10, 46, if active { TEAL } else { WHITE }, label)?;
@@ -1181,7 +1435,9 @@ impl<'a> Surface<'a> {
             let c = if active {
                 AMBER
             } else if bay {
-                bay_color(a, u)
+                a.module_colors
+                    .get(&u)
+                    .map_or_else(|| bay_color(a, u), |&n| a.preferences.devices[n])
             } else {
                 MUTED
             };
@@ -1231,20 +1487,22 @@ impl<'a> Surface<'a> {
                     let socket = a.doc.socket(end).unwrap();
                     let cable = a.doc.attached(end);
                     let label = a.doc.patch_label(end);
+                    let address = a
+                        .doc
+                        .patch_address(end)
+                        .unwrap_or_else(|| a.doc.cable_address(end));
                     let id = cable.map(|id| format!("C{id:03} / ")).unwrap_or_default();
                     if let Some(label) = label {
                         format!(
-                            "{id}{} / {}  >  {} / {} / {}",
-                            a.doc.alias(end.unit),
-                            socket.label,
+                            "{id}{address}  >  {} / {} / {}",
                             label.label,
                             label.group,
                             if label.automatic { "AUTO" } else { "OVERRIDE" }
                         )
                     } else if let Some(id) = cable {
-                        a.cable_label(id)
+                        format!("{address} / {}", a.cable_label(id))
                     } else {
-                        format!("{} / {} / Prise libre", a.doc.alias(end.unit), socket.label)
+                        format!("{address} / {} / Prise libre", socket.connector)
                     }
                 }
                 (Some(Hit::Mode(unit, pair)), _) => a.normal_mode_status(*unit, *pair),
@@ -1304,12 +1562,7 @@ impl<'a> Surface<'a> {
                     })
                     .unwrap_or_else(|| "Viser une prise libre / Relacher ici : annuler".into())
             }),
-            Some(Drag::Box { ports, .. }) => if *ports {
-                "Selection de prises : une rangee d'appareil"
-            } else {
-                "Selection des cordons par leurs prises"
-            }
-            .into(),
+            Some(Drag::Box { .. }) => "Cadre / Modules entiers, prises, puis câbles".into(),
             _ if matches!(a.sel, Selection::Group(_) | Selection::Ports(_)) => a.status.clone(),
             _ => message,
         };
@@ -1367,10 +1620,31 @@ impl<'a> Surface<'a> {
                 }
             }
         }
+        if let Some(origin) = a.cable_context {
+            use crate::app::{CABLE_ACTIONS, CABLE_MENU_WIDTH, MENU_ROW};
+            let bounds = Viewport {
+                x: origin.x as i32,
+                y: origin.y as i32,
+                width: CABLE_MENU_WIDTH,
+                height: MENU_ROW * CABLE_ACTIONS.len() as i32 + 6,
+            };
+            self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
+            self.rim(bounds, RIM)?;
+            for (i, command) in CABLE_ACTIONS.into_iter().enumerate() {
+                let label = command.label();
+                self.text_fit(
+                    bounds.x + 8,
+                    bounds.y + 16 + i as i32 * MENU_ROW,
+                    bounds.width - 16,
+                    if a.available(command) { WHITE } else { RIM },
+                    label,
+                )?;
+            }
+        }
         if let Some(context) = a.context_menu {
             self.rect(context.x, context.y, 282, 188, RIM)?;
             self.rect(context.x + 2, context.y + 2, 278, 184, DARK)?;
-            for (index, color) in MODULE_COLORS.iter().enumerate() {
+            for (index, color) in a.preferences.devices.iter().enumerate() {
                 let x = context.x + 8 + index as i32 * 22;
                 let selected = a.module_color_index(context.unit) == index;
                 self.rect(

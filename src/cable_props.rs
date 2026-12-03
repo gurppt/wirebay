@@ -1,5 +1,8 @@
 //! An inspector edits only fields the user touched. A mixed selection is never flattened implicitly.
-use crate::app::App;
+use crate::{
+    app::App,
+    layout::{p, Viewport},
+};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,9 +19,23 @@ pub struct CableProps {
     pub terminations: [String; 3],
     pub insert_y: bool,
     changed: [bool; 2],
+    pub color: Option<usize>,
+    change_color: bool,
     pub field: Property,
     pub notice: String,
 }
+impl CableProps {
+    pub fn bounds(width: i32, height: i32) -> Viewport {
+        let w = (width - 24).clamp(1, 540);
+        Viewport {
+            x: (width - w) / 2,
+            y: (height - 245) / 2,
+            width: w,
+            height: 245,
+        }
+    }
+}
+
 impl App {
     pub fn open_cable_props(&mut self) {
         let ids = self.selected_ids();
@@ -37,6 +54,11 @@ impl App {
         let same_b = ids
             .iter()
             .all(|id| self.doc.cables[id].plug_b == cable.plug_b);
+        let color = ids
+            .iter()
+            .all(|id| self.doc.cables[id].color == cable.color)
+            .then_some(cable.color)
+            .flatten();
         self.cable_props = Some(CableProps {
             ids,
             group: if mixed[0] { String::new() } else { group },
@@ -65,6 +87,8 @@ impl App {
             ],
             insert_y: cable.insert_y.is_some(),
             changed: [false; 2],
+            color,
+            change_color: false,
             field: Property::Group,
             notice:
                 "Tab : champ   /   Ctrl+A : effacer   /   Entree : appliquer   /   Echap : fermer"
@@ -117,17 +141,35 @@ impl App {
         let Some(ed) = self.cable_props.as_mut() else {
             return;
         };
-        if y < 38 && x >= self.width - 100 {
+        let bounds = CableProps::bounds(self.width, self.height);
+        if !bounds.contains(p(f64::from(x), f64::from(y)))
+            || (y < bounds.y + 24 && x > bounds.right() - 70)
+        {
             self.cable_props = None;
             return;
         }
-        if !(12..self.width - 12).contains(&x) {
-            return;
-        }
+        let x = x - bounds.x;
+        let y = y - bounds.y;
         match y {
-            86..=113 => ed.field = Property::Group,
-            153..=180 => ed.field = Property::Length,
-            280..=310 if x < 158 => self.apply_cable_props(),
+            48..=70 => ed.field = Property::Group,
+            93..=115 if x < 128 => ed.field = Property::Length,
+            93..=115 if x >= 136 => {
+                let index = ((x - 136) / 65) as usize;
+                if let Some(mm) = self.preferences.lengths.get(index) {
+                    ed.length = mm.to_string();
+                    ed.changed[1] = true;
+                    ed.mixed[1] = false;
+                }
+            }
+            128..=148 if (79..175).contains(&x) => {
+                ed.color = Some(((x - 79) / 24) as usize);
+                ed.change_color = true;
+            }
+            206..=231 if x >= bounds.width - 128 => self.apply_cable_props(),
+            206..=231 if (8..175).contains(&x) => {
+                self.cable_props = None;
+                self.execute(crate::commands::Command::EditMultipair);
+            }
             _ => (),
         }
     }
@@ -163,7 +205,9 @@ impl App {
             .into_iter()
             .filter(|id| {
                 let c = &self.doc.cables[id];
-                (ed.changed[0] && c.group != group) || (ed.changed[1] && c.length_mm != length)
+                (ed.changed[0] && c.group != group)
+                    || (ed.changed[1] && c.length_mm != length)
+                    || (ed.change_color && c.color != ed.color)
             })
             .collect();
         let before = self.snapshot(ids.iter().copied());
@@ -174,6 +218,9 @@ impl App {
             }
             if ed.changed[1] {
                 c.length_mm = length;
+            }
+            if ed.change_color {
+                c.color = ed.color;
             }
         }
         self.history.push(before);

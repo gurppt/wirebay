@@ -49,6 +49,16 @@ impl PatchState {
         self.cords.values()
     }
 
+    pub(super) fn mode_in(
+        &self,
+        unit: UnitId,
+        pairs: std::ops::RangeInclusive<usize>,
+    ) -> Option<usize> {
+        self.modes
+            .keys()
+            .find_map(|&(id, pair)| (unit == id && pairs.contains(&pair)).then_some(pair))
+    }
+
     pub fn cord_count(&self) -> usize {
         self.cords.len()
     }

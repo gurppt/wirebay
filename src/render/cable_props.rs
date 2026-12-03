@@ -3,22 +3,33 @@ use crate::cable_props::{CableProps, Property};
 
 impl Surface<'_> {
     pub(super) fn cable_properties(&self, a: &App, ed: &CableProps) -> Result<()> {
-        self.rect(0, 0, a.width, a.height, BG)?;
-        self.rect(0, 0, a.width, 38, DARK)?;
+        let b = CableProps::bounds(a.width, a.height);
+        let x = b.x;
+        let y = b.y;
+        self.rect(x, y, b.width, b.height, DARK)?;
+        self.rim(b, RIM)?;
+        self.rect(x + 1, y + 1, b.width - 2, 22, PANEL)?;
         self.text(
-            12,
-            24,
+            x + 9,
+            y + 16,
             TEAL,
-            &format!("CORDONS   /   {} selectionne(s)", ed.ids.len()),
+            &format!("PROPRIÉTÉS / {} câble(s)", ed.ids.len()),
         )?;
-        self.rect(a.width - 100, 7, 90, 24, PANEL)?;
-        self.text(a.width - 92, 23, WHITE, "Fermer / Esc")?;
-        for (i, (field, y, label, value, empty)) in [
-            (Property::Group, 86, "GROUPE", &ed.group, "Sans groupe"),
+        self.text(b.right() - 52, y + 16, WHITE, "Fermer")?;
+        for (i, (field, top, width, label, value, empty)) in [
+            (
+                Property::Group,
+                48,
+                b.width - 16,
+                "Groupe",
+                &ed.group,
+                "Sans groupe",
+            ),
             (
                 Property::Length,
-                153,
-                "LONGUEUR PHYSIQUE (mm)",
+                93,
+                120,
+                "Longueur (mm)",
                 &ed.length,
                 "Inconnue",
             ),
@@ -26,43 +37,65 @@ impl Surface<'_> {
         .into_iter()
         .enumerate()
         {
-            self.text(12, y - 10, MUTED, label)?;
-            self.rect(
-                12,
-                y,
-                a.width - 24,
-                28,
-                if ed.field == field { TEAL } else { RIM },
-            )?;
-            self.rect(13, y + 1, a.width - 26, 26, DARK)?;
+            self.text(x + 9, y + top - 7, MUTED, label)?;
+            let area = Viewport {
+                x: x + 8,
+                y: y + top,
+                width,
+                height: 22,
+            };
+            self.rect(area.x, area.y, area.width, area.height, BG)?;
+            self.rim(area, if ed.field == field { ACTIVE } else { RIM })?;
             let shown = if ed.mixed[i] {
-                "Valeurs multiples"
+                "Mixte"
             } else if value.is_empty() {
                 empty
             } else {
                 value
             };
-            self.text(
-                20,
-                y + 18,
-                if value.is_empty() { MUTED } else { WHITE },
-                shown,
-            )?;
+            self.text_fit(x + 14, area.y + 15, width - 12, WHITE, shown)?;
         }
-        self.text(12, 201, MUTED, "FICHES PHYSIQUES")?;
-        self.text(20, 220, WHITE, &format!("A  {}", ed.terminations[0]))?;
-        self.text(20, 239, WHITE, &format!("B  {}", ed.terminations[1]))?;
-        if ed.insert_y {
-            self.text(
-                20,
-                258,
-                WHITE,
-                &format!("C  {} / RETURN", ed.terminations[2]),
-            )?;
+        for (index, mm) in a.preferences.lengths.iter().enumerate() {
+            let at = x + 136 + index as i32 * 65;
+            if at + 60 > b.right() {
+                break;
+            }
+            self.rect(at, y + 93, 60, 22, PANEL)?;
+            let label = if mm % 1000 == 0 {
+                format!("{} m", mm / 1000)
+            } else {
+                format!("{mm} mm")
+            };
+            self.text_fit(at + 4, y + 108, 52, WHITE, &label)?;
         }
-        self.rect(12, 280, 146, 30, PANEL)?;
-        self.text(20, 300, WHITE, "Appliquer / Entree")?;
-        self.rect(0, a.height - FOOT, a.width, FOOT, DARK)?;
-        self.text(12, a.height - 9, MUTED, &ed.notice)
+        self.text(x + 9, y + 142, MUTED, "Couleur")?;
+        for (index, &color) in a.preferences.cables.iter().enumerate() {
+            let area = Viewport {
+                x: x + 79 + index as i32 * 24,
+                y: y + 128,
+                width: 20,
+                height: 20,
+            };
+            self.rect(area.x, area.y, area.width, area.height, color)?;
+            if ed.color == Some(index) {
+                self.rim(area, WHITE)?;
+            }
+        }
+        let ends = if ed.insert_y {
+            format!(
+                "A {}   B {}   C {}",
+                ed.terminations[0], ed.terminations[1], ed.terminations[2]
+            )
+        } else {
+            format!("A {}   B {}", ed.terminations[0], ed.terminations[1])
+        };
+        self.text_fit(x + 9, y + 168, b.width - 18, MUTED, &ends)?;
+        self.text_fit(x + 9, y + 194, b.width - 18, MUTED, &ed.notice)?;
+        if a.available(crate::commands::Command::EditMultipair) {
+            self.rect(x + 8, y + 206, 166, 25, PANEL)?;
+            self.text(x + 15, y + 222, WHITE, "Multipaire…")?;
+        }
+        self.rect(b.right() - 128, y + 206, 119, 25, TEAL_DARK)?;
+        self.text(b.right() - 119, y + 222, WHITE, "Appliquer / Entrée")
     }
 }

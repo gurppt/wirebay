@@ -11,7 +11,18 @@ use std::{
 struct Entry {
     schema_version: u32,
     model: String,
-    definition: Definition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    definition: Option<Definition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bay: Option<BayTemplate>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BayTemplate {
+    pub config: crate::document::bay::BayConfig,
+    pub horizontal: bool,
+    pub color: Option<usize>,
 }
 fn directory() -> Result<PathBuf, String> {
     let base = std::env::var_os("XDG_DATA_HOME")
@@ -70,7 +81,8 @@ pub fn save(path: &Path, unit: &str, def: &Definition) -> Result<(), String> {
             &Entry {
                 schema_version: 1,
                 model: unit.into(),
-                definition: def.clone(),
+                definition: Some(def.clone()),
+                bay: None,
             },
         )?;
         out.write_all(b"\n")?;
@@ -83,16 +95,54 @@ pub fn save(path: &Path, unit: &str, def: &Definition) -> Result<(), String> {
     }
     result.map_err(|e| e.to_string())
 }
+pub fn save_bay(path: &Path, key: &str, bay: BayTemplate) -> Result<(), String> {
+    bay.config.validate()?;
+    fs::create_dir_all(path.parent().ok_or("Dossier de bibliothèque absent")?)
+        .map_err(|error| error.to_string())?;
+    let entry = Entry {
+        schema_version: 2,
+        model: key.into(),
+        definition: None,
+        bay: Some(bay),
+    };
+    let bytes = serde_json::to_vec_pretty(&entry).map_err(|error| error.to_string())?;
+    wirebay::document::project::atomic_write(path, &bytes, false).map_err(|error| error.to_string())
+}
+
 pub fn load(path: &Path, unit: &str) -> Result<Definition, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let mut entry: Entry =
-        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
-    if entry.schema_version != 1 || entry.model != unit {
-        return Err("Version ou modele incompatible".into());
+    let (definition, bay) = load_catalog(path, unit)?;
+    if bay.is_some() {
+        return Err("Utiliser l’éditeur de patchbay".into());
     }
-    entry.definition.upgrade_original_inserts();
-    entry.definition.validate()?;
-    Ok(entry.definition)
+    Ok(definition)
+}
+
+pub fn load_catalog(path: &Path, unit: &str) -> Result<(Definition, Option<BayTemplate>), String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let entry: Entry =
+        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
+    if entry.model != unit {
+        return Err("Version ou modèle incompatible".into());
+    }
+    if entry.schema_version == 2 {
+        let bay = entry.bay.ok_or("Modèle de patchbay absent")?;
+        bay.config.validate()?;
+        if bay
+            .color
+            .is_some_and(|index| index >= wirebay::document::project::MODULE_COLOR_COUNT)
+        {
+            return Err("Couleur de patchbay invalide".into());
+        }
+        let definition = bay.config.definition();
+        return Ok((definition, Some(bay)));
+    }
+    if entry.schema_version != 1 || entry.bay.is_some() {
+        return Err("Version ou modèle incompatible".into());
+    }
+    let mut definition = entry.definition.ok_or("Définition de modèle absente")?;
+    definition.upgrade_original_inserts();
+    definition.validate()?;
+    Ok((definition, None))
 }
 
 #[cfg(test)]
@@ -178,4 +228,34 @@ mod tests {
             12
         );
     }
+}
+
+#[test]
+fn copied_bay_model_is_reusable_with_a_new_alias_and_no_cables() {
+    use crate::document::{bay::BayConfig, Document, NormalMode};
+    let mut config = BayConfig::new("FX01".into(), 8);
+    config.model = "FX Rack".into();
+    config.modes[0] = Some(NormalMode::Thru);
+    let path = std::env::temp_dir().join(format!("wirebay-bay-model-{}.json", std::process::id()));
+    let template = BayTemplate {
+        config,
+        horizontal: false,
+        color: Some(5),
+    };
+    save_bay(&path, "FX Rack", template.clone()).unwrap();
+    assert!(save_bay(&path, "FX Rack", template).is_err());
+    let (_, found) = load_catalog(&path, "FX Rack").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut app = crate::app::App::with_document(1024, 600, Document::empty());
+    app.open_bay_template(found.unwrap());
+    app.dispatch_key(
+        crate::commands::Chord::new(crate::commands::ENTER, 0),
+        crate::commands::ENTER,
+    );
+    let bay = app.doc.units().next().unwrap();
+    assert_eq!(app.doc.alias(bay), "PB01");
+    assert_eq!(app.doc.normal_mode(bay, 1), Some(NormalMode::Thru));
+    assert_eq!(app.module_colors.get(&bay), Some(&5));
+    assert!(!app.layout.blocks[&bay].horizontal);
+    assert!(app.doc.cables.is_empty());
 }

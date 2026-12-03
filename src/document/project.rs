@@ -17,7 +17,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
@@ -212,6 +212,7 @@ impl Project {
         let doc = &self.document;
         let text = |value: &str| !value.trim().is_empty() && !value.chars().any(char::is_control);
         let mut aliases = BTreeSet::new();
+        let mut patch_aliases = BTreeSet::new();
         for (&id, instance) in &doc.instances {
             if !(1..=doc.next_unit).contains(&id.0)
                 || !text(&instance.alias)
@@ -222,8 +223,23 @@ impl Project {
             }
             match instance.kind {
                 UnitKind::Hardware => instance.definition.validate()?,
+                UnitKind::Source { front, instrument } => {
+                    let model = &instance.definition;
+                    model.validate_ports(front)?;
+                    if model.sockets.len() != instrument.channels()
+                        || !model.relations.is_empty()
+                        || !model.series_inserts.is_empty()
+                        || model
+                            .sockets
+                            .iter()
+                            .any(|socket| socket.role != Role::Output)
+                    {
+                        return Err("Source factice invalide".into());
+                    }
+                }
                 UnitKind::Patchbay { pairs } => {
-                    if !(1..=256).contains(&pairs)
+                    if !patch_aliases.insert(super::address::compact(&instance.alias))
+                        || !(1..=256).contains(&pairs)
                         || !text(&instance.definition.name)
                         || !instance.definition.relations.is_empty()
                         || !instance.definition.series_inserts.is_empty()
@@ -342,6 +358,7 @@ impl ProjectLayout {
         let point = |coords: [f64; 2]| coords.iter().all(|v| v.abs() <= f64::from(i32::MAX) / 4.);
         if self.rear.iter().any(|(&id, placement)| {
             doc.instance(id).is_none()
+                || doc.front_source(id)
                 || !point(placement.position)
                 || placement
                     .color
@@ -349,7 +366,7 @@ impl ProjectLayout {
         }) || self
             .front
             .iter()
-            .any(|(&id, &pos)| !doc.is_bay(id) || !point(pos))
+            .any(|(&id, &pos)| !doc.has_front_block(id) || !point(pos))
         {
             return Err("Placement ou couleur d’appareil invalide".into());
         }
@@ -365,7 +382,7 @@ impl ProjectLayout {
     }
 }
 
-pub(crate) fn atomic_write(path: &Path, data: &[u8], replace: bool) -> io::Result<()> {
+pub fn atomic_write(path: &Path, data: &[u8], replace: bool) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())

@@ -10,6 +10,46 @@ pub struct UnitId(pub u32);
 pub enum UnitKind {
     Hardware,
     Patchbay { pairs: usize },
+    Source { front: bool, instrument: Instrument },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Instrument {
+    Synth,
+    Drum,
+    Mpc,
+    Guitar,
+    Bass,
+    Mic,
+}
+
+impl Instrument {
+    pub const ALL: [Self; 6] = [
+        Self::Synth,
+        Self::Drum,
+        Self::Mpc,
+        Self::Guitar,
+        Self::Bass,
+        Self::Mic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Synth => "Synthétiseur",
+            Self::Drum => "Boîte à rythmes",
+            Self::Mpc => "MPC",
+            Self::Guitar => "Guitare",
+            Self::Bass => "Basse",
+            Self::Mic => "Micro",
+        }
+    }
+
+    pub fn channels(self) -> usize {
+        match self {
+            Self::Drum | Self::Mpc => 4,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

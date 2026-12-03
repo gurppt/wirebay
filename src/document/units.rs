@@ -1,5 +1,5 @@
 use super::{Cable, Definition, Document, End, NormalMode, PatchLabelOverride, Role};
-use crate::instance::{Instance, UnitId, UnitKind};
+use crate::instance::{Instance, Instrument, UnitId, UnitKind};
 
 pub struct RemovedUnit {
     id: UnitId,
@@ -16,8 +16,9 @@ impl RemovedUnit {
 }
 
 impl Definition {
-    pub(super) fn trs_patchbay(name: &'static str, pairs: usize) -> Self {
-        let mut definition = Self::new(name);
+    pub(super) fn trs_patchbay(name: &str, pairs: usize) -> Self {
+        let mut definition = Self::new("Patchbay TRS");
+        definition.name = name.into();
         for face in ["rear", "front"] {
             for (row, letter) in [("top", "T"), ("bottom", "B")] {
                 for n in 1..=pairs {
@@ -35,6 +36,45 @@ impl Definition {
 }
 
 impl Document {
+    pub fn instrument(&self, id: UnitId) -> Option<Instrument> {
+        match self.instance(id)?.kind {
+            UnitKind::Source { instrument, .. } => Some(instrument),
+            _ => None,
+        }
+    }
+
+    pub fn front_source(&self, id: UnitId) -> bool {
+        self.instance(id)
+            .is_some_and(|instance| matches!(instance.kind, UnitKind::Source { front: true, .. }))
+    }
+
+    pub fn has_front_block(&self, id: UnitId) -> bool {
+        self.is_bay(id) || self.front_source(id)
+    }
+
+    pub fn install_source(
+        &mut self,
+        instrument: Instrument,
+        name: String,
+        front: bool,
+    ) -> Result<UnitId, String> {
+        self.validate_name(&name, None)?;
+        let serial = self.next_unit.checked_add(1).ok_or("Trop d’appareils")?;
+        let mut definition = Definition::new(instrument.label());
+        definition.add_series("OUT", instrument.channels(), Role::Output, "TRS")?;
+        if front {
+            for socket in &mut definition.sockets {
+                socket.id.insert_str(0, "front-");
+            }
+        }
+        self.add_instance(Instance {
+            alias: format!("M-{serial:02}"),
+            name,
+            kind: UnitKind::Source { front, instrument },
+            definition,
+            library_key: String::new(),
+        })
+    }
     pub fn empty() -> Self {
         Self::default()
     }
@@ -80,7 +120,7 @@ impl Document {
         self.patch_pairs(id) > 0
     }
 
-    fn validate_name(&self, name: &str, except: Option<UnitId>) -> Result<(), String> {
+    pub(super) fn validate_name(&self, name: &str, except: Option<UnitId>) -> Result<(), String> {
         if name.is_empty() || name.chars().any(char::is_control) {
             return Err("Nom d'appareil vide ou non affichable".into());
         }
@@ -101,7 +141,7 @@ impl Document {
         Ok(())
     }
 
-    fn add_instance(&mut self, instance: Instance) -> Result<UnitId, String> {
+    pub(super) fn add_instance(&mut self, instance: Instance) -> Result<UnitId, String> {
         let serial = self.next_unit.checked_add(1).ok_or("Trop d'appareils")?;
         let id = UnitId(serial);
         self.instances.insert(id, instance);
@@ -130,30 +170,15 @@ impl Document {
 
     pub fn install_patchbay(&mut self, pairs: usize) -> Result<UnitId, String> {
         if !(1..=256).contains(&pairs) {
-            return Err("Choisir de 1 a 256 paires".into());
+            return Err("Choisir de 1 à 256 paires".into());
         }
-        let mut number = self.next_bay;
-        let alias = loop {
-            number = number.checked_add(1).ok_or("Trop de patchbays")?;
-            let alias = format!("PB-{number:02}");
-            if self.validate_name(&alias, None).is_ok() {
-                break alias;
-            }
-        };
-        let id = self.add_instance(Instance {
-            name: alias.clone(),
-            alias,
-            kind: UnitKind::Patchbay { pairs },
-            definition: Definition::trs_patchbay("Patchbay TRS", pairs),
-            library_key: String::new(),
-        })?;
-        self.next_bay = number;
-        Ok(id)
+        let (_, alias) = self.next_bay_alias()?;
+        self.install_bay_config(super::bay::BayConfig::new(alias, pairs))
     }
 
     pub fn apply_definition(&mut self, id: UnitId, definition: Definition) -> Result<(), String> {
-        if self.is_bay(id) {
-            return Err("Definition de patchbay reservee".into());
+        if self.is_bay(id) || self.instrument(id).is_some() {
+            return Err("Définition de patchbay ou de source réservée".into());
         }
         let current = self.device(id).ok_or("Appareil absent")?;
         definition.validate()?;
@@ -300,7 +325,7 @@ mod tests {
         assert!(doc.patch_label_overrides.is_empty());
         let next = doc.install_patchbay(12).unwrap();
         assert!(next.0 > b.0);
-        assert_eq!(doc.alias(next), "PB-03");
+        assert_eq!(doc.alias(next), "PB03");
         assert!(matches!(doc.restore_unit(previous), Ok(id) if id == a));
         assert_eq!(doc.attached(&source), Some(ids[0]));
         assert_eq!(doc.normal_mode(a, 32), Some(NormalMode::Normal));

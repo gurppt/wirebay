@@ -7,10 +7,19 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+pub fn catalog_split(width: i32) -> i32 {
+    if width >= 720 {
+        (width * 56 / 100).clamp(420, width - 300)
+    } else {
+        width * 56 / 100
+    }
+}
+
 pub struct CatalogEntry {
     pub key: String,
     pub definition: Definition,
     pub local: bool,
+    pub bay: Option<library::BayTemplate>,
 }
 
 pub struct Catalog {
@@ -27,13 +36,14 @@ impl App {
         let notice = match library::list() {
             Ok(keys) => {
                 for key in keys {
-                    match library::path(&key).and_then(|path| library::load(&path, &key)) {
-                        Ok(definition) => {
+                    match library::path(&key).and_then(|path| library::load_catalog(&path, &key)) {
+                        Ok((definition, bay)) => {
                             seen.insert(key.clone());
                             entries.push(CatalogEntry {
                                 key,
                                 definition,
                                 local: true,
+                                bay,
                             });
                         }
                         Err(error) => return self.open_catalog_error(error),
@@ -49,6 +59,7 @@ impl App {
                     key: key.into(),
                     definition,
                     local: false,
+                    bay: None,
                 });
             }
         }
@@ -77,6 +88,11 @@ impl App {
         let Some(entry) = cat.selected.and_then(|index| cat.entries.get(index)) else {
             return;
         };
+        if let Some(template) = entry.bay.clone() {
+            self.catalog = None;
+            self.open_bay_template(template);
+            return;
+        }
         self.editor = Some(Editor::new(
             None,
             entry.key.clone(),
@@ -92,6 +108,10 @@ impl App {
         let Some(entry) = cat.selected.and_then(|index| cat.entries.get(index)) else {
             return;
         };
+        if entry.bay.is_some() {
+            self.catalog_open_selected();
+            return;
+        }
         let mut editor = Editor::new(None, entry.key.clone(), entry.definition.clone());
         editor.start(Field::InstanceName);
         editor.input = format!("{} {}", editor.draft.name, self.doc.count() + 1);
@@ -163,7 +183,7 @@ impl App {
             }
             return;
         }
-        let split = (self.width * 56 / 100).clamp(420, self.width - 300);
+        let split = catalog_split(self.width);
         if x >= split || y < crate::editor::LIST_Y {
             return;
         }

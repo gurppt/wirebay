@@ -6,7 +6,7 @@ use crate::{
 
 impl Surface<'_> {
     pub(super) fn catalog(&self, a: &App, cat: &crate::catalog::Catalog) -> Result<()> {
-        let split = (a.width * 56 / 100).clamp(420, a.width - 300);
+        let split = crate::catalog::catalog_split(a.width);
         let bottom = a.height - 70;
         self.rect(0, 0, a.width, a.height, BG)?;
         self.rect(0, 0, a.width, 38, DARK)?;
@@ -73,18 +73,35 @@ impl Surface<'_> {
             )?;
             let inputs = def.sockets.iter().filter(|s| s.role == Role::Input).count();
             let outputs = def.sockets.len() - inputs;
-            self.text(
-                split + 16,
-                150,
-                MUTED,
-                &format!("Entrees                 {inputs}"),
-            )?;
-            self.text(
-                split + 16,
-                170,
-                MUTED,
-                &format!("Sorties                 {outputs}"),
-            )?;
+            if let Some(bay) = &entry.bay {
+                self.text_fit(
+                    split + 16,
+                    150,
+                    a.width - split - 32,
+                    MUTED,
+                    &format!("Patchbay TRS / {} paires", bay.config.modes.len()),
+                )?;
+                self.text_fit(
+                    split + 16,
+                    170,
+                    a.width - split - 32,
+                    MUTED,
+                    &bay.config.manufacturer,
+                )?;
+            } else {
+                self.text(
+                    split + 16,
+                    150,
+                    MUTED,
+                    &format!("Entrees                 {inputs}"),
+                )?;
+                self.text(
+                    split + 16,
+                    170,
+                    MUTED,
+                    &format!("Sorties                 {outputs}"),
+                )?;
+            }
             self.text(split + 16, 202, TEAL, "APERCU")?;
             self.rect(split + 16, 214, a.width - split - 32, 104, DARK)?;
             let cx = (split + a.width) / 2;
@@ -240,7 +257,7 @@ impl Surface<'_> {
                     self.text(
                         12,
                         LIST_Y + (i - r.scroll) as i32 * ROW_H + 14,
-                        if r.selected == Some(i) { AMBER } else { WHITE },
+                        if r.selected == Some(i) { PICKED } else { WHITE },
                         &format!(
                             "{}  >  {}    /    {}{}",
                             label(&link.from),
@@ -276,7 +293,10 @@ impl Surface<'_> {
                     )?;
                 }
             }
-            self.rect(menu, 38, 220, h - 38, PANEL)?;
+            if r.page == RelationPage::List {
+                self.internal_graph(a, ed, r)?;
+            }
+            self.rect(menu, 82, 220, h - FOOT - 82, PANEL)?;
             for (i, label) in [
                 "Choisir le depart",
                 "Choisir l'arrivee",
@@ -290,6 +310,7 @@ impl Surface<'_> {
                     "Route commutable : OFF"
                 },
                 "Modifier le chemin choisi",
+                "Générer les routes principales",
             ]
             .iter()
             .enumerate()
@@ -315,12 +336,14 @@ impl Surface<'_> {
             self.text(12, h - 9, MUTED, &ed.notice)?;
             return Ok(());
         }
-        self.rect(12, 82, w - 24, 25, PANEL)?;
+        let preview = crate::editor::preview_bounds(w, h);
+        let table = preview.x - 10;
+        self.rect(12, 82, table - 12, 25, PANEL)?;
         self.text(20, 99, WHITE, "ID")?;
         self.text(72, 99, WHITE, "LABEL")?;
-        self.text(w * 42 / 100, 99, WHITE, "DIRECTION")?;
-        self.text(w * 56 / 100, 99, WHITE, "CONNECTEUR")?;
-        self.text(w * 72 / 100, 99, WHITE, "GROUPE")?;
+        self.text(table * 44 / 100, 99, WHITE, "DIRECTION")?;
+        self.text(table * 57 / 100, 99, WHITE, "CONNECTEUR")?;
+        self.text(table * 76 / 100, 99, WHITE, "GROUPE")?;
         for (i, sock) in ed
             .draft
             .sockets
@@ -337,12 +360,12 @@ impl Surface<'_> {
                 WHITE
             };
             if ed.selected.contains(&i) {
-                self.rect(12, y, w - 24, PORT_ROW_H, SELECTED)?;
+                self.rect(12, y, table - 12, PORT_ROW_H, SELECTED)?;
             }
             self.text(20, baseline, MUTED, &format!("{:02}", i + 1))?;
-            self.text(72, baseline, col, &sock.label)?;
+            self.text_fit(72, baseline, table * 44 / 100 - 80, col, &sock.label)?;
             self.text(
-                w * 42 / 100,
+                table * 44 / 100,
                 baseline,
                 col,
                 if sock.role == Role::Input {
@@ -351,7 +374,7 @@ impl Surface<'_> {
                     "OUT"
                 },
             )?;
-            let connector_x = w * 56 / 100;
+            let connector_x = table * 57 / 100;
             if let Some(frame) = super::bitmap::connector_frame(sock.connector_kind(), false) {
                 self.draw_connector(
                     Point {
@@ -368,41 +391,16 @@ impl Surface<'_> {
                 col,
                 sock.connector_kind().short(),
             )?;
-            self.text(w * 72 / 100, baseline, MUTED, &sock.group)?;
-        }
-        let controls_y = h - 100;
-        let preview_y = controls_y - 76;
-        self.text(12, preview_y - 8, TEAL, "APERCU DU MODULE")?;
-        self.rect(12, preview_y, w - 24, 64, DARK)?;
-        let module_w = (ed.draft.sockets.len() as i32 * 22).clamp(180, 420);
-        let module_x = (w - module_w) / 2;
-        self.rect(module_x, preview_y + 12, module_w, 40, PANEL)?;
-        self.text(module_x + 12, preview_y + 36, WHITE, &ed.draft.name)?;
-        let mut input = 0;
-        let mut output = 0;
-        for socket in ed.draft.sockets.iter().take(24) {
-            let (n, y) = if socket.role == Role::Input {
-                let n = input;
-                input += 1;
-                (n, preview_y + 52)
-            } else {
-                let n = output;
-                output += 1;
-                (n, preview_y + 12)
-            };
-            let x = module_x + 18 + (n % 18) * ((module_w - 36) / 18).max(8);
-            self.rect(
-                x,
-                y - 2,
-                5,
-                5,
-                if socket.role == Role::Input {
-                    TEAL
-                } else {
-                    AMBER
-                },
+            self.text_fit(
+                table * 76 / 100,
+                baseline,
+                table * 24 / 100 - 4,
+                MUTED,
+                &sock.group,
             )?;
         }
+        self.hardware_preview(a, ed)?;
+        let controls_y = h - 100;
         let series = [
             "Nom de serie",
             "Nombre de prises",
@@ -449,6 +447,126 @@ impl Surface<'_> {
         }
         self.rect(0, h - FOOT, w, FOOT, DARK)?;
         self.text(12, h - 9, MUTED, &ed.notice)?;
+        Ok(())
+    }
+    fn hardware_preview(&self, a: &App, ed: &Editor) -> Result<()> {
+        let (block, camera) = a.editor_preview(ed);
+        let area = camera.viewport;
+        if area.width < 80 || area.height < 60 {
+            return Ok(());
+        }
+        self.rect(area.x, area.y, area.width, area.height, DARK)?;
+        self.rim(area, RIM)?;
+        self.text(area.x + 8, area.y + 17, TEAL, "APERÇU REAR")?;
+        self.clip(area)?;
+        let accent = ed.color.map_or_else(
+            || ed.target.map_or(TEAL, |unit| device_color(a, unit)),
+            |index| a.preferences.devices[index],
+        );
+        for (index, &color) in a.preferences.devices.iter().enumerate() {
+            let at = crate::editor::preview_swatch(area, index);
+            self.rect(at.x, at.y, at.width, at.height, color)?;
+            if ed.color == Some(index) || ed.color.is_none() && color == accent {
+                self.rim(at, WHITE)?;
+            }
+        }
+        let title = ed
+            .target
+            .map_or(ed.draft.name.as_str(), |unit| a.doc.name(unit));
+        self.hardware_shape(super::hardware::HardwareTile {
+            block: &block,
+            camera: &camera,
+            title,
+            alias: &ed.library_key,
+            accent,
+            selected: false,
+        })?;
+        for (index, pin) in block.pins.iter().enumerate() {
+            let at = camera.screen(pin.offset);
+            let port = &ed.draft.sockets[index];
+            let room = (block.pin_pitch(pin) * camera.zoom) as i32;
+            let selected = ed.selected.contains(&index);
+            let color = if selected { PICKED } else { MUTED };
+            if let Some(frame) = connector_icon_fits(a.show_connector_icons, f64::from(room))
+                .then(|| super::bitmap::connector_frame(port.connector_kind(), selected))
+                .flatten()
+            {
+                self.draw_connector(point(at), frame, area)?;
+            } else {
+                self.dot(point(at), 2, color, selected)?;
+            }
+            if selected {
+                self.dot(point(at), 7, PICKED, false)?;
+            }
+            if block.horizontal && room >= 13 && block.size.y * camera.zoom > 42. {
+                let y = at.y as i32 + if pin.far_side { -9 } else { 18 };
+                let label = if port.label.chars().count() as i32 * i32::from(SMALL_CELL) + 2 <= room
+                {
+                    port.label.clone()
+                } else {
+                    format!("{:02}", pin.slot + 1)
+                };
+                let x = at.x as i32 - label.chars().count() as i32 * i32::from(SMALL_CELL) / 2;
+                self.small_text(x, y, color, &label)?;
+            }
+        }
+        self.clear_clip()
+    }
+
+    fn internal_graph(
+        &self,
+        a: &App,
+        ed: &Editor,
+        routes: &crate::relations::RelationEditor,
+    ) -> Result<()> {
+        use std::collections::BTreeMap;
+        let area = crate::relations::RelationEditor::graph_area(a.width, a.height);
+        if area.width < 228 {
+            return Ok(());
+        }
+        self.rect(area.x, area.y, area.width, area.height, DARK)?;
+        self.rim(area, RIM)?;
+        self.text(area.x + 6, area.y + 15, TEAL, "ENTRÉES")?;
+        self.text(area.right() - 64, area.y + 15, TEAL, "SORTIES")?;
+        let mut ports = [BTreeMap::new(), BTreeMap::new()];
+        for (side, map) in ports.iter_mut().enumerate() {
+            for (at, port) in routes.graph_ports(&ed.draft, area, side) {
+                let selected = routes.from.as_deref() == Some(&port.id)
+                    || routes.to.as_deref() == Some(&port.id);
+                let x = if side == 0 {
+                    area.x + 6
+                } else {
+                    at.x as i32 + 7
+                };
+                self.text_fit(
+                    x,
+                    at.y as i32 + 4,
+                    85,
+                    if selected { PICKED } else { WHITE },
+                    &port.label,
+                )?;
+                self.dot(point(at), 3, if selected { PICKED } else { TEAL }, true)?;
+                map.insert(port.id.as_str(), at);
+            }
+        }
+        for (i, route) in ed.draft.relations.iter().enumerate() {
+            if let (Some(&from), Some(&to)) = (
+                ports[0].get(route.from.as_str()),
+                ports[1].get(route.to.as_str()),
+            ) {
+                let points = crate::relations::RelationEditor::graph_wire(from, to, i).map(point);
+                let color = if routes.selected == Some(i) {
+                    PICKED
+                } else if route.behavior == crate::relations::Behavior::Switch && !route.enabled {
+                    RIM
+                } else if route.behavior == crate::relations::Behavior::Control {
+                    VIOLET
+                } else {
+                    TEAL
+                };
+                self.line(&points, color)?;
+            }
+        }
         Ok(())
     }
 }

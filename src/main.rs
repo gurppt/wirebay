@@ -98,7 +98,8 @@ fn main() -> Result<()> {
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE
         | EventMask::POINTER_MOTION
-        | EventMask::LEAVE_WINDOW;
+        | EventMask::LEAVE_WINDOW
+        | EventMask::FOCUS_CHANGE;
     c.create_window(
         screen.root_depth,
         win,
@@ -115,6 +116,14 @@ fn main() -> Result<()> {
     .check()?;
     let protocols = c.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
     let close = c.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
+    let wm_pid = c.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+    c.change_property32(
+        PropMode::REPLACE,
+        win,
+        wm_pid,
+        AtomEnum::CARDINAL,
+        &[std::process::id()],
+    )?;
     c.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[close])?;
     c.change_property8(
         PropMode::REPLACE,
@@ -144,6 +153,7 @@ fn main() -> Result<()> {
     };
     if !bench {
         app.load_shortcuts();
+        app.load_preferences();
     }
     let mut surface = Surface::new(&c, win, screen, w, h)?;
     c.map_window(win)?;
@@ -158,35 +168,57 @@ fn main() -> Result<()> {
         let focus = app
             .doc
             .find_alias("CR1604")
-            .or_else(|| app.doc.units().next());
+            .or_else(|| app.layout.blocks.keys().next().copied());
         app.press(1, p(175., 44.), false, false);
-        for mode in ["rear", "rear-focus", "front", "split"] {
+        for mode in [
+            "rear",
+            "rear-focus",
+            "rear-expanded",
+            "front",
+            "split",
+            "matrix",
+        ] {
             match mode {
                 "rear-focus" => {
                     if let Some(unit) = focus {
                         app.focus(unit);
                     }
                 }
+                "rear-expanded" => {
+                    let largest = app
+                        .rear_badges()
+                        .into_iter()
+                        .max_by_key(|(pair, _)| app.rear_links[pair].len());
+                    if let Some((pair, _)) = largest {
+                        app.toggle_relation(pair);
+                    }
+                }
+                "matrix" => app.press(1, p(426., 44.), false, false),
                 "front" => app.press(1, p(265., 44.), false, false),
                 "split" => app.press(1, p(350., 44.), false, false),
                 _ => (),
             }
             let start = std::time::Instant::now();
             for n in 0..120 {
-                let camera = if matches!(mode, "front" | "split") {
-                    &mut app.front_camera
+                if mode == "matrix" {
+                    app.press(if n % 2 == 0 { 5 } else { 4 }, p(480., 245.), false, false);
                 } else {
-                    &mut app.camera
-                };
-                camera.origin.x += if n % 2 == 0 { 8. } else { -8. };
+                    let camera = if matches!(mode, "front" | "split") {
+                        &mut app.front_camera
+                    } else {
+                        &mut app.camera
+                    };
+                    camera.origin.x += if n % 2 == 0 { 8. } else { -8. };
+                }
                 surface.draw(&app)?;
                 c.get_input_focus()?.reply()?;
             }
             println!(
-                "view={mode} 120 pans incl. X11 sync: {:.3} ms/frame",
+                "view={mode} 120 redraws incl. X11 sync: {:.3} ms/frame",
                 start.elapsed().as_secs_f64() * 1000. / 120.
             );
         }
+        app.open_relations.clear();
         let Some(unit) = focus else {
             return Ok(());
         };
@@ -208,9 +240,19 @@ fn main() -> Result<()> {
     let mut pressed_button = None;
     let mut visible = true;
     let mut next_frame = Instant::now();
+    let mut caret = None;
+    let mut focused = true;
     loop {
-        let mut event = if visible && app.animation_visible() {
-            wait_for_frame(&c, next_frame)?
+        let deadline = [
+            (visible && app.animation_visible()).then_some(next_frame),
+            app.flash.as_ref().map(|flash| flash.expires),
+            caret.filter(|_| cfg!(unix) && focused && visible && app.connect_to.is_some()),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let mut event = if let Some(deadline) = deadline {
+            wait_for_frame(&c, deadline)?
         } else {
             Some(c.wait_for_event()?)
         };
@@ -228,6 +270,14 @@ fn main() -> Result<()> {
             match e {
                 Event::Expose(_) => dirty = true,
                 Event::VisibilityNotify(e) => visible = e.state != Visibility::FULLY_OBSCURED,
+                Event::FocusIn(_) => {
+                    focused = true;
+                    dirty = true;
+                }
+                Event::FocusOut(_) => {
+                    focused = false;
+                    dirty = true;
+                }
                 Event::UnmapNotify(_) => visible = false,
                 Event::MapNotify(_) => visible = true,
                 Event::ConfigureNotify(e) => {
@@ -249,7 +299,11 @@ fn main() -> Result<()> {
                 Event::ButtonRelease(e) => {
                     if pressed_button == Some(e.detail) {
                         pressed_button = None;
-                        app.motion(p(e.event_x.into(), e.event_y.into()));
+                        let at = p(e.event_x.into(), e.event_y.into());
+                        if e.detail == 1 {
+                            app.release_editor_route(at);
+                        }
+                        app.motion(at);
                         app.release();
                         dirty = true;
                     }
@@ -341,8 +395,22 @@ fn main() -> Result<()> {
             next_frame = now + Duration::from_millis(60);
             dirty = true;
         }
+        if app.flash.as_ref().is_some_and(|flash| flash.expires <= now) {
+            app.flash = None;
+            dirty |= visible;
+        }
+        let wants_caret = app.connect_to.is_some() && focused && visible;
         if dirty {
             surface.draw(&app)?;
+            caret = wants_caret.then_some(now + Duration::from_millis(525));
+            if wants_caret {
+                surface.address_caret(&app, true)?;
+            }
+        } else if wants_caret && caret.is_some_and(|deadline| deadline <= now) {
+            surface.toggle_address_caret(&app)?;
+            caret = Some(now + Duration::from_millis(525));
+        } else if !wants_caret {
+            caret = None;
         }
     }
 }

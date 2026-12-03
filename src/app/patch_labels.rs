@@ -6,10 +6,10 @@ use crate::{
 };
 
 pub const LABEL_COLORS: [PatchColor; 4] = [
-    PatchColor::Teal,
-    PatchColor::Amber,
-    PatchColor::Violet,
-    PatchColor::Blue,
+    PatchColor::Palette(0),
+    PatchColor::Palette(1),
+    PatchColor::Palette(2),
+    PatchColor::Palette(3),
 ];
 
 pub struct LabelEditor {

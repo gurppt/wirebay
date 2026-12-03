@@ -1,5 +1,6 @@
 //! Physical identities. Positions, selection and X11 resources live elsewhere.
 mod address;
+pub mod bay;
 mod definition;
 mod fixtures;
 pub mod inventory;
@@ -10,6 +11,7 @@ mod rows;
 mod stikbay;
 mod units;
 use crate::instance::{Instance, UnitId};
+pub use address::canonical_patch_alias;
 pub use fixtures::reference_unit;
 pub use presets::PatchState;
 use serde::{Deserialize, Serialize};
@@ -77,6 +79,8 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub series_inserts: Vec<crate::model_relation::SeriesInsert>,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manufacturer: String,
     pub sockets: Vec<Socket>,
 }
 impl Definition {
@@ -84,6 +88,7 @@ impl Definition {
         Self {
             last_socket_serial: 0,
             name: name.into(),
+            manufacturer: String::new(),
             relations: vec![],
             series_inserts: vec![],
             sockets: Vec::new(),
@@ -354,6 +359,7 @@ pub enum PatchColor {
     Amber,
     Violet,
     Blue,
+    Palette(u8),
 }
 impl PatchColor {
     pub fn rgb(self) -> u32 {
@@ -362,6 +368,10 @@ impl PatchColor {
             Self::Amber => 0xffbc66,
             Self::Violet => 0xc6abcd,
             Self::Blue => 0x9ebde3,
+            Self::Palette(n) => [0x8dd3c1, 0xffbc66, 0xc6abcd, 0x9ebde3]
+                .get(n as usize)
+                .copied()
+                .unwrap_or(0x8dd3c1),
         }
     }
 }
@@ -389,12 +399,16 @@ pub struct PatchBadge<'a> {
 
 pub struct CabledPorts<'a> {
     document: &'a Document,
-    cords: HashMap<&'a End, &'a Cable>,
+    cords: HashMap<&'a End, (u32, &'a Cable)>,
 }
 
 impl CabledPorts<'_> {
     pub fn occupied(&self, end: &End) -> bool {
         self.cords.contains_key(end)
+    }
+
+    pub fn attached(&self, end: &End) -> Option<u32> {
+        self.cords.get(end).map(|&(id, _)| id)
     }
 
     pub fn patch_badge(&self, end: &End) -> Option<PatchBadge<'_>> {
@@ -408,15 +422,16 @@ impl CabledPorts<'_> {
         } else {
             end
         };
-        self.document.badge_from(end, self.cords.get(end).copied())
+        self.document
+            .badge_from(end, self.cords.get(end).map(|&(_, cable)| cable))
     }
 }
 
 impl Document {
     pub fn cabled_ports(&self) -> CabledPorts<'_> {
         let mut cords = HashMap::with_capacity(self.cables.len().saturating_mul(2));
-        for cable in self.cables.values() {
-            cords.extend(cable.ends().map(|end| (end, cable)));
+        for (&id, cable) in &self.cables {
+            cords.extend(cable.ends().map(|end| (end, (id, cable))));
         }
         CabledPorts {
             document: self,
@@ -467,7 +482,25 @@ impl Document {
             return self.patch_label(&End::new(end.unit, format!("rear-{position}")));
         }
         let badge = self.badge_from(end, self.attached(end).map(|id| &self.cables[&id]))?;
-        Some(PatchLabel {
+        Some(self.label_from_badge(badge))
+    }
+
+    pub fn automatic_patch_label(&self, end: &End) -> Option<PatchLabel> {
+        let cable = &self.cables[&self.attached(end)?];
+        self.automatic_badge(end, cable)
+            .map(|badge| self.label_from_badge(badge))
+    }
+
+    pub fn automatic_patch_badge<'a>(
+        &'a self,
+        end: &End,
+        cabled: &'a CabledPorts<'a>,
+    ) -> Option<PatchBadge<'a>> {
+        self.automatic_badge(end, cabled.cords.get(end)?.1)
+    }
+
+    fn label_from_badge(&self, badge: PatchBadge<'_>) -> PatchLabel {
+        PatchLabel {
             label: if badge.automatic {
                 format!("{} {}", self.alias(badge.peer), badge.role)
             } else {
@@ -477,7 +510,7 @@ impl Document {
             color: badge.color,
             peer: badge.peer,
             automatic: badge.automatic,
-        })
+        }
     }
 
     fn badge_from(&self, end: &End, cable: Option<&Cable>) -> Option<PatchBadge<'_>> {
@@ -491,7 +524,11 @@ impl Document {
                 automatic: false,
             });
         }
-        let peer = peer?;
+        self.automatic_badge(end, cable?)
+    }
+
+    fn automatic_badge(&self, end: &End, cable: &Cable) -> Option<PatchBadge<'_>> {
+        let peer = cable.ends().find(|candidate| *candidate != end)?;
         let socket = self.socket(peer)?;
         Some(PatchBadge {
             role: &socket.label,
@@ -724,47 +761,21 @@ impl Document {
         if !(1..=pairs).contains(&first) {
             return Err("Numero de prise invalide");
         }
-        let origin = &src[0];
-        let first_source = self.socket(origin).ok_or("Prise inconnue")?;
-        if origin.is_front() {
+        if src.iter().any(End::is_front) {
             return Err("Prises arriere requises");
         }
-        let source_row = self
-            .is_bay(origin.unit)
-            .then(|| origin.socket.rsplit_once('-').map(|(row, _)| row))
-            .flatten();
-        let mut ordered = self
-            .device(origin.unit)
-            .ok_or("Appareil absent")?
-            .sockets
-            .iter()
-            .filter(|s| {
-                s.group == first_source.group
-                    && s.role == first_source.role
-                    && source_row
-                        .is_none_or(|row| s.id.rsplit_once('-').is_some_and(|(own, _)| own == row))
-            });
-        for source in src {
-            if source.unit != origin.unit || !ordered.any(|s| s.id == source.socket) {
-                return Err("Selectionner un groupe dans son ordre physique");
-            }
-        }
+        let cabled = self.cabled_ports();
         let mut dest = Vec::new();
         let mut skipped = 0;
         for i in first..=pairs {
             let e = End::new(start.unit, format!("{row}-{i}"));
-            if self.occupied(&e) && skip {
+            if cabled.occupied(&e) && skip {
                 skipped += 1;
                 continue;
             }
             dest.push(e);
             if dest.len() == src.len() {
-                if src.iter().any(|source| dest.contains(source)) {
-                    return Err("Les prises de depart et d'arrivee se recouvrent");
-                }
-                for (source, target) in src.iter().zip(&dest) {
-                    self.validate_link(source, target, None)?;
-                }
+                self.validate_ordered_connections(src, &dest)?;
                 return Ok((dest, skipped));
             }
         }
@@ -777,11 +788,39 @@ impl Document {
         skip: bool,
     ) -> Result<Vec<u32>, &'static str> {
         let (dest, _) = self.plan_range(src, start, skip)?;
-        self.ensure_cable_ids(src.len())?;
+        self.connect_ordered(src, &dest)
+    }
+
+    pub fn validate_ordered_connections(
+        &self,
+        src: &[End],
+        dest: &[End],
+    ) -> Result<(), &'static str> {
+        if src.is_empty() || src.len() != dest.len() {
+            return Err("Nombre de départs et d’arrivées différent");
+        }
+        let cabled = self.cabled_ports();
+        let mut seen = std::collections::BTreeSet::new();
+        for (a, b) in src.iter().zip(dest) {
+            self.validate_link_shape(a, b)?;
+            for end in [a, b] {
+                if !seen.insert(end) {
+                    return Err("Prise répétée dans le câblage");
+                }
+                if cabled.occupied(end) {
+                    return Err("Prise occupée");
+                }
+            }
+        }
+        self.ensure_cable_ids(src.len())
+    }
+
+    pub fn connect_ordered(&mut self, src: &[End], dest: &[End]) -> Result<Vec<u32>, &'static str> {
+        self.validate_ordered_connections(src, dest)?;
         Ok(src
             .iter()
             .cloned()
-            .zip(dest)
+            .zip(dest.iter().cloned())
             .map(|(a, b)| self.insert(a, b))
             .collect())
     }
