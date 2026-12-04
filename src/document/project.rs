@@ -2,8 +2,7 @@
 use super::{
     inventory::{CableEnds, CableSpec},
     multipair::Multipair,
-    rows, Cable, ConnectorKind, Document, End, InsertTerminal, NormalMode, PatchLabelOverride,
-    PatchState, Role,
+    rows, Cable, Document, End, InsertTerminal, NormalMode, PatchLabelOverride, PatchState, Role,
 };
 use crate::{
     instance::{Instance, UnitId, UnitKind},
@@ -19,7 +18,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 8;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
@@ -216,8 +215,29 @@ impl From<&Project> for Stored {
                     }
                 )
             });
+        let version_eight = doc
+            .units()
+            .any(|id| doc.bay_wiring(id).is_some_and(|wiring| !wiring.legacy()))
+            || project.layout.dock.studio[3].contains('\n')
+            || project.layout.dock.studio[3].chars().count() > 120;
+        let version_seven = doc
+            .cables
+            .values()
+            .any(|cable| cable.distribution_y.is_some())
+            || doc
+                .stock
+                .keys()
+                .any(|spec| matches!(spec.ends, CableEnds::Distribution { .. }));
         Self {
-            schema_version: if version_six { VERSION } else { 5 },
+            schema_version: if version_eight {
+                VERSION
+            } else if version_seven {
+                7
+            } else if version_six {
+                6
+            } else {
+                5
+            },
             instances: doc.instances.clone(),
             cables: doc.cables.clone(),
             normal_modes: doc.normal_modes.clone(),
@@ -330,7 +350,7 @@ impl Project {
                         return Err("Source factice invalide".into());
                     }
                 }
-                UnitKind::Patchbay { pairs } => {
+                UnitKind::Patchbay { pairs, wiring } => {
                     if !patch_aliases.insert(super::address::compact(&instance.alias))
                         || !(1..=256).contains(&pairs)
                         || !text(&instance.definition.name)
@@ -339,7 +359,7 @@ impl Project {
                     {
                         return Err(format!("Modèle de patchbay invalide ({})", instance.alias));
                     }
-                    let standard = super::Definition::trs_patchbay("Patchbay TRS", pairs);
+                    let standard = super::Definition::patchbay("Patchbay", pairs, wiring);
                     let sockets = &instance.definition.sockets;
                     if sockets.len() != standard.sockets.len()
                         || sockets
@@ -348,7 +368,7 @@ impl Project {
                             .any(|(actual, expected)| {
                                 actual.id != expected.id
                                     || actual.role != Role::Passive
-                                    || actual.connector_kind() != ConnectorKind::Trs
+                                    || actual.connector_kind() != expected.connector_kind()
                                     || !text(&actual.label)
                                     || !text(&actual.group)
                             })
@@ -370,6 +390,16 @@ impl Project {
                     doc.validate_insert_terminal(port, leg)
                         .map_err(|error| format!("C{id:03} / {error}"))?;
                 }
+            } else if let Some(y) = &cable.distribution_y {
+                for port in cable.ends() {
+                    doc.validate_distribution_terminal(port, y.pinout)
+                        .map_err(|error| format!("C{id:03} / {error}"))?;
+                    if y.pinout != super::DistributionPinout::Unknown
+                        && !cable.termination_at(port).unwrap().plug.balanced()
+                    {
+                        return Err(format!("Fiche de distribution incompatible / C{id:03}"));
+                    }
+                }
             } else {
                 doc.validate_link_shape(&cable.a, &cable.b)
                     .map_err(|error| format!("C{id:03} / {error}"))?;
@@ -387,8 +417,12 @@ impl Project {
                 }
             }
         }
-        for &(unit, pair) in doc.normal_modes.keys() {
-            if !(1..=doc.patch_pairs(unit)).contains(&pair) {
+        for (&(unit, pair), mode) in &doc.normal_modes {
+            if doc
+                .bay_wiring(unit)
+                .is_none_or(|wiring| !wiring.normal_modes().contains(mode))
+                || !(1..=doc.patch_pairs(unit)).contains(&pair)
+            {
                 return Err(format!("Paire inexistante pour la normalisation ({pair})"));
             }
         }
@@ -464,11 +498,12 @@ impl ProjectLayout {
             return Err("Placement ou couleur d’appareil invalide".into());
         }
         if !(138..=340).contains(&self.dock.width)
-            || self
-                .dock
-                .studio
-                .iter()
-                .any(|s| s.chars().count() > 120 || s.chars().any(char::is_control))
+            || self.dock.studio.iter().enumerate().any(|(i, s)| {
+                let multiline = i == 3;
+                s.chars().count() > if multiline { 4096 } else { 120 }
+                    || s.chars()
+                        .any(|ch| ch.is_control() && !(multiline && ch == '\n'))
+            })
         {
             return Err("Panneau ou métadonnées studio invalides".into());
         }
@@ -506,7 +541,7 @@ impl ProjectLayout {
         if self.routes.iter().any(|(&(id, ret), route)| {
             doc.cables
                 .get(&id)
-                .is_none_or(|c| c.is_front() || ret && c.insert_y.is_none())
+                .is_none_or(|c| c.is_front() || ret && c.third_end().is_none())
                 || route.guides.len() > MAX_ROUTE_GUIDES
                 || route.guides.iter().any(|&(pos, _)| !point(pos))
                 || route.label.is_some_and(|t| !(0.0..=1.0).contains(&t))

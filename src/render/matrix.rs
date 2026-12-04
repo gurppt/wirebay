@@ -10,13 +10,13 @@ impl Surface<'_> {
         state: &Matrix,
         cabled: &crate::document::CabledPorts<'_>,
     ) -> Result<()> {
-        let grid = Grid::new(a.canvas_area());
+        let grid = a.matrix_grid();
         let x = grid.area.x;
         let y = grid.area.y;
         let bay = state.bay(&a.doc);
         let bays = state.bay_tabs(&a.doc).count();
         let sides = Grid::sides_at(bays);
-        let search = Grid::search_at(bays);
+        let search = state.search_area(&grid, &a.doc);
         self.clip(grid.area)?;
         for (index, id) in state.bay_tabs(&a.doc).enumerate() {
             let at = x + index as i32 * Grid::BAY_TAB;
@@ -39,22 +39,26 @@ impl Surface<'_> {
         for (i, label) in ["TOP", "BOTTOM"].into_iter().enumerate() {
             let at = x + sides + i as i32 * 66;
             self.rect(at, y, 64, 22, if side == label { SELECTED } else { PANEL })?;
-            self.text(at + 6, y + 16, WHITE, label)?;
-        }
-        let search_width = (grid.area.width - search - 102).clamp(0, 320);
-        self.rect(x + search, y, search_width, 22, DARK)?;
-        self.text_fit(
-            x + search + 6,
-            y + 16,
-            search_width - 12,
-            if state.filtering { ACTIVE } else { MUTED },
-            if state.filter.is_empty() && !state.filtering {
-                "/ Rechercher…"
+            let ink = if i == 1 && bay.is_some_and(|id| !a.doc.has_normalisation(id)) {
+                MUTED
             } else {
-                &state.filter
-            },
-        )?;
-        if search_width > 0 {
+                WHITE
+            };
+            self.text(at + 6, y + 16, ink, label)?;
+        }
+        self.rect(search.x, search.y, search.width, search.height, DARK)?;
+        if state.filter.value.is_empty() && !state.filtering {
+            self.text_fit(
+                search.x + 6,
+                y + 16,
+                search.width - 12,
+                MUTED,
+                "/ Rechercher…",
+            )?;
+        } else {
+            self.text_input(search.x + 6, y + 16, search.width - 12, 1, &state.filter)?;
+        }
+        if search.width > 0 {
             let at = grid.area.right() - 96;
             self.rect(at, y, 96, 22, PANEL)?;
             self.text_fit(
@@ -75,31 +79,33 @@ impl Surface<'_> {
             .map(|end| cabled.attached(&end))
             .collect();
         self.rect(x, y + 25, grid.area.width, Grid::TOP - 26, PANEL)?;
-        self.text_fit(x + 6, y + 45, Grid::LABEL - 10, MUTED, "APPAREIL / PRISE")?;
+        self.text_fit(x + 6, y + 45, grid.label - 10, MUTED, "APPAREIL / PRISE")?;
         let preview = match &a.drag {
             Some(crate::app::Drag::MatrixPatch {
                 sources,
                 target: Some((column, valid)),
-            }) => Some((
-                *column..*column + sources.len(),
-                if *valid { ACTIVE } else { ERROR },
-            )),
+            }) => {
+                let targets = state.patch_targets(&a.doc, *column, sources.len(), a.skip_busy);
+                Some((targets, if *valid { ACTIVE } else { ERROR }))
+            }
             _ => None,
         };
         for (index, attached) in columns.iter().enumerate() {
-            let at = x + Grid::LABEL + index as i32 * Grid::CELL_W;
+            let at = x + grid.label + index as i32 * grid.cell_w;
             let col = state.column_offset + index;
             let conflict = state
                 .conflict
                 .as_ref()
                 .is_some_and(|end| state.end(&a.doc, col).as_ref() == Some(end));
             let color = if conflict {
-                self.rect(at, y + 29, Grid::CELL_W - 1, 2, ERROR)?;
+                self.rect(at, y + 29, grid.cell_w - 1, 2, ERROR)?;
                 ERROR
-            } else if let Some((_, color)) =
-                preview.as_ref().filter(|(range, _)| range.contains(&col))
-            {
-                self.rect(at, y + 29, Grid::CELL_W - 1, 2, *color)?;
+            } else if let Some((_, color)) = preview.as_ref().filter(|(targets, _)| {
+                state
+                    .end(&a.doc, col)
+                    .is_some_and(|end| targets.contains(&end))
+            }) {
+                self.rect(at, y + 29, grid.cell_w - 1, 2, *color)?;
                 *color
             } else if col == state.column {
                 PICKED
@@ -121,18 +127,18 @@ impl Surface<'_> {
             .enumerate()
         {
             let row = index + state.row_offset;
-            let at = y + Grid::TOP + index as i32 * Grid::CELL_H;
+            let at = y + Grid::TOP + index as i32 * grid.cell_h;
             let port = match entry {
                 MatrixRow::Device(id, count) => {
-                    self.rect(x, at, grid.area.width, Grid::CELL_H - 1, PANEL)?;
+                    self.rect(x, at, grid.area.width, grid.cell_h - 1, PANEL)?;
                     let color = super::device_color(a, *id);
-                    self.rect(x + 2, at + 3, 3, Grid::CELL_H - 7, color)?;
-                    let folded = state.folded.contains(id) && state.filter.is_empty();
+                    self.rect(x + 2, at + 3, 3, grid.cell_h - 7, color)?;
+                    let folded = state.folded.contains(id) && state.filter.value.is_empty();
                     let toggle = if folded { '+' } else { '-' };
                     self.text_fit(
                         x + 8,
                         at + 14,
-                        Grid::LABEL - 13,
+                        grid.label - 13,
                         color,
                         &format!("{toggle} {} ({count})", a.doc.alias(*id)),
                     )?;
@@ -149,7 +155,7 @@ impl Surface<'_> {
                 x,
                 at,
                 grid.area.width,
-                Grid::CELL_H - 1,
+                grid.cell_h - 1,
                 if member {
                     SELECTED
                 } else if row.is_multiple_of(2) {
@@ -162,7 +168,7 @@ impl Surface<'_> {
             self.text_fit(
                 x + 17,
                 at + 14,
-                Grid::LABEL - 23,
+                grid.label - 23,
                 if state.conflict.as_ref() == Some(port) {
                     ERROR
                 } else if member {
@@ -173,21 +179,21 @@ impl Surface<'_> {
                 &socket.label,
             )?;
             if attached.is_some() {
-                self.rect(x + Grid::LABEL - 6, at + 7, 3, 5, TEAL)?;
+                self.rect(x + grid.label - 6, at + 7, 3, 5, TEAL)?;
             }
             for (index, &other) in columns.iter().enumerate() {
                 let col = index + state.column_offset;
-                let left = x + Grid::LABEL + index as i32 * Grid::CELL_W;
-                self.rect(left, at, 1, Grid::CELL_H, RIM)?;
+                let left = x + grid.label + index as i32 * grid.cell_w;
+                self.rect(left, at, 1, grid.cell_h, RIM)?;
                 if member && col == state.column {
-                    self.rect(left + 1, at, Grid::CELL_W - 2, Grid::CELL_H - 1, PANEL)?;
+                    self.rect(left + 1, at, grid.cell_w - 2, grid.cell_h - 1, PANEL)?;
                 }
                 if let Some(id) = attached.filter(|_| attached == other) {
                     let highlighted = state.picking_cables && selected_cables.contains(&id);
                     if highlighted {
-                        self.rect(left + 1, at, Grid::CELL_W - 2, Grid::CELL_H - 1, SELECTED)?;
+                        self.rect(left + 1, at, grid.cell_w - 2, grid.cell_h - 1, SELECTED)?;
                     }
-                    let marker = if a.doc.cables[&id].insert_y.is_some() {
+                    let marker = if a.doc.cables[&id].third_end().is_some() {
                         'Y'
                     } else if a.doc.multipair_for(id).is_some() {
                         'M'
@@ -216,10 +222,10 @@ impl Surface<'_> {
                 if left < right && top < bottom {
                     self.rim(
                         crate::layout::Viewport {
-                            x: x + Grid::LABEL + left as i32 * Grid::CELL_W,
-                            y: y + Grid::TOP + top as i32 * Grid::CELL_H,
-                            width: (right - left) as i32 * Grid::CELL_W,
-                            height: (bottom - top) as i32 * Grid::CELL_H,
+                            x: x + grid.label + left as i32 * grid.cell_w,
+                            y: y + Grid::TOP + top as i32 * grid.cell_h,
+                            width: (right - left) as i32 * grid.cell_w,
+                            height: (bottom - top) as i32 * grid.cell_h,
                         },
                         ACTIVE,
                     )?;

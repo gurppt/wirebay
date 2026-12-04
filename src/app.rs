@@ -19,6 +19,7 @@ mod multipairs;
 pub use files::{Browser as FileBrowser, FileDialog};
 pub use inventory::{inventory_table, stock_cell, InventoryPanel, ACTIONS as INVENTORY_ACTIONS};
 pub use matrix::{Grid as MatrixGrid, Matrix, MatrixRow};
+pub(crate) use multipairs::Ribbon;
 pub use multipairs::{MultPanel, MULTIPAIR_ACTIONS, MULTIPAIR_WIDTH};
 mod patch_labels;
 mod patchbay;
@@ -33,16 +34,19 @@ mod table_panel;
 pub use table_panel::TablePanel;
 mod rear;
 pub use connect_to::ConnectTo;
-pub use patchbay::{BayDialog, BayPanel, BayTab, BAY_FIELDS, BAY_MODES};
+pub use patchbay::{BayDialog, BayPanel, BayTab, BAY_FIELDS};
 pub use rear::{DevicePair, RelationPicker};
 #[cfg(test)]
 mod instance_tests;
 mod shortcuts;
 mod signal;
+pub use signal::SIGNAL_CHOICES;
 mod split;
+mod updates;
 pub(crate) use command_dispatch::{MENU_PADDING, MENU_ROW};
 pub use shortcuts::{ShortcutEditor, ShortcutLayout};
 pub use split::SplitAxis;
+pub(crate) use updates::Updates;
 
 use crate::commands::{Command, Keymap};
 use crate::instance::UnitId;
@@ -50,8 +54,25 @@ use crate::{
     document::{Document, End},
     layout::*,
 };
-use crate::{editing::History, selection::Rect};
+use crate::{
+    editing::History,
+    selection::Rect,
+    text_input::{TextField, TextInput},
+};
 use std::collections::BTreeSet;
+use wirebay::document::{DistributionPinout, InsertTerminal};
+
+#[derive(Clone, Copy)]
+pub(crate) enum YKind {
+    Insert,
+    Distribution(DistributionPinout),
+}
+
+pub(crate) struct YDraft {
+    kind: YKind,
+    pub ends: Vec<End>,
+}
+
 pub const LIST_START: i32 = HEADER + 33;
 #[derive(Clone, PartialEq)]
 pub enum Selection {
@@ -76,6 +97,22 @@ pub enum Menu {
     View,
     Simulation,
     Inventory,
+}
+impl Menu {
+    pub(crate) fn label(self) -> std::borrow::Cow<'static, str> {
+        crate::locale::text(
+            match self {
+                Self::File => "menu.File",
+                Self::Edit => "menu.Edit",
+                Self::Module => "menu.Module",
+                Self::Cable => "menu.Cable",
+                Self::View => "menu.View",
+                Self::Simulation => "menu.Simulation",
+                Self::Inventory => "menu.Inventory",
+            },
+            "",
+        )
+    }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ModuleMenu {
@@ -123,6 +160,11 @@ pub enum Drag {
         rect: Rect,
         toggle: bool,
     },
+    Text {
+        area: Viewport,
+        field: TextField,
+    },
+    PreferenceColor(usize),
     MatrixBox {
         start: (usize, usize),
         end: (usize, usize),
@@ -164,13 +206,16 @@ pub struct ConnectionFlash {
     pub ends: BTreeSet<End>,
 }
 pub struct App {
+    pub(crate) updates: Updates,
+    pub(crate) placement_flash: Option<(UnitId, std::time::Instant)>,
+    last_canvas_pointer: Option<(View, P)>,
     pub frames: std::collections::BTreeMap<u32, wirebay::document::project::StudioFrame>,
     pub frame_target: Option<u32>,
-    pub frame_name: Option<(u32, String)>,
+    pub(crate) frame_name: Option<(u32, TextInput)>,
     pub dock: wirebay::document::project::DockState,
-    pub studio_edit: Option<(usize, String)>,
+    pub(crate) studio_edit: Option<(usize, crate::text_input::TextInput)>,
     pub sidebar_offset: usize,
-    pub parc_filter: String,
+    pub(crate) parc_filter: TextInput,
     pub parc_search: bool,
     pub cable_props: Option<crate::cable_props::CableProps>,
     pub catalog: Option<crate::catalog::Catalog>,
@@ -196,7 +241,7 @@ pub struct App {
     pub range_targets: Vec<End>,
     pub range_start: Option<End>,
     pub skip_busy: bool,
-    pub insert_y: Option<Vec<End>>,
+    pub(crate) y_draft: Option<YDraft>,
     pub menu: Option<Menu>,
     pub menu_row: usize,
     pub keymap: Keymap,
@@ -221,7 +266,6 @@ pub struct App {
     pub presets: Option<presets::Presets>,
     pub inventory: Option<inventory::InventoryPanel>,
     pub multipair_panel: Option<multipairs::MultPanel>,
-    pub shown_multipair: Option<u32>,
     pub(crate) ribbon_transition: Option<multipairs::RibbonTransition>,
     pub label_editor: Option<patch_labels::LabelEditor>,
     pub files: files::Files,
@@ -256,11 +300,14 @@ impl App {
             frame_name: None,
             dock: Default::default(),
             studio_edit: None,
+            updates: Updates::default(),
+            placement_flash: None,
+            last_canvas_pointer: None,
             editor: None,
             catalog: None,
             cable_props: None,
             sidebar_offset: 0,
-            parc_filter: String::new(),
+            parc_filter: TextInput::new(String::new(), 48, false),
             parc_search: false,
             doc,
             layout,
@@ -276,8 +323,8 @@ impl App {
             history: History::default(),
             range_start: None,
             range_targets: vec![],
-            skip_busy: true,
-            insert_y: None,
+            skip_busy: false,
+            y_draft: None,
             menu: None,
             menu_row: 0,
             keymap: Keymap::default(),
@@ -302,7 +349,6 @@ impl App {
             presets: None,
             inventory: None,
             multipair_panel: None,
-            shown_multipair: None,
             ribbon_transition: None,
             label_editor: None,
             files: files::Files::default(),
@@ -392,7 +438,7 @@ impl App {
         })
     }
 
-    pub const MODULE_ACTIONS: [Command; 7] = [
+    pub const MODULE_ACTIONS: [Command; 8] = [
         Command::EditModule,
         Command::EditRouting,
         Command::RenameModule,
@@ -400,6 +446,7 @@ impl App {
         Command::Duplicate,
         Command::SaveModel,
         Command::Delete,
+        Command::ExportSingleStikbay,
     ];
     fn context_action(&mut self, unit: UnitId, index: usize) {
         self.context_menu = None;
@@ -419,7 +466,19 @@ impl App {
         };
         let name = format!("{} copie {}", self.doc.name(unit), self.doc.count() + 1);
         let key = instance.library_key.clone();
-        match self.doc.install(&key, name, instance.definition.clone()) {
+        let result = if let Some(mut config) = self.doc.bay_config(unit) {
+            self.doc.next_bay_alias().and_then(|(_, alias)| {
+                config.name = name;
+                config.alias = alias;
+                self.doc.install_bay_config(config)
+            })
+        } else if let Some(instrument) = self.doc.instrument(unit) {
+            self.doc
+                .install_source(instrument, name, self.doc.front_source(unit))
+        } else {
+            self.doc.install(&key, name, instance.definition.clone())
+        };
+        match result {
             Ok(copy) => {
                 self.place_unit(copy);
             }
@@ -441,18 +500,33 @@ impl App {
             .visible_units()
             .count()
             .saturating_sub(self.sidebar_rows());
-        let visible = match self.view {
-            View::Front => self
-                .front_layout
-                .try_place_in_view(unit, &self.front_camera),
-            View::Rear => self.layout.try_place_in_view(unit, &self.camera),
-        };
+        let camera = *self.active_camera();
+        let area = camera.viewport;
+        let wanted = self
+            .last_canvas_pointer
+            .filter(|&(face, point)| face == self.view && area.contains(point))
+            .map_or_else(
+                || {
+                    p(
+                        f64::from(area.x + area.width / 2),
+                        f64::from(area.y + area.height / 2),
+                    )
+                },
+                |(_, at)| at,
+            );
+        let free = self.active_layout_mut().place_near(unit, &camera, wanted);
         self.select_unit(unit);
-        if !visible {
+        if !free {
             self.status = format!(
-                "{} placé hors cadre / Cliquer sur son nom dans le parc pour le localiser",
+                "{} placé près du pointeur / Zone encombrée",
                 self.doc.name(unit)
             );
+        }
+        if self.preferences.effects {
+            self.placement_flash = Some((
+                unit,
+                std::time::Instant::now() + std::time::Duration::from_millis(200),
+            ));
         }
         self.record_placement(unit);
         self.refresh_signal();
@@ -472,6 +546,13 @@ impl App {
     pub fn active_layout(&self) -> &Layout {
         self.layout_for(self.view)
     }
+    fn active_layout_mut(&mut self) -> &mut Layout {
+        match self.view {
+            View::Rear => &mut self.layout,
+            View::Front => &mut self.front_layout,
+        }
+    }
+
     pub fn layout_for(&self, view: View) -> &Layout {
         match view {
             View::Rear => &self.layout,
@@ -574,7 +655,7 @@ impl App {
         self.set_units(units);
     }
 
-    fn select_unit(&mut self, u: UnitId) {
+    pub(crate) fn select_unit(&mut self, u: UnitId) {
         self.port_context = None;
         self.sel = Selection::Unit(u);
         let Some(device) = self.doc.device(u) else {
@@ -595,6 +676,108 @@ impl App {
             )
         };
     }
+    pub(crate) fn clipboard_input(&mut self) -> Option<(TextField, &mut TextInput)> {
+        if let Some(dialog) = &mut self.files.dialog {
+            if dialog.captures_text() && dialog.browser.is_none() {
+                return Some((TextField::File(dialog.editing_name), dialog.active()));
+            }
+        } else if let Some(dialog) = &mut self.connect_to {
+            return Some((TextField::Address, &mut dialog.input));
+        } else if let Some(preferences) = &mut self.preferences_dialog {
+            let field = preferences.field;
+            return Some((
+                TextField::Preference(field),
+                if field == 4 {
+                    &mut preferences.hex
+                } else {
+                    &mut preferences.lengths[field]
+                },
+            ));
+        } else if let Some(catalog) = self.catalog.as_mut().filter(|catalog| catalog.searching) {
+            return Some((TextField::Catalog, &mut catalog.query));
+        } else if let Some(matrix) = self.matrix.as_mut().filter(|matrix| matrix.filtering) {
+            return Some((TextField::Matrix, &mut matrix.filter));
+        } else if let Some(editor) = self.shortcuts.as_mut().filter(|editor| editor.searching()) {
+            return Some((TextField::Shortcut, &mut editor.filter));
+        } else if let Some(input) = self
+            .bay_dialog
+            .as_mut()
+            .and_then(|dialog| dialog.text.as_mut())
+        {
+            return Some((TextField::Patchbay, input));
+        } else if let Some(input) = &mut self.paths.rename {
+            return Some((TextField::PathName, input));
+        } else if let Some(input) = self.presets.as_mut().and_then(|state| state.name.as_mut()) {
+            return Some((TextField::PresetName, input));
+        } else if self.parc_search {
+            return Some((TextField::ParcSearch, &mut self.parc_filter));
+        } else if let Some((_, input)) = &mut self.frame_name {
+            return Some((TextField::FrameName, input));
+        } else if let Some(ed) = self
+            .multipair_panel
+            .as_mut()
+            .and_then(|state| state.editor.as_mut())
+        {
+            let field = ed.field?;
+            return Some((TextField::Multipair(field), &mut ed.fields[field]));
+        } else if let Some(ed) = self.editor.as_mut().filter(|ed| ed.field.is_some()) {
+            return Some((TextField::Editor, &mut ed.input));
+        } else if let Some(ed) = &mut self.label_editor {
+            return Some((TextField::Label(ed.field), &mut ed.values[ed.field]));
+        } else if let Some(stock) = self
+            .inventory
+            .as_mut()
+            .and_then(|state| state.stock.as_mut())
+        {
+            return Some((TextField::Stock(stock.field), stock.active()));
+        } else if let Some(editor) = &mut self.cable_props {
+            return Some((TextField::Cable(editor.field), editor.active()));
+        } else if let Some((field, input)) = &mut self.studio_edit {
+            return Some((TextField::Studio(*field), input));
+        }
+        None
+    }
+
+    pub(crate) fn clipboard_edited(&mut self, field: TextField) {
+        match field {
+            TextField::Catalog => self.catalog.as_mut().unwrap().filter(),
+            TextField::Matrix => self.matrix.as_mut().unwrap().reset_rows(&self.doc),
+            TextField::Shortcut => self.shortcuts.as_mut().unwrap().offset = 0,
+            TextField::Cable(_) => self.cable_props.as_mut().unwrap().edited(),
+            TextField::Stock(_) => self.inventory.as_mut().unwrap().notice.clear(),
+            TextField::ParcSearch => self.sidebar_offset = 0,
+            TextField::Patchbay => self.refresh_bay_text(),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn begin_text_selection(
+        &mut self,
+        field: TextField,
+        area: Viewport,
+        point: P,
+        extend: bool,
+    ) {
+        if self.select_text_at(field, area, point, extend) {
+            self.drag = Some(Drag::Text { area, field });
+        }
+    }
+
+    fn select_text_at(&mut self, field: TextField, area: Viewport, point: P, extend: bool) -> bool {
+        use crate::text_input::{CELL, LINE};
+        let Some((_, input)) = self.clipboard_input().filter(|(id, _)| *id == field) else {
+            return false;
+        };
+        input.click(
+            (area.width / CELL).max(1) as usize,
+            (area.height / LINE).max(1) as usize,
+            ((point.y as i32 - area.y) / LINE).max(0) as usize,
+            ((point.x as i32 - area.x + CELL / 2) / CELL).max(0) as usize,
+            extend,
+        );
+        true
+    }
+
     pub fn resize(&mut self, w: i32, h: i32) {
         if self.width == w && self.height == h {
             return;
@@ -632,14 +815,13 @@ impl App {
         }
     }
     pub(crate) fn reset_edit(&mut self) {
-        self.shown_multipair = None;
         self.pending = None;
         self.range_start = None;
         self.range_targets.clear();
         self.drag = None;
         self.world_before_move = None;
         self.hover = None;
-        self.insert_y = None;
+        self.y_draft = None;
         self.port_context = None;
         self.sel = Selection::None;
     }
@@ -768,6 +950,18 @@ impl App {
                 leg(paths[1])
             );
         }
+        if let Some(y) = &c.distribution_y {
+            let pinout = match y.pinout {
+                DistributionPinout::BalancedMono => "symétrique mono",
+                DistributionPinout::Unknown => "brochage indéterminé",
+            };
+            return format!(
+                "C{id:03}   Distribution Y ({pinout}) / {} / {} + {}",
+                label(&c.a),
+                label(&c.b),
+                label(&y.branch)
+            );
+        }
         format!(
             "C{id:03}   {}   <>   {}   [{}]{warning}",
             label(&c.a),
@@ -799,8 +993,8 @@ impl App {
     }
     fn pin(&mut self, e: End) {
         self.port_context = Some(e.clone());
-        if self.insert_y.is_some() {
-            self.insert_y_pin(e);
+        if self.y_draft.is_some() {
+            self.y_draft_pin(e);
             return;
         }
         if let Some(a) = self.pending.take() {
@@ -829,56 +1023,114 @@ impl App {
         }
     }
     pub fn toggle_insert_y(&mut self) {
-        if self.view == View::Front {
+        self.start_y(YKind::Insert);
+    }
+
+    pub(crate) fn start_y(&mut self, kind: YKind) {
+        if self.view != View::Rear {
+            self.status = "Les câbles Y se branchent à l’arrière".into();
             return;
         }
         self.reset_edit();
-        self.insert_y = Some(Vec::new());
-        self.status = "INSERT Y / 1: choisir la prise Insert TRS / Echap : annuler".into();
+        self.y_draft = Some(YDraft {
+            kind,
+            ends: Vec::new(),
+        });
+        self.y_prompt();
     }
-    fn insert_y_pin(&mut self, end: End) {
-        let selected = self.insert_y.as_ref().unwrap();
-        use crate::document::InsertTerminal;
-        let position = [
-            InsertTerminal::Insert,
-            InsertTerminal::Send,
-            InsertTerminal::Return,
-        ][selected.len()];
-        if self.doc.occupied(&end) || selected.contains(&end) {
-            self.status = "Insert Y / Prise occupee ou deja choisie".into();
-            return;
-        }
-        if let Err(error) = self.doc.validate_insert_terminal(&end, position) {
-            self.status = format!("Insert Y / {error}");
-            return;
-        }
-        self.insert_y.as_mut().unwrap().push(end);
-        match self.insert_y.as_ref().unwrap().as_slice() {
-            [_] => self.status = "INSERT Y / 2: choisir l'entree TS du processeur (Send)".into(),
-            [_, _] => {
-                self.status = "INSERT Y / 3: choisir la sortie TS du processeur (Return)".into()
+
+    fn y_prompt(&mut self) {
+        let draft = self.y_draft.as_ref().unwrap();
+        let names = match draft.kind {
+            YKind::Insert => [
+                "Insert TRS",
+                "entrée du processeur (Send)",
+                "sortie du processeur (Return)",
+            ],
+            YKind::Distribution(_) => ["fiche commune", "première branche", "seconde branche"],
+        };
+        let name = match draft.kind {
+            YKind::Insert => "Insert Y",
+            YKind::Distribution(DistributionPinout::BalancedMono) => {
+                "Distribution Y symétrique mono"
             }
-            [insert, send, return_end] => {
-                let ends = [insert.clone(), send.clone(), return_end.clone()];
-                match self
+            YKind::Distribution(DistributionPinout::Unknown) => "Distribution Y, brochage inconnu",
+        };
+        self.status = format!(
+            "{name} / Choisir {} / Échap : annuler",
+            names[draft.ends.len()]
+        );
+    }
+
+    pub(crate) fn validate_draft_end(&self, end: &End) -> Result<(), &'static str> {
+        let Some(draft) = &self.y_draft else {
+            return Err("Aucun Y en cours");
+        };
+        if self.doc.occupied(end) || draft.ends.contains(end) {
+            return Err("Prise occupée ou déjà choisie");
+        }
+        match draft.kind {
+            YKind::Insert => {
+                let position = [
+                    InsertTerminal::Insert,
+                    InsertTerminal::Send,
+                    InsertTerminal::Return,
+                ];
+                self.doc
+                    .validate_insert_terminal(end, position[draft.ends.len()])
+            }
+            YKind::Distribution(pinout) => self
+                .doc
+                .validate_distribution_terminal(end, pinout)
+                .map(drop),
+        }
+    }
+
+    fn y_draft_pin(&mut self, end: End) {
+        if let Err(error) = self.validate_draft_end(&end) {
+            self.y_prompt();
+            self.status = format!("{error} / {}", self.status);
+            return;
+        }
+        let draft = self.y_draft.as_mut().unwrap();
+        if let [a, b] = draft.ends.as_slice() {
+            let result = match draft.kind {
+                YKind::Insert => self.doc.connect_insert_y(a.clone(), b.clone(), end),
+                YKind::Distribution(pinout) => self
                     .doc
-                    .connect_insert_y(ends[0].clone(), ends[1].clone(), ends[2].clone())
-                {
-                    Ok(id) => {
-                        self.insert_y = None;
-                        self.created(&[id]);
-                        self.select_cable(id);
-                    }
-                    Err(error) => {
-                        self.insert_y.as_mut().unwrap().pop();
-                        self.status = format!("{error} / choisir une autre sortie Return");
-                    }
+                    .connect_distribution_y([a.clone(), b.clone(), end], pinout),
+            };
+            match result {
+                Ok(id) => {
+                    self.y_draft = None;
+                    self.created(&[id]);
+                    self.select_cable(id);
+                }
+                Err(error) => {
+                    self.y_prompt();
+                    self.status = format!("{error} / {}", self.status);
                 }
             }
-            _ => (),
+        } else {
+            draft.ends.push(end);
+            self.y_prompt();
         }
     }
     pub fn press(&mut self, button: u8, s: P, shift: bool, ctrl: bool) {
+        if self.updates.open {
+            if button == 1 {
+                let area = Updates::bounds(self.width, self.height);
+                if !area.contains(s)
+                    || s.y < f64::from(area.y + 24) && s.x > f64::from(area.right() - 70)
+                {
+                    self.update_key(crate::commands::Chord::new(crate::commands::ESC, 0));
+                } else if s.y > f64::from(area.bottom() - 33) && s.x > f64::from(area.right() - 206)
+                {
+                    self.update_key(crate::commands::Chord::new(crate::commands::ENTER, 0));
+                }
+            }
+            return;
+        }
         if self.relation_picker.is_some() {
             self.relation_picker_press(button, s);
             return;
@@ -892,29 +1144,29 @@ impl App {
             return;
         }
         if self.files.dialog.is_some() {
-            self.file_press(button, s);
+            self.file_press(button, s, shift);
             return;
         }
         if self.paths.open {
-            self.path_press(button, s);
+            self.path_press(button, s, shift);
             return;
         }
         if self.label_editor.is_some() {
             if button == 1 {
-                self.label_press(s);
+                self.label_press(s, shift);
             }
             return;
         }
         if self.multipair_panel.is_some() {
-            self.multipair_press(button, s);
+            self.multipair_press(button, s, shift);
             return;
         }
         if self.inventory.is_some() {
-            self.inventory_press(button, s);
+            self.inventory_press(button, s, shift);
             return;
         }
         if self.presets.is_some() {
-            self.preset_press(button, s);
+            self.preset_press(button, s, shift);
             return;
         }
         if self.about.is_some() {
@@ -929,7 +1181,7 @@ impl App {
             return;
         }
         if self.connect_to.is_some() {
-            self.connect_press(button, s);
+            self.connect_press(button, s, shift);
             return;
         }
         if self.shortcuts.is_some() {
@@ -938,12 +1190,12 @@ impl App {
         }
         if self.cable_props.is_some() {
             if button == 1 {
-                self.cable_props_press(s.x as i32, s.y as i32);
+                self.cable_props_press(s, shift);
             }
             return;
         }
         if self.catalog.is_some() {
-            self.catalog_press(button, s.x as i32, s.y as i32);
+            self.catalog_press(button, s.x as i32, s.y as i32, shift);
             return;
         }
         if self.editor.is_some() {
@@ -979,7 +1231,14 @@ impl App {
                     self.context_menu = None;
                     return;
                 }
-                if (38..178).contains(&y) && (0..282).contains(&x) {
+                if (38..if self.doc.is_bay(context.unit) {
+                    198
+                } else {
+                    178
+                })
+                    .contains(&y)
+                    && (0..282).contains(&x)
+                {
                     self.context_action(context.unit, ((y - 38) / 20) as usize);
                     return;
                 }
@@ -1003,6 +1262,7 @@ impl App {
         self.hover = None;
         if s.y < f64::from(HEADER) {
             if button == 1 {
+                self.commit_studio();
                 if s.y < f64::from(MENU_BAR) {
                     let menu = if (104.0..160.0).contains(&s.x) {
                         Some(Menu::File)
@@ -1051,11 +1311,23 @@ impl App {
         if s.y >= f64::from(self.height - FOOT) {
             return;
         }
-        self.studio_edit = None;
-        self.frame_name = None;
-        self.parc_search = false;
-        if self.dock_press(button, s) {
+        if let Some(area) = self
+            .frame_field_area()
+            .filter(|area| area.contains(s))
+            .filter(|_| self.frame_name.is_some() && button == 1)
+        {
+            self.begin_text_selection(TextField::FrameName, area, s, shift);
             return;
+        }
+        if button == 1 {
+            self.commit_frame_name();
+        }
+        self.parc_search = false;
+        if self.dock_press(button, s, shift) {
+            return;
+        }
+        if button == 1 {
+            self.commit_studio();
         }
         if s.x < f64::from(self.left_width()) {
             if !self.dock.left
@@ -1068,6 +1340,7 @@ impl App {
             }
             if button == 1 && s.y < f64::from(LIST_START) {
                 self.parc_search = true;
+                self.begin_text_selection(TextField::ParcSearch, self.parc_search_area(), s, shift);
                 return;
             }
             if button == 1 && self.sidebar_library().contains(s) {
@@ -1101,7 +1374,11 @@ impl App {
             return;
         }
         if self.matrix.is_some() {
-            self.matrix_press(button, s, shift, ctrl);
+            if ctrl && matches!(button, 4 | 5) {
+                self.change_matrix_density(if button == 4 { 1 } else { -1 }, false, shift);
+            } else {
+                self.matrix_press(button, s, shift, ctrl);
+            }
             return;
         }
         if button == 1 && self.press_divider(s) {
@@ -1135,7 +1412,7 @@ impl App {
             }
             3 => {
                 self.cable_cursor = Some(s);
-                if self.insert_y.is_none() {
+                if self.y_draft.is_none() {
                     if let Ok(Some(end)) = self.pick_pin(s, None) {
                         self.port_context = Some(end);
                         self.execute(Command::ConnectTo);
@@ -1189,7 +1466,9 @@ impl App {
                     self.context_menu = Some(ModuleMenu {
                         unit,
                         x: (s.x as i32).min(self.width - 286).max(SIDEBAR + 4),
-                        y: (s.y as i32).min(self.height - FOOT - 190).max(HEADER + 4),
+                        y: (s.y as i32)
+                            .min(self.height - FOOT - if self.doc.is_bay(unit) { 210 } else { 190 })
+                            .max(HEADER + 4),
                     });
                 } else {
                     self.drag = Some(Drag::Pan {
@@ -1322,9 +1601,11 @@ impl App {
                 }
             }
         }
-        if let Some(ribbon) = self.ribbon().filter(|_| self.view == View::Rear) {
-            if rear::segment_distance(s, ribbon.start, ribbon.end) <= 8. {
-                return Some(Hit::Ribbon(ribbon.id));
+        if self.view == View::Rear {
+            for ribbon in self.ribbons() {
+                if rear::segment_distance(s, ribbon.start, ribbon.end) <= 8. {
+                    return Some(Hit::Ribbon(ribbon.id));
+                }
             }
         }
         if let Some(pair) = self.rear_hit(s) {
@@ -1350,7 +1631,21 @@ impl App {
         self.hover.take().is_some()
     }
     pub fn motion(&mut self, s: P) -> bool {
-        if self.files.dialog.is_some()
+        if let Some(Drag::Text { area, field }) = self.drag {
+            return self.select_text_at(field, area, s, true);
+        }
+        if let Some(Drag::PreferenceColor(channel)) = self.drag {
+            return self.preference_color_motion(channel, s);
+        }
+        if let Some(previous) = self.source_picker {
+            if let Some(row) = self.source_at(s).filter(|&row| row != previous) {
+                self.source_picker = Some(row);
+                return true;
+            }
+            return false;
+        }
+        if self.updates.open
+            || self.files.dialog.is_some()
             || self.relation_picker.is_some()
             || self.paths.open
             || self.presets.is_some()
@@ -1364,10 +1659,12 @@ impl App {
             || self.editor.is_some()
             || self.catalog.is_some()
             || self.cable_props.is_some()
-            || self.source_picker.is_some()
             || self.preferences_dialog.is_some()
         {
             return false;
+        }
+        if self.in_canvas(s) {
+            self.last_canvas_pointer = Some((self.view, s));
         }
         if let Some(menu) = self.menu {
             if let Some(row) = self.menu_at(menu, s).filter(|&row| row != self.menu_row) {
@@ -1413,7 +1710,9 @@ impl App {
         }
         let viewport = self.active_camera().viewport;
         match self.drag {
-            Some(Drag::Plug { .. }) => unreachable!(),
+            Some(Drag::Plug { .. } | Drag::Text { .. } | Drag::PreferenceColor(_)) => {
+                unreachable!()
+            }
             Some(Drag::MatrixBox { .. } | Drag::MatrixPatch { .. }) => unreachable!(),
             Some(Drag::Guide {
                 index,
@@ -1725,15 +2024,15 @@ mod tests {
         a.dispatch_key(Chord::new(ENTER, 0), ENTER);
         a.dispatch_key(undo, undo.key());
         let draft = &a.shortcuts.as_ref().unwrap().draft;
-        assert_eq!(draft.lookup(undo), Some(Command::Undo));
+        assert_eq!(draft.lookup(undo, |_| true), Some(Command::Undo));
         a.dispatch_key(Chord::new(ENTER, 0), ENTER);
         let draft = &a.shortcuts.as_ref().unwrap().draft;
-        assert_eq!(draft.lookup(undo), Some(Command::Catalog));
+        assert_eq!(draft.lookup(undo, |_| true), Some(Command::Catalog));
         assert!(draft.chord(Command::Undo).is_none());
         a.dispatch_key(Chord::new(ESC, 0), ESC);
         assert!(a.shortcuts.is_none());
         assert_eq!(a.keymap.chord(Command::Catalog), catalog);
-        assert_eq!(a.keymap.lookup(undo), Some(Command::Undo));
+        assert_eq!(a.keymap.lookup(undo, |_| true), Some(Command::Undo));
     }
 
     #[test]
@@ -1756,7 +2055,7 @@ mod tests {
         assert_eq!(a.doc.attached(&to), None);
         a.port_context = Some(from);
         a.execute(Command::ConnectTo);
-        assert_eq!(a.connect_to.as_ref().unwrap().input, "PB01T17");
+        assert_eq!(a.connect_to.as_ref().unwrap().input.value, "PB01T17");
     }
 
     #[test]
@@ -1981,7 +2280,7 @@ mod tests {
         assert!(a.context_menu.is_none());
         a.context_action(unit, 2);
         a.editor.as_mut().unwrap().input = "Drawmer dynamique".into();
-        a.editor_key(0xff0d, false);
+        a.editor_key(crate::commands::Chord::new(0xff0d, 0), 0xff0d);
         assert_eq!(a.doc.name(unit), "Drawmer dynamique");
     }
 
@@ -2019,7 +2318,7 @@ mod tests {
         let Selection::Cable(id) = a.sel else {
             panic!("insert Y should be selected")
         };
-        assert!(a.insert_y.is_none());
+        assert!(a.y_draft.is_none());
         assert!(a.doc.cables[&id].insert_y.is_some());
         assert_eq!(a.doc.attached(&insert), Some(id));
         assert_eq!(a.doc.attached(&send), Some(id));

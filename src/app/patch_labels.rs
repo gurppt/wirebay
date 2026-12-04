@@ -1,8 +1,9 @@
 use super::App;
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, ENTER, ESC},
     document::{End, PatchColor, PatchLabelOverride},
     layout::{Viewport, P},
+    text_input::{TextField, TextInput},
 };
 
 pub const LABEL_COLORS: [PatchColor; 4] = [
@@ -14,7 +15,8 @@ pub const LABEL_COLORS: [PatchColor; 4] = [
 
 pub struct LabelEditor {
     pub end: End,
-    pub value: PatchLabelOverride,
+    pub color: PatchColor,
+    pub(crate) values: [TextInput; 2],
     pub field: usize,
 }
 
@@ -82,19 +84,23 @@ impl App {
         self.reset_edit();
         self.label_editor = Some(LabelEditor {
             end,
-            value,
+            color: value.color,
+            values: [
+                TextInput::new(value.label, 48, false),
+                TextInput::new(value.group, 48, false),
+            ],
             field: 0,
         });
     }
 
     fn finish_label(&mut self, apply: bool) {
-        let editor = self.label_editor.take().unwrap();
+        let editor = self.label_editor.as_ref().unwrap();
         let value = apply.then(|| PatchLabelOverride {
-            label: editor.value.label.trim().into(),
-            group: editor.value.group.trim().into(),
-            color: editor.value.color,
+            label: editor.values[0].value.trim().into(),
+            group: editor.values[1].value.trim().into(),
+            color: editor.color,
         });
-        self.edit_label(editor.end, value);
+        self.edit_label(editor.end.clone(), value);
         self.status = if apply {
             "Étiquette personnalisée"
         } else {
@@ -103,15 +109,27 @@ impl App {
         .into();
     }
 
-    pub(super) fn label_press(&mut self, at: P) {
+    pub(super) fn label_press(&mut self, at: P, extend: bool) {
         let panel = LabelPanel::new(self.width, self.height);
         let ed = self.label_editor.as_mut().unwrap();
         if panel.close.contains(at) || !panel.bounds.contains(at) {
             self.label_editor = None;
         } else if let Some(field) = panel.fields.iter().position(|v| v.contains(at)) {
             ed.field = field;
+            let area = panel.fields[field];
+            self.begin_text_selection(
+                TextField::Label(field),
+                Viewport {
+                    x: area.x + 6,
+                    y: area.y + 6,
+                    width: area.width - 12,
+                    height: 14,
+                },
+                at,
+                extend,
+            );
         } else if let Some(index) = panel.colors.iter().position(|v| v.contains(at)) {
-            ed.value.color = LABEL_COLORS[index];
+            ed.color = LABEL_COLORS[index];
         } else if let Some(index) = panel.actions.iter().position(|v| v.contains(at)) {
             self.finish_label(index == 1);
         }
@@ -119,25 +137,13 @@ impl App {
 
     pub(super) fn label_key(&mut self, chord: Chord, sym: u32) {
         let editor = self.label_editor.as_mut().unwrap();
-        let input = if editor.field == 0 {
-            &mut editor.value.label
-        } else {
-            &mut editor.value.group
-        };
         match chord.key() {
             ESC => self.label_editor = None,
             ENTER => self.finish_label(true),
             0xff09 => editor.field = 1 - editor.field,
-            0xff08 => {
-                input.pop();
+            _ => {
+                editor.values[editor.field].key(chord, sym);
             }
-            0x61 if chord.modifiers() == CTRL => input.clear(),
-            _ if chord.modifiers() & !SHIFT == 0 && input.chars().count() < 48 => {
-                if let Some(ch) = character(sym) {
-                    input.push(ch);
-                }
-            }
-            _ => (),
         }
     }
 }

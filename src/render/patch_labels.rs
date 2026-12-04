@@ -23,7 +23,7 @@ impl Surface<'_> {
             .fields
             .into_iter()
             .zip(["Texte", "Groupe"])
-            .zip([&editor.value.label, &editor.value.group])
+            .zip(&editor.values)
             .enumerate()
         {
             self.text(b.x + 12, area.y + 15, MUTED, label)?;
@@ -35,12 +35,7 @@ impl Surface<'_> {
                 area.height,
                 if active { SELECTED } else { PANEL },
             )?;
-            let shown = if active {
-                format!("{value}_")
-            } else {
-                value.clone()
-            };
-            self.text_fit(area.x + 5, area.y + 15, area.width - 10, WHITE, &shown)?;
+            self.text_input(area.x + 6, area.y + 15, area.width - 12, 1, value)?;
         }
         self.text(b.x + 12, b.y + 114, MUTED, "Couleur")?;
         for (area, color) in panel.colors.into_iter().zip(LABEL_COLORS) {
@@ -49,11 +44,7 @@ impl Surface<'_> {
                 area.y,
                 area.width,
                 area.height,
-                if editor.value.color == color {
-                    WHITE
-                } else {
-                    PANEL
-                },
+                if editor.color == color { WHITE } else { PANEL },
             )?;
             self.rect(
                 area.x + 3,

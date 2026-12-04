@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::PreferencesDialog;
+use crate::{app::PreferencesDialog, locale::text as tr};
 
 impl Surface<'_> {
     pub(super) fn preferences(&self, a: &App, d: &PreferencesDialog) -> Result<()> {
@@ -9,27 +9,32 @@ impl Surface<'_> {
         self.rect(x, y, b.width, b.height, DARK)?;
         self.rim(b, RIM)?;
         self.rect(x + 1, y + 1, b.width - 2, 22, PANEL)?;
-        self.text(x + 9, y + 16, TEAL, "PRÉFÉRENCES")?;
-        self.text(x + 9, y + 50, MUTED, "Favoris (mm)")?;
-        let lengths = Viewport {
-            x: x + 110,
-            y: y + 35,
-            width: b.width - 122,
-            height: 23,
-        };
-        self.rim(lengths, if d.field == 0 { ACTIVE } else { RIM })?;
-        self.text_fit(x + 116, y + 50, lengths.width - 12, WHITE, &d.lengths)?;
-        self.text(
+        self.text(x + 9, y + 16, TEAL, &tr("ui.preferences", "PRÉFÉRENCES"))?;
+        self.text(x + 9, y + 50, MUTED, &tr("ui.favorites", "Favoris (m)"))?;
+        for (i, area) in PreferencesDialog::lengths(b).into_iter().enumerate() {
+            self.rim(area, if d.field == i { ACTIVE } else { RIM })?;
+            self.text_input(area.x + 4, area.y + 15, area.width - 8, 1, &d.lengths[i])?;
+        }
+        self.text_fit(
             x + 9,
             y + 75,
+            308,
             WHITE,
-            if d.draft.effects {
-                "[×] Flash de connexion"
-            } else {
-                "[ ] Flash de connexion"
-            },
+            &format!(
+                "[{}] {}",
+                if d.draft.effects { "×" } else { " " },
+                tr("ui.animations", "Animations de l’interface")
+            ),
         )?;
-        self.text(x + 9, y + 105, MUTED, "Palette")?;
+        self.rect(x + 322, y + 61, b.width - 334, 21, PANEL)?;
+        self.text_fit(
+            x + 328,
+            y + 75,
+            b.width - 344,
+            WHITE,
+            &format!("{}  {}", tr("ui.language", "Langue"), d.draft.language),
+        )?;
+        self.text(x + 9, y + 105, MUTED, &tr("ui.palette", "Palette"))?;
         for (slot, &color) in d.draft.devices.iter().enumerate() {
             let area = Viewport {
                 x: x + 110 + slot as i32 * 26,
@@ -51,27 +56,44 @@ impl Surface<'_> {
             self.rect(marker - 2, area.y + 1, 5, 14, [RED, GREEN, BLUE][index])?;
             self.text(area.right() + 8, area.y + 12, MUTED, &value.to_string())?;
         }
-        if d.field > 0 {
-            self.text(x + 110, y + 198, WHITE, &format!("#{}", d.hex))?;
-        }
+        let hex = Viewport {
+            x: x + 110,
+            y: y + 183,
+            width: 82,
+            height: 22,
+        };
+        self.rim(hex, if d.field == 4 { ACTIVE } else { RIM })?;
+        self.text(hex.x + 4, y + 198, MUTED, "#")?;
+        self.text_input(hex.x + 14, y + 198, 60, 1, &d.hex)?;
+        self.text_fit(
+            x + 212,
+            y + 198,
+            b.width - 226,
+            WHITE,
+            &format!(
+                "[{}] {}",
+                if d.draft.check_updates { "×" } else { " " },
+                tr("ui.update_weekly", "Vérifier au démarrage (7 j)")
+            ),
+        )?;
         self.text_fit(
             x + 9,
             y + 218,
             b.width - 18,
             if d.error.is_empty() { MUTED } else { AMBER },
             if d.error.is_empty() {
-                "Tab : palette   ← → : couleur   Cliquer sur R, V, B ou saisir le code hexadécimal"
+                "Tab : champ   /   Cliquer sur R, V, B ou saisir le code hexadécimal"
             } else {
                 &d.error
             },
         )?;
         for (at, label, fill) in [
-            (x + 8, "Annuler", PANEL),
-            (x + 125, "Réinitialiser", PANEL),
-            (b.right() - 112, "Appliquer", TEAL_DARK),
+            (x + 8, tr("ui.cancel", "Annuler"), PANEL),
+            (x + 125, tr("ui.reset", "Réinitialiser"), PANEL),
+            (b.right() - 112, tr("ui.apply", "Appliquer"), TEAL_DARK),
         ] {
             self.rect(at, y + 232, 104, 24, fill)?;
-            self.text(at + 6, y + 248, WHITE, label)?;
+            self.text(at + 6, y + 248, WHITE, &label)?;
         }
         Ok(())
     }

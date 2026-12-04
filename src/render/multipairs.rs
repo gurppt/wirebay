@@ -85,13 +85,9 @@ impl Surface<'_> {
                     self.text(middle, y, MUTED, plugs.1.short())?;
                 }
             }
-            for (i, (area, (label, value))) in MultPanel::fields(&panel)
+            for (i, (area, label)) in MultPanel::fields(&panel)
                 .into_iter()
-                .zip([
-                    ("Nom", editor.pair.name.as_str()),
-                    ("Voies", &editor.capacity),
-                    ("mm", &editor.length),
-                ])
+                .zip(["Nom", "Voies", "m"])
                 .enumerate()
             {
                 let active = editor.field == Some(i);
@@ -102,14 +98,9 @@ impl Surface<'_> {
                     area.height,
                     if active { SELECTED } else { PANEL },
                 )?;
-                let cursor = if active { "_" } else { "" };
-                self.text_fit(
-                    area.x + 6,
-                    area.y + 15,
-                    area.width - 12,
-                    WHITE,
-                    &format!("{label}  {value}{cursor}"),
-                )?;
+                let value = MultPanel::text_area(&panel, i);
+                self.text_fit(area.x + 6, area.y + 15, 34, MUTED, label)?;
+                self.text_input(value.x, value.y + 9, value.width, 1, &editor.fields[i])?;
             }
             for (i, (area, label)) in panel.actions.into_iter().zip(MULTIPAIR_ACTIONS).enumerate() {
                 self.rect(area.x, area.y, area.width, area.height, PANEL)?;
@@ -165,7 +156,7 @@ impl Surface<'_> {
         let notice = if !state.notice.is_empty() {
             state.notice.as_str()
         } else if state.editor.is_some() {
-            "R : inverser A/B / Ctrl+↑↓ : ordonner / Longueur commune en mm"
+            "R : inverser A/B / Ctrl+↑↓ : ordonner / Longueur commune en m"
         } else {
             "Câblage → Assembler / éditer un multipaire depuis une sélection de câbles"
         };
@@ -183,17 +174,25 @@ impl Surface<'_> {
     }
 
     pub(super) fn multipair_fanout(&self, a: &App) -> Result<()> {
-        let Some(ribbon) = a.ribbon() else {
-            return Ok(());
-        };
-        let Some((_, pair)) = a.ribbon_pair() else {
-            return Ok(());
-        };
+        let mut marker_budget = 32;
+        for ribbon in a.ribbons() {
+            self.multipair_ribbon(a, &ribbon, &mut marker_budget)?;
+        }
+        Ok(())
+    }
+
+    fn multipair_ribbon(
+        &self,
+        a: &App,
+        ribbon: &crate::app::Ribbon,
+        marker_budget: &mut usize,
+    ) -> Result<()> {
         let selected = a.hover == Some(Hit::Ribbon(ribbon.id));
         let color = if selected {
             PICKED
         } else {
-            pair.color
+            ribbon
+                .color
                 .map_or(TEAL, |n| a.preferences.devices[[0, 3, 2, 1][n]])
         };
         let (start, end) = (ribbon.start, ribbon.end);
@@ -203,21 +202,16 @@ impl Surface<'_> {
             .as_ref()
             .filter(|t| t.id == ribbon.id)
             .map_or(1., |t| t.progress());
-        for (x, y) in &ribbon.branches {
-            let (plain_a, plain_b) = (*x + (*y - *x) * 0.3, *x + (*y - *x) * 0.7);
+        for (_, _, [a, exit_a, exit_b, b]) in &ribbon.branches {
+            let plain_a = *exit_a + (*exit_b - *exit_a) * 0.3;
+            let plain_b = *exit_a + (*exit_b - *exit_a) * 0.7;
             let join_a = plain_a + (start - plain_a) * phase;
             let join_b = plain_b + (end - plain_b) * phase;
-            let points = [point(*x), point(join_a), point(join_b), point(*y)];
-            self.line(&points, color)?;
-            for tip in [x, y] {
-                self.rect(
-                    tip.x.round() as i32 - 2,
-                    tip.y.round() as i32 - 2,
-                    4,
-                    4,
-                    color,
-                )?;
+            self.line(&[point(*a), point(*exit_a), point(join_a)], color)?;
+            if phase < 1. {
+                self.line(&[point(join_a), point(join_b)], color)?;
             }
+            self.line(&[point(join_b), point(*exit_b), point(*b)], color)?;
         }
         if phase < 0.6 {
             return Ok(());
@@ -226,11 +220,32 @@ impl Surface<'_> {
         for offset in [p(0., 0.), side, side * -1.] {
             self.line(&[point(start + offset), point(end + offset)], color)?;
         }
+        if let Some(simulation) = &a.signal {
+            for &(id, reversed, [from, exit_a, exit_b, to]) in &ribbon.branches {
+                if *marker_budget == 0 {
+                    break;
+                }
+                let cable = &a.doc.cables[&id];
+                if let (Some(forward), Some(signal)) = (
+                    simulation.rear_branch_from_a(id, false),
+                    a.signal_at(&cable.a),
+                ) {
+                    *marker_budget -= 1;
+                    self.signal_marks(
+                        &[from, exit_a, start, end, exit_b, to],
+                        forward != reversed,
+                        signal.confirmed.iter().copied(),
+                        a.signal_frame + u64::from(id) % 17,
+                        a.camera.viewport,
+                    )?;
+                }
+            }
+        }
         let label = format!(
             "MP{:02}  {}/{}",
             ribbon.id,
             ribbon.branches.len(),
-            pair.lanes.len()
+            ribbon.capacity
         );
         let center = (start + end) * 0.5;
         let width = label.chars().count() as i32 * i32::from(SMALL_CELL) + 8;

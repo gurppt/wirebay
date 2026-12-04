@@ -34,23 +34,30 @@ pub(super) fn valid_path(
     })
 }
 
-/// Keep the interior unchanged. The new port slides its first elbow along
-/// the adjacent segment. If a normal flips or an elbow is consumed, the caller reroutes.
+/// Preserve the interior when a terminal moves. If the terminal reaches its
+/// first elbow, slide the adjacent track along the normal as well.
 pub(super) fn repair(old: &[P], before: Terminals, after: Terminals) -> Option<Vec<P>> {
     if before.da != after.da || before.db != after.db || old.len() < 4 {
         return None;
     }
     let mut result = old.to_vec();
     let last = result.len() - 1;
-    for (port, elbow, anchor, normal) in [
-        (0, 1, after.a, after.da),
-        (last, last - 1, after.b, after.db),
+    for (port, elbow, next, anchor, normal) in [
+        (0, 1, 2, after.a, after.da),
+        (last, last - 1, last - 2, after.b, after.db),
     ] {
         result[port] = anchor;
         if normal.x != 0. {
             result[elbow].y = anchor.y;
         } else {
             result[elbow].x = anchor.x;
+        }
+        if !along(result[elbow] - anchor, normal) {
+            let advance = old[elbow] - old[port];
+            let depth = (advance.x * normal.x + advance.y * normal.y).max(3.);
+            let shift = anchor + normal * depth - result[elbow];
+            result[elbow] = result[elbow] + shift;
+            result[next] = result[next] + shift;
         }
     }
     Some(result)
@@ -87,4 +94,31 @@ fn repair_slides_the_ends_and_preserves_a_fixed_corridor() {
         past_elbow,
         std::iter::empty()
     ));
+}
+
+#[test]
+fn repair_slides_only_the_adjacent_track_when_a_port_passes_its_elbow() {
+    use crate::layout::p;
+    let before = Terminals {
+        a: p(0., 0.),
+        b: p(60., 35.),
+        da: p(0., 1.),
+        db: p(0., 1.),
+    };
+    let route = [
+        before.a,
+        p(0., 10.),
+        p(30., 10.),
+        p(30., 40.),
+        p(60., 40.),
+        before.b,
+    ];
+    let after = Terminals {
+        b: p(60., 42.),
+        ..before
+    };
+    let repaired = repair(&route, before, after).unwrap();
+    assert_eq!(&repaired[..3], &route[..3]);
+    assert_eq!(&repaired[3..], &[p(30., 47.), p(60., 47.), after.b]);
+    assert!(valid_path(&repaired, after, std::iter::empty()));
 }

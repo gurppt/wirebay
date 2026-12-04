@@ -59,7 +59,7 @@ Glisser un rectangle dans les cellules ou utiliser **Ctrl+clic** pour sélection
 
 **F10** et les flèches parcourent les menus. **Alt+M** ouvre Module. Dans **Ctrl+K**, **Entrée** capture le nouveau raccourci et une seconde pression confirme le choix, avec désaffectation explicite en cas de conflit. **Ctrl+Entrée** applique le brouillon. **Échap** quitte sans appliquer. Le profil est stocké dans `$XDG_CONFIG_HOME/wirebay/shortcuts.json` ou `~/.config/wirebay/shortcuts.json`.
 
-**Fichier → Préférences** règle la palette commune de dix couleurs, les longueurs favorites en millimètres et les effets visuels. **C** avance chaque module sélectionné d’une couleur. Le panneau **Couleurs** et la palette du menu contextuel appliquent une teinte à toute la sélection. **Ctrl+Z** annule le changement collectif. Les câbles et étiquettes automatiques suivent leur module de référence. Les réglages sont dans `$XDG_CONFIG_HOME/wirebay/preferences.json` ou `~/.config/wirebay/preferences.json`.
+**Fichier → Préférences** règle la palette commune de dix couleurs, quatre longueurs favorites en mètres et les effets visuels. **C** avance chaque module sélectionné d’une couleur. Le panneau **Couleurs** et la palette du menu contextuel appliquent une teinte à toute la sélection. **Ctrl+Z** annule le changement collectif. Les câbles et étiquettes automatiques suivent leur module de référence. Les réglages sont dans `$XDG_CONFIG_HOME/wirebay/preferences.json` ou `~/.config/wirebay/preferences.json`.
 
 ## Bibliothèque
 
@@ -67,7 +67,7 @@ Glisser un rectangle dans les cellules ou utiliser **Ctrl+clic** pour sélection
 
 ## Enregistrer une installation
 
-Dans **Fichier**, **Enregistrer** demande un chemin la première fois. **Enregistrer sous…** crée une autre copie et confirme le remplacement si le fichier existe. L’extension proposée est `.wirebay.json`. **Ouvrir une installation…** valide le fichier avant de remplacer le document courant. Wirebay demande confirmation si l’ouverture ou la fermeture abandonne des modifications. **Ctrl+O** ouvre, **Ctrl+S** enregistre et **Ctrl+Maj+S** enregistre sous. **Parcourir** ou **Tab** ouvre le navigateur. Les flèches et **Entrée** choisissent un fichier ou un dossier. **Ctrl+A** sélectionne le chemin entier. Les derniers dossiers sont mémorisés par usage pendant la session.
+Dans **Fichier**, **Enregistrer** demande un chemin la première fois. **Enregistrer sous…** crée une autre copie et confirme le remplacement si le fichier existe. L’extension proposée est `.wirebay.json`. **Ouvrir une installation…** valide le fichier avant de remplacer le document courant. Wirebay demande confirmation si l’ouverture ou la fermeture abandonne des modifications. **Ctrl+O** ouvre, **Ctrl+S** enregistre et **Ctrl+Maj+S** enregistre sous. **Parcourir** ou **Tab** ouvre le navigateur. Les flèches et **Entrée** choisissent un fichier ou un dossier. **Ctrl+A** sélectionne le chemin entier. Les derniers dossiers sont mémorisés par usage entre les sessions.
 
 Le fichier conserve les appareils et leurs définitions installées, les cordons des deux faces, les normalisations, les étiquettes, la disposition et les tests de trajet. Wirebay écrit en version 6 pour les multipaires à fiches mixtes, leur stock ou les nouvelles sources stéréo. Les autres projets restent en version 5. À la réouverture, les sources sont disponibles et la simulation est en pause. L’historique repart de l’état enregistré.
 
@@ -77,13 +77,15 @@ Dans **Câblage → Presets de façade**, **Capturer** nomme le brassage courant
 
 ## Inventaire et étiquettes
 
+Dans la matrice, **Ctrl+molette** ajuste la densité et **Ctrl+Maj+molette** la largeur des noms. **Vue → Ajuster la matrice à la largeur** privilégie l’affichage des 24 points. **G** bascule le saut des prises occupées pour le câblage groupé.
+
 **Inventaire → Inventaire et stock** compare les câbles requis et possédés. Cliquer la cellule **Possédé** pour modifier la quantité. **Tab** et **Maj+Tab** valident et passent à la cellule suivante ou précédente. Utiliser **Ajouter** pour saisir une autre référence, avec ses fiches et sa longueur. La quantité saisie inclut les câbles installés. **Inclure les presets** calcule le maximum Front par référence sur les presets utilisables et le brassage courant. Les onglets **Tous**, **Arrière** et **Façade** filtrent les références. **Exporter achats** produit la liste globale des quantités manquantes. Les longueurs manquantes sont indiquées « À mesurer ». **Cordons** présente les identifiants et extrémités, et **Exporter CSV** enregistre une ligne par câble physique.
 
-Cliquer une prise de patchbay puis **Inventaire → Éditer l’étiquette visée** pour personnaliser son texte, son groupe et sa couleur. **Automatique** retire la personnalisation. Sélectionner la patchbay puis **Inventaire → Exporter les étiquettes Stikbay** pour écrire le JSON d’échange. Les deux rangées suivent l’ordre physique des paires et les étiquettes proviennent du câblage arrière ou de leur personnalisation. Le format d’échange reste à valider avec Stikbay.
+Cliquer une prise de patchbay puis **Inventaire → Éditer l’étiquette visée** pour personnaliser son texte, son groupe et sa couleur. **Automatique** retire la personnalisation. **Inventaire → Exporter les patchbays vers Stikbay…** liste les baies installées. Cocher les baies à exporter puis choisir un dossier. Pour une seule baie, la commande existe aussi dans son menu contextuel. Les étiquettes suivent l’ordre physique des prises et proviennent du câblage arrière ou de leur personnalisation. L’import Stikbay reste à valider.
 
 ## Multipaires physiques
 
-Sélectionner des cordons arrière simples, éventuellement répartis sur plusieurs appareils, puis **Ctrl+M**. **F3** montre l’ordre, les fiches de chaque voie, la capacité et la longueur communes. Les fiches peuvent être mixtes et doivent être renseignées. Dans la liste, **R** inverse A/B pour la voie sélectionnée. Les voies supplémentaires apparaissent comme libres. **Ctrl+Maj+M** dissocie l’assemblage en conservant les cordons.
+Sélectionner des cordons arrière simples, éventuellement répartis sur plusieurs appareils, puis **Ctrl+M**. **F3** montre l’ordre, les fiches de chaque voie, la capacité et la longueur communes. Les fiches peuvent être mixtes et doivent être renseignées. Dans la liste, **R** inverse A/B pour la voie sélectionnée. Les voies supplémentaires apparaissent comme libres. **Ctrl+Maj+M** dissocie l’assemblage en conservant les cordons. Les relations déployées montrent les rubans des multipaires. Si un ruban traverserait un appareil, Wirebay affiche les trajets de ses voies.
 
 **Inventaire → Multipaires physiques** permet de revoir, modifier ou dissocier un assemblage. **Voir la nappe** le développe temporairement dans Rear. Chaque assemblage compte pour une unité dans l’inventaire et ses voies gardent leurs IDs dans le CSV. Le CSV donne une quantité de zéro aux lignes de détail des voies. **Ctrl+Z** annule une création, une modification ou une dissociation.
 
@@ -93,7 +95,7 @@ Sélectionner des cordons arrière simples, éventuellement répartis sur plusie
 
 ## Suivre un signal
 
-Dans **Simulation → Ajouter une source…**, choisir un instrument. La source apparaît dans la vue active. MPC et boîte à rythmes offrent quatre sorties. En Front, une sortie se branche directement à la façade. **S** sur une sortie active ou retire sa source. Câbler la sortie et presser **Maj+S** pour lancer le calcul. La simulation colore les prises et les connexions traversées dans les deux vues. Au survol, la barre d’état indique le nombre de signaux, un passage indéterminé ou un conflit. Un mode de baie non renseigné produit un passage possible. Une relation interne doit être déclarée et activée dans le modèle pour transmettre un signal.
+Dans **Simulation → Ajouter source ou destination**, choisir un instrument. La source apparaît dans la vue active. MPC et boîte à rythmes offrent quatre sorties. En Front, une sortie se branche directement à la façade. **S** sur une sortie active ou retire sa source. Câbler la sortie et presser **Maj+S** pour lancer le calcul. La simulation colore les prises et les connexions traversées dans les deux vues. Au survol, la barre d’état indique le nombre de signaux, un passage indéterminé ou un conflit. Un mode de baie non renseigné produit un passage possible. Une relation interne doit être déclarée et activée dans le modèle pour transmettre un signal.
 
 Sur Unix, **Simulation → Animer les signaux Front** active les marqueurs sur les cordons dont le sens est confirmé. Les trajets ambigus gardent leur surlignage statique. L’option démarre désactivée.
 
@@ -113,3 +115,19 @@ target/release/wirebay --dense-console --bench-view
 ```
 
 [État et reprise](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Mesures](docs/PERFORMANCE.md) · [Provenance du matériel](docs/AUDIT.md)
+
+### Traversées et câbles en Y
+
+La bibliothèque propose dix patchbays de référence. L’ART P16 est une traversée passive XLR à une rangée. Ses prises femelles en Front correspondent une à une aux prises mâles en Rear. Les modes proposés dépendent du modèle.
+
+En Rear, **Câblage → Y de distribution symétrique mono** demande la fiche commune puis les deux branches. Choisir la variante à brochage inconnu si le câble n’a pas été vérifié. Chaque Y possède un seul identifiant physique et compte une fois dans l’inventaire. Le simulateur distingue les branches d’un insert et signale les sorties actives en conflit sur une distribution passive.
+
+L’onglet **Studio** garde les modifications en changeant de champ ou en sauvegardant. **Entrée** ajoute une ligne dans Notes. Les derniers dossiers de Fichier sont mémorisés par usage.
+
+### Langues et paquets Linux
+
+Les packs UTF-8 sont dans `locales/`. Le pack EN décrit les clés et variables attendues. Un pack utilisateur version 1 peut compléter les messages dans `$XDG_DATA_HOME/wirebay/locales/` ou `~/.local/share/wirebay/locales/`. Choisir son code dans **Préférences**. Les clés absentes utilisent l’anglais. Garder les mêmes variables `{nom}` et les mêmes champs `one` et `other`. Valider avec `wirebay --validate-locale chemin.json`. Les identifiants, adresses et noms saisis sont exempts de traduction. La couverture des anciennes modales et des diagnostics est encore partielle.
+
+`tools/package-linux.sh x86_64-unknown-linux-gnu dist` prépare l’archive GNU 64 bits. Utiliser la cible `i686-unknown-linux-musl` pour l’archive 32 bits. Le workflow Linux teste les deux cibles de packaging et signe leurs fichiers SHA-256 sur tag avec le secret Ed25519 `WIREBAY_RELEASE_SIGNING_KEY` lorsqu’il est configuré. Il conserve les archives comme artefacts de CI.
+
+Dans **Fichier → Mises à jour**, la recherche est asynchrone. La vérification au démarrage est facultative. Pour autoriser l’installation, placer la clé publique Ed25519 de confiance dans `$XDG_CONFIG_HOME/wirebay/release-key.pem` ou `~/.config/wirebay/release-key.pem`. L’installation vérifie la signature et la somme avant le remplacement. Une installation gérée par le système suit les mises à jour du gestionnaire de paquets. Pour restaurer le binaire précédent d’une installation locale, utiliser `tools/update-linux.sh rollback chemin/vers/wirebay`.

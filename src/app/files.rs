@@ -1,7 +1,9 @@
 use super::{App, SplitAxis, View};
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{config_directory, Chord, ENTER, ESC, SHIFT},
+    instance::UnitId,
     layout::{p, Camera, Viewport, P},
+    text_input::{TextField, TextInput},
 };
 use std::{
     fs,
@@ -18,7 +20,8 @@ enum Action {
     SaveAs,
     CableCsv,
     PurchasesCsv(bool),
-    Stikbay(crate::instance::UnitId),
+    Stikbay(UnitId),
+    StikbayBatch,
 }
 
 enum Confirmation {
@@ -117,10 +120,14 @@ pub struct Files {
 pub struct FileDialog {
     action: Action,
     confirmation: Option<Confirmation>,
-    pub input: String,
+    pub(crate) input: TextInput,
+    pub(crate) filename: TextInput,
+    pub(crate) editing_name: bool,
     pub notice: String,
-    pub replace_text: bool,
     pub browser: Option<Browser>,
+    pub(crate) bays: Vec<(UnitId, bool)>,
+    pub(crate) bay_offset: usize,
+    pub(crate) bay_focus: Option<usize>,
 }
 
 impl FileDialog {
@@ -128,14 +135,30 @@ impl FileDialog {
         let w = (width - 24).clamp(1, 650);
         let h = if self.browser.is_some() {
             154 + Browser::ROW * Browser::ROWS as i32
+        } else if self.action == Action::StikbayBatch {
+            258
         } else {
             135
+        };
+        let h = h + if self.is_batch() || !self.captures_text() {
+            0
+        } else {
+            28
         };
         Viewport {
             x: (width - w) / 2,
             y: (height - h) / 2,
             width: w,
             height: h,
+        }
+    }
+
+    pub fn input_area(bounds: Viewport, name: bool) -> Viewport {
+        Viewport {
+            x: bounds.x + 74,
+            y: bounds.y + if name { 61 } else { 33 },
+            width: bounds.width - 194,
+            height: 24,
         }
     }
 
@@ -148,10 +171,35 @@ impl FileDialog {
         }
     }
 
-    pub fn browse_rows(bounds: Viewport) -> Viewport {
+    pub fn bay_rows(bounds: Viewport) -> Viewport {
         Viewport {
             x: bounds.x + 9,
-            y: bounds.y + 83,
+            y: bounds.y + 87,
+            width: bounds.width - 18,
+            height: 5 * Browser::ROW,
+        }
+    }
+
+    pub fn is_batch(&self) -> bool {
+        self.action == Action::StikbayBatch
+    }
+
+    fn select_bay(&mut self, step: isize) {
+        if self.bays.is_empty() {
+            return;
+        }
+        let next = self
+            .bay_focus
+            .map_or(self.bay_offset, |row| row.saturating_add_signed(step))
+            .min(self.bays.len() - 1);
+        self.bay_focus = Some(next);
+        self.bay_offset = self.bay_offset.clamp(next.saturating_sub(4), next);
+    }
+
+    pub fn browse_rows(&self, bounds: Viewport) -> Viewport {
+        Viewport {
+            x: bounds.x + 9,
+            y: bounds.y + if self.is_batch() { 83 } else { 111 },
             width: bounds.width - 18,
             height: Browser::ROW * Browser::ROWS as i32,
         }
@@ -175,31 +223,40 @@ impl FileDialog {
         }
     }
 
-    pub fn title(&self) -> &'static str {
+    pub fn title(&self) -> std::borrow::Cow<'static, str> {
+        use crate::locale::text as tr;
         match self.confirmation {
-            Some(Confirmation::Quit) => "QUITTER WIREBAY",
-            _ if self.action == Action::Open => "OUVRIR UNE INSTALLATION",
-            _ if matches!(self.action, Action::PurchasesCsv(_)) => "EXPORTER LA LISTE D’ACHATS",
-            _ if self.action == Action::CableCsv => "EXPORTER LE CÂBLAGE CSV",
-            _ if matches!(self.action, Action::Stikbay(_)) => "EXPORTER LES ÉTIQUETTES STIKBAY",
-            _ => "ENREGISTRER L’INSTALLATION SOUS",
+            Some(Confirmation::Quit) => tr("file.quit", "QUITTER WIREBAY"),
+            _ if self.action == Action::Open => tr("file.open", "OUVRIR UNE INSTALLATION"),
+            _ if matches!(self.action, Action::PurchasesCsv(_)) => {
+                tr("file.purchases", "EXPORTER LA LISTE D’ACHATS")
+            }
+            _ if self.action == Action::CableCsv => tr("file.cables", "EXPORTER LE CÂBLAGE CSV"),
+            _ if matches!(self.action, Action::Stikbay(_) | Action::StikbayBatch) => {
+                tr("file.stikbay", "EXPORTER LES ÉTIQUETTES STIKBAY")
+            }
+            _ => tr("file.save_as", "ENREGISTRER L’INSTALLATION SOUS"),
         }
     }
 
-    pub fn action_label(&self) -> &'static str {
+    pub fn action_label(&self) -> std::borrow::Cow<'static, str> {
+        use crate::locale::text as tr;
         match self.confirmation {
-            Some(Confirmation::Open(..)) => "Ouvrir sans enregistrer",
-            Some(Confirmation::Replace(_)) => "Remplacer le fichier",
-            Some(Confirmation::Quit) => "Quitter sans enregistrer",
-            None if self.action == Action::Open => "Ouvrir",
+            Some(Confirmation::Open(..)) => tr("file.discard_open", "Ouvrir sans enregistrer"),
+            Some(Confirmation::Replace(_)) => tr("file.replace", "Remplacer le fichier"),
+            Some(Confirmation::Quit) => tr("file.discard_quit", "Quitter sans enregistrer"),
+            None if self.action == Action::Open => tr("ui.open", "Ouvrir"),
             None if matches!(
                 self.action,
-                Action::CableCsv | Action::PurchasesCsv(_) | Action::Stikbay(_)
+                Action::CableCsv
+                    | Action::PurchasesCsv(_)
+                    | Action::Stikbay(_)
+                    | Action::StikbayBatch
             ) =>
             {
-                "Exporter"
+                tr("ui.export", "Exporter")
             }
-            None => "Enregistrer",
+            None => tr("ui.save", "Enregistrer"),
         }
     }
 
@@ -207,12 +264,52 @@ impl FileDialog {
         self.confirmation.is_none()
     }
 
+    pub(crate) fn active(&mut self) -> &mut TextInput {
+        if self.editing_name {
+            &mut self.filename
+        } else {
+            &mut self.input
+        }
+    }
+
+    fn set_path(&mut self, path: &Path) {
+        if self.is_batch() || path.is_dir() {
+            self.input = path.to_string_lossy().into_owned().into();
+            self.filename = "".into();
+        } else {
+            let directory = path
+                .parent()
+                .filter(|directory| !directory.as_os_str().is_empty());
+            self.input = directory
+                .unwrap_or(Path::new("."))
+                .to_string_lossy()
+                .into_owned()
+                .into();
+            self.filename = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+                .into();
+        }
+    }
+
     fn path(&self) -> PathBuf {
-        let input = self.input.trim();
-        input
-            .strip_prefix("~/")
-            .and_then(|tail| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(tail)))
-            .unwrap_or_else(|| PathBuf::from(input))
+        let expand = |input: &str| {
+            input
+                .strip_prefix("~/")
+                .and_then(|tail| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(tail))
+                })
+                .unwrap_or_else(|| PathBuf::from(input))
+        };
+        let input = expand(self.input.value.trim());
+        let name = self.filename.value.trim();
+        if self.is_batch() || name.is_empty() || input.is_file() {
+            input
+        } else {
+            input.join(expand(name))
+        }
     }
 
     fn browse_to(&mut self, path: &Path) -> bool {
@@ -235,14 +332,12 @@ impl FileDialog {
             return;
         };
         if directory {
-            let current = self.path();
-            let name = (!current.is_dir()).then(|| current.file_name()).flatten();
-            let target = name.map_or_else(|| path.clone(), |name| path.join(name));
             if self.browse_to(&path) {
-                self.input = target.to_string_lossy().into_owned();
+                self.input = path.to_string_lossy().into_owned().into();
             }
-        } else {
-            self.input = path.to_string_lossy().into_owned();
+        } else if !self.is_batch() {
+            self.set_path(&path);
+            self.editing_name = true;
             self.browser = None;
             self.notice.clear();
         }
@@ -256,7 +351,7 @@ impl Action {
             Self::SaveAs => 1,
             Self::CableCsv => 2,
             Self::PurchasesCsv(_) => 3,
-            Self::Stikbay(_) => 4,
+            Self::Stikbay(_) | Self::StikbayBatch => 4,
         }
     }
 }
@@ -272,6 +367,10 @@ impl App {
             SplitAxis::SideBySide => ProjectSplit::SideBySide,
             SplitAxis::Stacked => ProjectSplit::Stacked,
         };
+        let mut dock = self.dock.clone();
+        if let Some((field, input)) = &self.studio_edit {
+            dock.studio[*field].clone_from(&input.value);
+        }
         Project {
             document: self.doc.clone(),
             sources: self.signal_sources.clone(),
@@ -282,7 +381,7 @@ impl App {
                 .map(|case| case.test.clone())
                 .collect(),
             layout: ProjectLayout {
-                dock: self.dock.clone(),
+                dock,
                 frames: self.frames.clone(),
                 rear: self
                     .layout
@@ -325,7 +424,7 @@ impl App {
                         self.doc
                             .cables
                             .get(id)
-                            .is_some_and(|c| !c.is_front() && (!ret || c.insert_y.is_some()))
+                            .is_some_and(|c| !c.is_front() && (!ret || c.third_end().is_some()))
                     })
                     .map(|(&key, value)| (key, value.clone()))
                     .collect(),
@@ -337,7 +436,7 @@ impl App {
         self.files.baseline = self.project().revision().ok();
     }
 
-    fn project_changed(&self) -> bool {
+    pub(super) fn project_changed(&self) -> bool {
         self.project()
             .revision()
             .map_or(true, |current| Some(current) != self.files.baseline)
@@ -426,20 +525,51 @@ impl App {
         self.start_export(Action::PurchasesCsv(cover_presets), "achats.csv");
     }
 
-    pub(super) fn export_stikbay(&mut self, unit: crate::instance::UnitId) {
-        self.start_export(
-            Action::Stikbay(unit),
-            &format!("{}.stikbay.json", self.doc.alias(unit)),
-        );
+    fn stikbay_filename(&self, unit: UnitId, with_id: bool) -> String {
+        let alias: String = self
+            .doc
+            .alias(unit)
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
+            .collect();
+        if with_id || alias.is_empty() {
+            format!("{alias}-{}.stikbay.json", unit.0)
+        } else {
+            format!("{alias}.stikbay.json")
+        }
+    }
+
+    pub(super) fn export_stikbay(&mut self, unit: UnitId) {
+        self.start_export(Action::Stikbay(unit), &self.stikbay_filename(unit, false));
+    }
+
+    pub(super) fn export_stikbay_batch(&mut self) {
+        self.start_file_dialog(Action::StikbayBatch);
+        self.files.dialog.as_mut().unwrap().bays = self
+            .doc
+            .units()
+            .filter(|&unit| self.doc.is_bay(unit))
+            .map(|unit| (unit, true))
+            .collect();
+    }
+
+    fn stikbay_paths(&self, folder: &Path) -> Vec<(UnitId, PathBuf)> {
+        self.files
+            .dialog
+            .as_ref()
+            .unwrap()
+            .bays
+            .iter()
+            .filter(|(_, chosen)| *chosen)
+            .map(|&(unit, _)| (unit, folder.join(self.stikbay_filename(unit, true))))
+            .collect()
     }
 
     fn start_export(&mut self, action: Action, filename: &str) {
         self.start_file_dialog(action);
         let dialog = self.files.dialog.as_mut().unwrap();
-        dialog.input = Path::new(&dialog.input)
-            .with_file_name(filename)
-            .to_string_lossy()
-            .into_owned();
+        dialog.filename = filename.into();
+        dialog.filename.select_all();
     }
 
     fn start_file_dialog(&mut self, action: Action) {
@@ -451,24 +581,33 @@ impl App {
             },
             Clone::clone,
         );
-        if action == Action::Open && self.files.path.is_none() {
+        if action == Action::StikbayBatch || action == Action::Open && self.files.path.is_none() {
             input.pop();
         }
         if let Some(directory) = &self.files.last_directory[action.slot()] {
-            input = if action == Action::Open {
+            input = if matches!(action, Action::Open | Action::StikbayBatch) {
                 directory.clone()
             } else {
                 directory.join(input.file_name().unwrap_or_default())
             };
         }
-        self.files.dialog = Some(FileDialog {
+        let mut dialog = FileDialog {
             action,
-            input: input.to_string_lossy().into_owned(),
-            replace_text: false,
+            input: "".into(),
+            filename: "".into(),
+            editing_name: !matches!(action, Action::Open | Action::StikbayBatch),
             notice: String::new(),
             confirmation: None,
             browser: None,
-        });
+            bays: Vec::new(),
+            bay_offset: 0,
+            bay_focus: None,
+        };
+        dialog.set_path(&input);
+        if dialog.editing_name {
+            dialog.filename.select_all();
+        }
+        self.files.dialog = Some(dialog);
     }
 
     pub(super) fn save_file(&mut self) {
@@ -501,6 +640,24 @@ impl App {
         Ok(())
     }
 
+    fn save_stikbay_unit(&self, unit: UnitId, path: &Path, replace: bool) -> Result<(), String> {
+        self.doc.save_stikbay(
+            unit,
+            path,
+            replace,
+            |peer| Some(self.preferences.devices[self.module_color_index(peer)]),
+            |color| match color {
+                crate::document::PatchColor::Palette(n) => self
+                    .preferences
+                    .labels
+                    .get(n as usize)
+                    .copied()
+                    .unwrap_or_else(|| color.rgb()),
+                _ => color.rgb(),
+            },
+        )
+    }
+
     fn write_dialog_file(&mut self, path: &Path, replace: bool) -> Result<(), String> {
         let action = self.files.dialog.as_ref().unwrap().action;
         let label = match action {
@@ -517,21 +674,16 @@ impl App {
                 "Liste d’achats exportée"
             }
             Action::Stikbay(unit) => {
-                self.doc.save_stikbay(
-                    unit,
-                    path,
-                    replace,
-                    |peer| Some(self.preferences.devices[self.module_color_index(peer)]),
-                    |color| match color {
-                        crate::document::PatchColor::Palette(n) => self
-                            .preferences
-                            .labels
-                            .get(n as usize)
-                            .copied()
-                            .unwrap_or_else(|| color.rgb()),
-                        _ => color.rgb(),
-                    },
-                )?;
+                self.save_stikbay_unit(unit, path, replace)?;
+                "Étiquettes Stikbay exportées"
+            }
+            Action::StikbayBatch => {
+                for (index, (unit, target)) in self.stikbay_paths(path).into_iter().enumerate() {
+                    self.save_stikbay_unit(unit, &target, replace)
+                        .map_err(|error| {
+                            format!("{index} écrit(s) / {} / {error}", target.display())
+                        })?;
+                }
                 "Étiquettes Stikbay exportées"
             }
             _ => return self.write_file(path, replace),
@@ -548,7 +700,7 @@ impl App {
         }
         if self.project_changed() {
             self.start_file_dialog(Action::Open);
-            self.files.dialog.as_mut().unwrap().input.clear();
+            self.files.dialog.as_mut().unwrap().input = String::new().into();
             self.confirm_file(
                 Confirmation::Quit,
                 "L’installation contient des modifications non enregistrées.",
@@ -575,6 +727,7 @@ impl App {
         self.remember_file_directory(Action::Open, &path);
         let mut next = Self::from_project(self.width, self.height, path, project);
         next.animate_signal = self.animate_signal;
+        next.updates = std::mem::take(&mut self.updates);
         next.keymap = std::mem::take(&mut self.keymap);
         next.preferences = std::mem::take(&mut self.preferences);
         next.keymap_error = self.keymap_error.take();
@@ -582,10 +735,40 @@ impl App {
         *self = next;
     }
 
+    pub(crate) fn load_file_directories(&mut self) {
+        if let Some(directories) = config_directory()
+            .and_then(|directory| fs::read(directory.join("file-directories.json")).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+        {
+            self.files.last_directory = directories;
+        }
+    }
+
     fn remember_file_directory(&mut self, action: Action, path: &Path) {
-        self.files.last_directory[action.slot()] = fs::canonicalize(path)
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf));
+        if let Some(parent) = fs::canonicalize(path).ok().and_then(|p| {
+            if p.is_dir() {
+                Some(p)
+            } else {
+                p.parent().map(Path::to_path_buf)
+            }
+        }) {
+            self.files.last_directory[action.slot()] = Some(parent);
+        }
+        #[cfg(not(test))]
+        if let Some(directory) = config_directory() {
+            if let Ok(data) = serde_json::to_vec_pretty(&self.files.last_directory) {
+                let saved = fs::create_dir_all(&directory).and_then(|()| {
+                    wirebay::document::project::atomic_write(
+                        &directory.join("file-directories.json"),
+                        &data,
+                        true,
+                    )
+                });
+                if let Err(error) = saved {
+                    eprintln!("Wirebay / dossiers récents / {error}");
+                }
+            }
+        }
     }
 
     fn apply_file_dialog(&mut self) {
@@ -604,12 +787,32 @@ impl App {
             }
             return;
         }
-        let input = dialog.input.trim();
-        if input.is_empty() {
+        if dialog.input.value.trim().is_empty() && dialog.filename.value.trim().is_empty() {
             self.file_error("Indiquer un chemin de fichier".into());
             return;
         }
         let path = dialog.path();
+        if dialog.is_batch() {
+            let targets = self.stikbay_paths(&path);
+            if !path.is_dir() {
+                self.file_error("Choisir un dossier existant".into());
+            } else if targets.is_empty() {
+                self.file_error("Cocher au moins une patchbay".into());
+            } else if targets.iter().any(|(_, file)| file.is_dir()) {
+                self.file_error("Un dossier porte déjà le nom d’un export".into());
+            } else if targets
+                .iter()
+                .any(|(_, file)| fs::symlink_metadata(file).is_ok())
+            {
+                self.confirm_file(
+                    Confirmation::Replace(path),
+                    "Des exports existent déjà. Remplacer les fichiers du lot ?",
+                );
+            } else if let Err(error) = self.write_dialog_file(&path, false) {
+                self.file_error(error);
+            }
+            return;
+        }
         if path.is_dir() {
             dialog.browse_to(&path);
             return;
@@ -663,6 +866,19 @@ impl App {
             ESC => self.close_file_dialog(),
             ENTER => self.apply_file_dialog(),
             _ if !dialog.captures_text() => (),
+            0xff52 | 0xff54 if dialog.is_batch() => {
+                dialog.select_bay(if chord.key() == 0xff52 { -1 } else { 1 });
+            }
+            0x20 if dialog.bay_focus.is_some() && chord.modifiers() == 0 => {
+                if let Some((_, checked)) =
+                    dialog.bay_focus.and_then(|row| dialog.bays.get_mut(row))
+                {
+                    *checked = !*checked;
+                }
+            }
+            0xfe20 | 0xff09 if !dialog.is_batch() && chord.modifiers() & SHIFT != 0 => {
+                dialog.editing_name = !dialog.editing_name;
+            }
             0xff09 => {
                 let path = dialog.path();
                 let directory = if path.is_dir() {
@@ -674,33 +890,21 @@ impl App {
                 };
                 dialog.browse_to(directory);
             }
-            0xff08 => {
-                if std::mem::take(&mut dialog.replace_text) {
-                    dialog.input.clear();
-                } else {
-                    dialog.input.pop();
-                }
-                dialog.notice.clear();
-            }
-            0x61 if chord.modifiers() == CTRL => dialog.replace_text = true,
-            _ if chord.modifiers() & !SHIFT == 0 => {
-                if let Some(ch) = character(sym) {
-                    if std::mem::take(&mut dialog.replace_text) {
-                        dialog.input.clear();
-                    }
-                    dialog.input.push(ch);
+            _ => {
+                dialog.bay_focus = None;
+                if dialog.active().key(chord, sym) {
                     dialog.notice.clear();
                 }
             }
-            _ => (),
         }
     }
 
-    pub(super) fn file_press(&mut self, button: u8, at: P) {
+    pub(super) fn file_press(&mut self, button: u8, at: P, extend: bool) {
         let Some(dialog) = &mut self.files.dialog else {
             return;
         };
         let bounds = dialog.bounds(self.width, self.height);
+        let list = dialog.browse_rows(bounds);
         if button == 1 && FileDialog::button(bounds).contains(at) {
             self.apply_file_dialog();
         } else if button == 1 && (FileDialog::close(bounds).contains(at) || !bounds.contains(at)) {
@@ -714,8 +918,59 @@ impl App {
             } else {
                 self.file_key(Chord::new(0xff09, 0), 0);
             }
+        } else if button == 1
+            && dialog.captures_text()
+            && [false, true].into_iter().any(|name| {
+                (!name || !dialog.is_batch()) && FileDialog::input_area(bounds, name).contains(at)
+            })
+        {
+            dialog.browser = None;
+            let name = !dialog.is_batch() && FileDialog::input_area(bounds, true).contains(at);
+            dialog.editing_name = name;
+            dialog.bay_focus = None;
+            let area = FileDialog::input_area(bounds, name);
+            self.begin_text_selection(
+                TextField::File(name),
+                Viewport {
+                    x: area.x + 6,
+                    y: area.y + 6,
+                    width: area.width - 12,
+                    height: 14,
+                },
+                at,
+                extend,
+            );
+        } else if dialog.is_batch() && dialog.captures_text() && dialog.browser.is_none() {
+            let rows = FileDialog::bay_rows(bounds);
+            let x = at.x as i32;
+            let y = at.y as i32;
+            if button == 1
+                && (bounds.y + 61..rows.y).contains(&y)
+                && (rows.x..rows.x + 144).contains(&x)
+            {
+                let chosen = x < rows.x + 72;
+                for (_, checked) in &mut dialog.bays {
+                    *checked = chosen;
+                }
+            } else if rows.contains(at) {
+                match button {
+                    1 => {
+                        let index = dialog.bay_offset + ((y - rows.y) / Browser::ROW) as usize;
+                        if let Some((_, chosen)) = dialog.bays.get_mut(index) {
+                            dialog.bay_focus = Some(index);
+                            *chosen = !*chosen;
+                        }
+                    }
+                    4 | 5 => {
+                        dialog.bay_offset = dialog
+                            .bay_offset
+                            .saturating_add_signed(if button == 4 { -3 } else { 3 })
+                            .min(dialog.bays.len().saturating_sub(5));
+                    }
+                    _ => {}
+                }
+            }
         } else if let Some(browser) = &mut dialog.browser {
-            let list = FileDialog::browse_rows(bounds);
             if button == 1 && (bounds.y + 33..bounds.y + 57).contains(&(at.y as i32)) {
                 dialog.browser = None;
                 return;
@@ -752,10 +1007,7 @@ mod tests {
         let mut app = App::with_document(1024, 600, Document::empty());
         app.save_file_as();
         let dialog = app.files.dialog.as_mut().unwrap();
-        dialog.input = root
-            .join("studio.wirebay.json")
-            .to_string_lossy()
-            .into_owned();
+        dialog.set_path(&root.join("studio.wirebay.json"));
         app.file_key(Chord::new(0xff09, 0), 0);
         app.file_key(Chord::new(0xff54, 0), 0);
         app.file_key(Chord::new(ENTER, 0), 0);
@@ -800,11 +1052,11 @@ mod tests {
         app.layout.blocks.get_mut(&bay).unwrap().pos.x += 16.;
         assert!(app.project_changed());
         app.open_file_dialog();
-        app.files.dialog.as_mut().unwrap().input = corrupt.to_string_lossy().into();
+        app.files.dialog.as_mut().unwrap().set_path(&corrupt);
         app.apply_file_dialog();
         assert!(!app.files.dialog.as_ref().unwrap().notice.is_empty());
         assert_eq!(app.layout.blocks[&bay].pos.x, initial + 16.);
-        app.files.dialog.as_mut().unwrap().input = saved.to_string_lossy().into();
+        app.files.dialog.as_mut().unwrap().set_path(&saved);
         app.apply_file_dialog();
         assert!(matches!(
             app.files.dialog.as_ref().unwrap().confirmation,
@@ -822,4 +1074,34 @@ mod tests {
         assert!(!app.project_changed());
         fs::remove_dir_all(directory).unwrap();
     }
+}
+
+#[test]
+fn stikbay_batch_lists_installed_bays_and_confirms_before_replacing() {
+    use crate::document::Document;
+    let mut app = App::with_document(1024, 600, Document::dense_console());
+    let root = std::env::temp_dir().join(format!("wirebay-stikbay-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    app.export_stikbay_batch();
+    app.files.dialog.as_mut().unwrap().input = root.to_string_lossy().into_owned().into();
+    let targets = app.stikbay_paths(&root);
+    assert_eq!(targets.len(), 3);
+    fs::write(&targets[2].1, b"preserve until confirmed").unwrap();
+    app.apply_file_dialog();
+    assert!(matches!(
+        app.files.dialog.as_ref().unwrap().confirmation,
+        Some(Confirmation::Replace(_))
+    ));
+    assert!(!targets[0].1.exists());
+    assert_eq!(
+        fs::read(&targets[2].1).unwrap(),
+        b"preserve until confirmed"
+    );
+    app.apply_file_dialog();
+    for (_, path) in targets {
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["channels"].as_array().unwrap().len(), 24);
+    }
+    fs::remove_dir_all(root).unwrap();
 }

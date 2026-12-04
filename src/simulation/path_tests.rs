@@ -87,6 +87,16 @@ impl Simulation {
                         };
                     }
                 }
+                // A missing model path is a diagnosis at the reached input.
+                // It does not create speculative audio edges to every output.
+                if let Some(input) = self.undefined_inputs.iter().find(|input| {
+                    input.unit == waypoint.end.unit
+                        && self
+                            .network(&Terminal::jack((*input).clone()))
+                            .is_some_and(|point| visited[point].is_some())
+                }) {
+                    return result(PathOutcome::Indeterminate, input);
+                }
                 return result(PathOutcome::Broken, &waypoint.end);
             };
             if path.quality > quality.quality {

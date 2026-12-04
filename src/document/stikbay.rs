@@ -7,7 +7,7 @@ use std::path::Path;
 #[derive(Serialize)]
 struct Export<'a> {
     schema_version: u32,
-    patchbay_model: &'static str,
+    patchbay_model: &'a str,
     instance_name: &'a str,
     channels: Vec<Channel>,
 }
@@ -63,9 +63,26 @@ impl Document {
                 group: p.group,
             })
         };
+        let instance = self.instance(unit).unwrap();
+        let canonical = super::bay::BayConfig::reference_models().any(|model| {
+            model.model_id == instance.library_key
+                && model.modes.len() == pairs
+                && Some(model.wiring) == self.bay_wiring(unit)
+        });
         let export = Export {
             schema_version: 1,
-            patchbay_model: if pairs == 24
+            patchbay_model: if canonical {
+                &instance.library_key
+            } else if !self.has_normalisation(unit) {
+                if pairs == 16
+                    && definition.manufacturer.eq_ignore_ascii_case("ART")
+                    && definition.name.eq_ignore_ascii_case("P16")
+                {
+                    "art_p16"
+                } else {
+                    "generic_xlr"
+                }
+            } else if pairs == 24
                 && (definition.name == "Samson S-Patch Plus"
                     || (definition.manufacturer.eq_ignore_ascii_case("Samson")
                         && definition.name.eq_ignore_ascii_case("S-Patch Plus")))
@@ -82,6 +99,8 @@ impl Document {
                         NormalMode::Thru => "thru",
                         NormalMode::HalfNormal => "half_normal",
                         NormalMode::Normal => "normal",
+                        NormalMode::Parallel => "parallel",
+                        NormalMode::RearSplit => "rear_split",
                     }),
                     top: label("top", index),
                     bottom: label("bottom", index),

@@ -31,6 +31,8 @@ pub(super) fn mode_ink(mode: Option<crate::document::NormalMode>) -> u32 {
         Some(HalfNormal) => super::TEAL,
         Some(Normal) => super::AMBER,
         Some(Thru) => super::BLUE,
+        Some(Parallel) => super::VIOLET,
+        Some(RearSplit) => super::RIM,
         None => super::PANEL,
     }
 }
@@ -172,6 +174,44 @@ impl Surface<'_> {
             }
             return Ok(());
         }
+        if block.single_row {
+            for pin in &block.pins {
+                let center = x(pin.offset.x);
+                let pitch = (block.pin_pitch(pin) * z).round() as i32;
+                let left = center - pitch / 2 + 1;
+                let right = left + pitch - 1;
+                if let Some(label) = badge(pin) {
+                    let color = if label.automatic {
+                        device_color(a, label.peer)
+                    } else {
+                        super::label_color(a, label.color)
+                    };
+                    self.rect(left, y(27.), right - left, y(46.) - y(27.), color)?;
+                    if let Some(baseline) = self.text_baseline(y(27.), y(46.), small) {
+                        let group = if label.automatic {
+                            a.doc.alias(label.peer)
+                        } else {
+                            label.group
+                        };
+                        self.strip_text(left..right, baseline, DARK, [small; 2], true, group)?;
+                    }
+                }
+                if let Some(baseline) = self.text_baseline(y(11.), y(25.), small) {
+                    self.strip_text(
+                        left..right,
+                        baseline,
+                        MUTED,
+                        [small; 2],
+                        false,
+                        &format!("T{:02}", pin.slot + 1),
+                    )?;
+                }
+            }
+            if let Some(baseline) = self.text_baseline(y(49.), y(74.), small) {
+                self.text_fit(x(8.), baseline, width - 16, accent, title)?;
+            }
+            return Ok(());
+        }
         let rear = if face == View::Front { "FRONT" } else { "REAR" };
         let rear_x = x(block.size.x - 8.) - rear.len() as i32 * i32::from(small);
         if let Some(baseline) = self.text_baseline(y(62.), y(84.), small) {
@@ -204,7 +244,7 @@ impl Surface<'_> {
                         super::WHITE,
                     )?;
                 }
-                let contact = a.doc.normal_continuity(unit, pair);
+                let contact = cabled.normal_continuity(unit, pair);
                 let reserved = if width >= 18 && contact.is_some() {
                     7
                 } else {

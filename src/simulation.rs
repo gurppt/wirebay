@@ -1,6 +1,6 @@
 //! Propagation topologique. Un réseau passif forme un nœud, un trajet interne une arête dirigée.
 use crate::{
-    document::{Document, End, Role},
+    document::{DistributionPinout, Document, End, Role},
     instance::UnitId,
     model_relation::{Behavior, InsertStage},
 };
@@ -55,9 +55,10 @@ pub struct Simulation {
     locations: Vec<Option<End>>,
     active_sources: BTreeSet<Terminal>,
     front_flow: BTreeMap<u32, bool>,
-    rear_flow: BTreeMap<u32, bool>,
+    rear_flow: BTreeMap<(u32, bool), bool>,
     pub rejected_sources: Vec<usize>,
     pub unresolved_inserts: Vec<u32>,
+    pub unresolved_distributions: Vec<u32>,
     pub undefined_inputs: Vec<End>,
     pub feedback: bool,
 }
@@ -76,7 +77,11 @@ impl Simulation {
     }
 
     pub fn rear_flows_from_a(&self, id: u32) -> Option<bool> {
-        self.rear_flow.get(&id).copied()
+        self.rear_branch_from_a(id, false)
+    }
+
+    pub fn rear_branch_from_a(&self, id: u32, branch: bool) -> Option<bool> {
+        self.rear_flow.get(&(id, branch)).copied()
     }
 
     fn network(&self, terminal: &Terminal) -> Option<usize> {
@@ -137,6 +142,7 @@ struct Topology {
     routes: Vec<Route>,
     undefined_inputs: Vec<(usize, End)>,
     unresolved_inserts: Vec<u32>,
+    unresolved_distributions: Vec<u32>,
 }
 
 impl Topology {
@@ -213,11 +219,11 @@ impl Topology {
             }
         }
 
-        let mut outputs = Vec::new();
+        let mut has_outputs = false;
         for socket in definition.sockets.iter().filter(|s| s.role == Role::Output) {
             let point = self.terminal(jack(&socket.id));
             self.outlets.insert(point);
-            outputs.push(bus_stages.get(socket.id.as_str()).copied().unwrap_or(point));
+            has_outputs = true;
         }
         for socket in &definition.sockets {
             if matches!(socket.role, Role::Insert | Role::Output) {
@@ -226,19 +232,13 @@ impl Topology {
             let end = End::new(unit, &socket.id);
             let point = self.terminal(Terminal::jack(end.clone()));
             if socket.role == Role::Input
-                && !outputs.is_empty()
+                && has_outputs
                 && !definition
                     .relations
                     .iter()
                     .any(|route| route.from == socket.id)
             {
-                let source = channel_stages
-                    .get(socket.id.as_str())
-                    .copied()
-                    .unwrap_or(point);
                 self.undefined_inputs.push((point, end));
-                self.uncertain_routes
-                    .extend(outputs.iter().map(|&output| (source, output)));
             }
         }
         // Line and Mic choices for the same channel converge at its Return terminal.
@@ -279,32 +279,45 @@ impl Topology {
             routes: Vec::new(),
             undefined_inputs: Vec::new(),
             unresolved_inserts: Vec::new(),
+            unresolved_distributions: Vec::new(),
         };
+        let cabled = doc.cabled_ports();
         for unit in doc.units() {
             topo.read_device(doc, unit);
             for pair in 1..=doc.patch_pairs(unit) {
                 let rear_top = Terminal::patch(unit, "rear", "top", pair);
-                let rear_bottom = Terminal::patch(unit, "rear", "bottom", pair);
                 topo.wire(
                     rear_top.clone(),
                     Terminal::patch(unit, "front", "top", pair),
                 );
+                if !doc.has_normalisation(unit) {
+                    continue;
+                }
+                let rear_bottom = Terminal::patch(unit, "rear", "bottom", pair);
                 topo.wire(
                     rear_bottom.clone(),
                     Terminal::patch(unit, "front", "bottom", pair),
                 );
-                match doc.normal_continuity(unit, pair) {
+                match cabled.normal_continuity(unit, pair) {
                     Some(true) => topo.wire(rear_top, rear_bottom),
                     mode => {
                         let front_bottom = Terminal::patch(unit, "front", "bottom", pair).end;
                         let top = topo.terminal(rear_top);
                         let bottom = topo.terminal(rear_bottom);
-                        let bottom_occupied = doc.occupied(&front_bottom);
-                        if mode.is_none() && !bottom_occupied {
+                        let bottom_occupied = cabled.occupied(&front_bottom);
+                        if mode.is_none() {
                             topo.uncertain_routes.extend([(top, bottom), (bottom, top)]);
                         } else {
-                            let row = if bottom_occupied { "bottom" } else { "top" };
-                            let location = topo.terminal(Terminal::patch(unit, "front", row, pair));
+                            let (face, row) = if doc.normal_mode(unit, pair)
+                                == Some(crate::document::NormalMode::RearSplit)
+                            {
+                                ("rear", "top")
+                            } else if bottom_occupied {
+                                ("front", "bottom")
+                            } else {
+                                ("front", "top")
+                            };
+                            let location = topo.terminal(Terminal::patch(unit, face, row, pair));
                             topo.interruptions.push(OpenContact {
                                 from: top,
                                 to: bottom,
@@ -330,6 +343,21 @@ impl Topology {
                 topo.outlets.insert(outlet);
                 topo.wire(send, Terminal::jack(cable.b.clone()));
                 topo.wire(receive, Terminal::jack(insert.return_end.clone()));
+            } else if let Some(y) = &cable.distribution_y {
+                let common = Terminal::jack(cable.a.clone());
+                if y.pinout == DistributionPinout::BalancedMono {
+                    for branch in [&cable.b, &y.branch] {
+                        topo.wire(common.clone(), Terminal::jack(branch.clone()));
+                    }
+                } else {
+                    topo.unresolved_distributions.push(id);
+                    let common = topo.terminal(common);
+                    for branch in [&cable.b, &y.branch] {
+                        let branch = topo.terminal(Terminal::jack(branch.clone()));
+                        topo.uncertain_routes
+                            .extend([(common, branch), (branch, common)]);
+                    }
+                }
             } else if cable.ends().any(|end| {
                 doc.socket(end)
                     .is_none_or(|socket| socket.role == Role::Insert)
@@ -385,7 +413,9 @@ pub fn simulate_with_flow(doc: &Document, sources: &[Terminal], track_flow: bool
             continue;
         };
         let root = roots[outlet];
-        active_sources.insert(terminal.clone());
+        if !active_sources.insert(terminal.clone()) {
+            continue;
+        }
         drivers[root].insert(outlet);
         let mut queue = VecDeque::from([(root, false)]);
         while let Some((at, uncertain)) = queue.pop_front() {
@@ -498,6 +528,7 @@ pub fn simulate_with_flow(doc: &Document, sources: &[Terminal], track_flow: bool
             .collect(),
         rejected_sources,
         unresolved_inserts: topo.unresolved_inserts,
+        unresolved_distributions: topo.unresolved_distributions,
         feedback: active > 0,
     }
 }

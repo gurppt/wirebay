@@ -36,7 +36,6 @@ fn export_router_comparison() {
         let direct = a.rear_links.keys().next().unwrap();
         let mover = direct.1;
         a.view = View::Rear;
-        a.shown_multipair = None;
         a.open_relations = a.rear_links.keys().copied().collect();
         a.camera.viewport = Viewport {
             x: 0,
@@ -63,7 +62,7 @@ fn export_router_comparison() {
             let geometry = a.rear_geometry();
             let links:Vec<_> = geometry.paths.iter().map(|path| {
                 let cable = &a.doc.cables[&path.id];
-                let end = if path.ret { &cable.insert_y.as_ref().unwrap().return_end } else { &cable.b };
+                let end = if path.ret { cable.third_end().unwrap() } else { &cable.b };
                 let (from,da)=a.layout.terminal(&cable.a);
                 let (to,db)=a.layout.terminal(end);
                 serde_json::json!({
@@ -224,7 +223,7 @@ fn compare_routing06_repairs() {
                         }
                         None => {
                             rerouted += 1;
-                            let route = route_points(t, 3., lane, &[], &blocks);
+                            let route = route_points(t, [3.; 2], lane, &[], &blocks);
                             if mode == 2 {
                                 nudge_candidate(route, t, &blocks, &occupied)
                             } else {

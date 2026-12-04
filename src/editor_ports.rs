@@ -105,7 +105,7 @@ mod tests {
         ed.select_ports(3, true, false);
         ed.port_action(0);
         ed.input = "AUX".into();
-        ed.key(0xff0d, false);
+        ed.key(crate::commands::Chord::new(0xff0d, 0), 0xff0d);
         assert_eq!(ed.draft.sockets[3].label, "AUX 04");
         assert_eq!(ed.draft.sockets[4].label, "LINE 05");
         ed.select_ports(1, false, true);

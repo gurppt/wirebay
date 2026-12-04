@@ -1,5 +1,5 @@
 //! Inventory of physical cords. Owned quantities include the installed stock.
-use super::{Cable, Document, End, Plug};
+use super::{Cable, DistributionPinout, Document, End, Plug};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::Path};
 
@@ -13,8 +13,21 @@ pub struct CableSpec {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum CableEnds {
     Pair(Plug, Plug),
-    Insert { insert: Plug, send: Plug, ret: Plug },
-    Multipair { a: Plug, b: Plug, lanes: u16 },
+    Insert {
+        insert: Plug,
+        send: Plug,
+        ret: Plug,
+    },
+    Distribution {
+        common: Plug,
+        branches: [Plug; 2],
+        pinout: DistributionPinout,
+    },
+    Multipair {
+        a: Plug,
+        b: Plug,
+        lanes: u16,
+    },
     MixedMultipair(Box<[(Plug, Plug, u16)]>),
 }
 
@@ -27,6 +40,14 @@ impl From<&Cable> for CableSpec {
                 insert: a,
                 send: b,
                 ret: y.return_plug.plug,
+            }
+        } else if let Some(y) = &cable.distribution_y {
+            let mut branches = [b, y.plug.plug];
+            branches.sort_unstable();
+            CableEnds::Distribution {
+                common: a,
+                branches,
+                pinout: y.pinout,
             }
         } else {
             CableEnds::Pair(a.min(b), a.max(b))
@@ -80,6 +101,17 @@ impl CableSpec {
             && match &self.ends {
                 CableEnds::Pair(a, b) => a <= b,
                 CableEnds::Insert { .. } => true,
+                CableEnds::Distribution {
+                    common,
+                    branches,
+                    pinout,
+                } => {
+                    branches[0] <= branches[1]
+                        && (*pinout == DistributionPinout::Unknown
+                            || [*common, branches[0], branches[1]]
+                                .into_iter()
+                                .all(Plug::balanced))
+                }
                 CableEnds::Multipair { a, b, lanes } => {
                     a <= b && *b != Plug::Unknown && (2..=256).contains(lanes)
                 }
@@ -103,6 +135,21 @@ impl CableSpec {
             CableEnds::Insert { insert, send, ret } => {
                 format!("Y {} / {} + {}", insert.short(), send.short(), ret.short())
             }
+            CableEnds::Distribution {
+                common,
+                branches,
+                pinout,
+            } => format!(
+                "Y {} / {} + {} ({})",
+                common.short(),
+                branches[0].short(),
+                branches[1].short(),
+                if *pinout == DistributionPinout::BalancedMono {
+                    "symétrique"
+                } else {
+                    "brochage inconnu"
+                }
+            ),
             CableEnds::Multipair { a, b, lanes } => {
                 format!("{lanes} × {} / {}", a.short(), b.short())
             }
@@ -162,16 +209,47 @@ impl Quantities {
 }
 
 pub fn metres(mm: u32) -> String {
+    format!("{} m", metres_value(mm))
+}
+
+pub fn metres_value(mm: u32) -> String {
     let fraction = mm % 1000;
     if fraction == 0 {
-        format!("{} m", mm / 1000)
+        (mm / 1000).to_string()
     } else {
         format!(
-            "{},{} m",
+            "{},{:}",
             mm / 1000,
             format!("{fraction:03}").trim_end_matches('0')
         )
     }
+}
+
+/// A length typed in metres. Convert once, without a floating-point rounding step.
+pub fn parse_metres(input: &str) -> Option<u32> {
+    let input = input.trim();
+    let (whole, fraction) = input.split_once([',', '.']).unwrap_or((input, ""));
+    if !whole.bytes().all(|v| v.is_ascii_digit())
+        || !fraction.bytes().all(|v| v.is_ascii_digit())
+        || fraction.len() > 3
+        || whole.is_empty() && fraction.is_empty()
+    {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u32>().ok()?
+    };
+    let fraction_mm = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u32>().ok()? * 10u32.pow(3 - fraction.len() as u32)
+    };
+    whole
+        .checked_mul(1000)?
+        .checked_add(fraction_mm)
+        .filter(|mm| *mm > 0)
 }
 
 impl Inventory {
@@ -276,8 +354,8 @@ impl Document {
                 "fiche_depart",
                 "arrivee",
                 "fiche_arrivee",
-                "retour",
-                "fiche_retour",
+                "branche_3_ou_retour",
+                "fiche_branche_3_ou_retour",
                 "longueur_mm",
                 "quantite",
                 "multipaire",
@@ -287,12 +365,12 @@ impl Document {
             let assembly = members
                 .get(&id)
                 .map_or_else(String::new, |id| format!("M{id:03}"));
-            let (ret, ret_plug) = cable.insert_y.as_ref().map_or_else(
+            let (ret, ret_plug) = cable.third_end().map_or_else(
                 || (String::new(), ""),
-                |y| {
+                |end| {
                     (
-                        self.cable_address(&y.return_end),
-                        y.return_plug.plug.short(),
+                        self.cable_address(end),
+                        cable.termination_at(end).unwrap().plug.short(),
                     )
                 },
             );
@@ -305,6 +383,11 @@ impl Document {
                         "voie_multipaire"
                     } else if cable.insert_y.is_some() {
                         "insert_y"
+                    } else if let Some(y) = &cable.distribution_y {
+                        match y.pinout {
+                            DistributionPinout::BalancedMono => "distribution_y_symetrique",
+                            DistributionPinout::Unknown => "distribution_y_brochage_inconnu",
+                        }
                     } else {
                         "simple"
                     },
@@ -530,4 +613,16 @@ fn purchase_export_uses_exact_references_and_global_stock() {
     assert_eq!(csv.lines().count(), 2);
     assert!(csv.contains("\"1,5 m\",3,1,2"));
     assert_eq!(inventory.rows[&c].remaining(false), 1);
+}
+
+#[test]
+fn user_metres_roundtrip_without_rounding_or_locale_loss() {
+    for value in [1, 120, 500, 1010, 1500, 6125, u32::MAX] {
+        assert_eq!(parse_metres(&metres_value(value)), Some(value));
+    }
+    assert_eq!(parse_metres(" 1.5 "), Some(1500));
+    assert_eq!(parse_metres(",25"), Some(250));
+    for input in ["", "0", "-1", "1.2345", "1,23.5", "x", "4294968"] {
+        assert_eq!(parse_metres(input), None);
+    }
 }

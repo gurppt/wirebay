@@ -5,6 +5,7 @@ use crate::app::{FileBrowser, FileDialog};
 
 impl Surface<'_> {
     pub(super) fn file_dialog(&self, a: &App, dialog: &FileDialog) -> Result<()> {
+        use crate::locale::text as tr;
         let bounds = dialog.bounds(a.width, a.height);
         let close = FileDialog::close(bounds);
         let button = FileDialog::button(bounds);
@@ -22,59 +23,48 @@ impl Surface<'_> {
             bounds.y + 16,
             bounds.width - 90,
             TEAL,
-            dialog.title(),
+            &dialog.title(),
         )?;
         self.rect(close.x, close.y, close.width, close.height, DARK)?;
-        self.text(close.x + 9, close.y + 13, WHITE, "Annuler")?;
-        let input_x = bounds.x + 9;
+        self.text(
+            close.x + 9,
+            close.y + 13,
+            WHITE,
+            &tr("ui.cancel", "Annuler"),
+        )?;
         let browse = FileDialog::browse_button(bounds);
-        if !dialog.input.is_empty() || dialog.captures_text() {
-            let input_width = if dialog.captures_text() {
-                browse.x - input_x - 8
-            } else {
-                bounds.width - 18
-            };
-            self.rect(
-                input_x,
-                bounds.y + 33,
-                input_width,
-                24,
-                if dialog.replace_text { SELECTED } else { PANEL },
-            )?;
-            let room = input_width - 12;
-            let count = (room.max(0) / 6) as usize;
-            let count = count.saturating_sub(1);
-            let length = dialog.input.chars().count();
-            let content = if length <= count {
-                dialog.input.clone()
-            } else {
-                format!(
-                    "…{}",
-                    dialog
-                        .input
-                        .chars()
-                        .skip(length - count)
-                        .collect::<String>()
-                )
-            };
-            self.text_fit(input_x + 6, bounds.y + 49, room, WHITE, &content)?;
+        let area = FileDialog::input_area(bounds, false);
+        if dialog.captures_text() {
+            for (name, input, title) in [
+                (false, &dialog.input, tr("ui.folder", "Dossier")),
+                (true, &dialog.filename, tr("ui.filename", "Fichier")),
+            ] {
+                if name && dialog.is_batch() {
+                    break;
+                }
+                let rect = FileDialog::input_area(bounds, name);
+                self.text_fit(bounds.x + 9, rect.y + 16, 61, MUTED, &title)?;
+                self.rect(rect.x, rect.y, rect.width, rect.height, PANEL)?;
+                self.text_input(rect.x + 6, rect.y + 16, rect.width - 12, 1, input)?;
+            }
         }
         if dialog.captures_text() {
             self.rect(browse.x, browse.y, browse.width, browse.height, PANEL)?;
+            let label = if dialog.browser.is_some() {
+                tr("ui.path", "Chemin")
+            } else {
+                tr("ui.browse", "Parcourir…")
+            };
             self.text_fit(
                 browse.x + 6,
                 browse.y + 16,
                 browse.width - 10,
                 WHITE,
-                if dialog.browser.is_some() {
-                    "Chemin"
-                } else {
-                    "Parcourir…"
-                },
+                &label,
             )?;
         }
         if let Some(browser) = &dialog.browser {
-            let list = FileDialog::browse_rows(bounds);
+            let list = dialog.browse_rows(bounds);
             self.text_fit(
                 list.x,
                 list.y - 7,
@@ -106,6 +96,72 @@ impl Surface<'_> {
                 )?;
             }
         }
+        if dialog.is_batch() && dialog.browser.is_none() && dialog.captures_text() {
+            let rows = FileDialog::bay_rows(bounds);
+            let cabled = a.doc.cabled_ports();
+            for (index, title) in [tr("ui.all", "Tout"), tr("ui.none", "Rien")]
+                .into_iter()
+                .enumerate()
+            {
+                let x = rows.x + index as i32 * 72;
+                self.rect(x, bounds.y + 62, 67, 21, PANEL)?;
+                self.text(x + 6, bounds.y + 77, WHITE, &title)?;
+            }
+            for (index, &(unit, checked)) in dialog
+                .bays
+                .iter()
+                .skip(dialog.bay_offset)
+                .take(5)
+                .enumerate()
+            {
+                let row = rows.y + index as i32 * FileBrowser::ROW;
+                let focus = dialog.bay_focus == Some(dialog.bay_offset + index);
+                self.rect(
+                    rows.x,
+                    row,
+                    rows.width,
+                    FileBrowser::ROW - 1,
+                    if focus { SELECTED } else { PANEL },
+                )?;
+                let device = a.doc.device(unit).unwrap();
+                let pairs = a.doc.patch_pairs(unit);
+                let label = format!(
+                    "[{}]  {} / {} {} / {} points",
+                    if checked { "×" } else { " " },
+                    a.doc.alias(unit),
+                    device.manufacturer,
+                    device.name,
+                    pairs
+                );
+                self.text_fit(
+                    rows.x + 7,
+                    row + 13,
+                    rows.width - 164,
+                    if checked { TEAL } else { WHITE },
+                    &label,
+                )?;
+                let x = rows.right() - 150;
+                let accent = super::bay_color(a, unit);
+                self.rect(x, row + 3, 144, 13, DARK)?;
+                self.rect(x, row + 9, 144, 1, accent)?;
+                let step = pairs.div_ceil(48).max(1);
+                for pair in (1..=pairs).step_by(step) {
+                    let at = x + 3 + ((pair - 1) * 138 / pairs) as i32;
+                    for (socket, y) in [("top", 5), ("bottom", 12)] {
+                        let end =
+                            crate::document::End::new(unit, format!("rear-{socket}-{pair:02}"));
+                        if a.doc.socket(&end).is_some() {
+                            let color = if cabled.attached(&end).is_some() {
+                                accent
+                            } else {
+                                RIM
+                            };
+                            self.rect(at, row + y, 2, 2, color)?;
+                        }
+                    }
+                }
+            }
+        }
         let (notice, color) = if dialog.notice.is_empty() && dialog.captures_text() {
             let hint = if let Some(browser) = &dialog.browser {
                 if browser.truncated {
@@ -114,14 +170,18 @@ impl Surface<'_> {
                     "↑ ↓ : parcourir   Entrée : choisir   Tab : modifier le chemin"
                 }
             } else {
-                "Chemin du fichier / Tab pour parcourir / Ctrl+A pour remplacer"
+                if dialog.is_batch() {
+                    "Tab : dossier   ↑ ↓ : baie   Espace : cocher"
+                } else {
+                    "Tab : parcourir / Maj+Tab : changer de champ"
+                }
             };
             (hint, MUTED)
         } else {
             (dialog.notice.as_str(), AMBER)
         };
         self.text_fit(
-            input_x,
+            area.x,
             bounds.bottom() - 56,
             bounds.width - 18,
             color,
@@ -133,7 +193,7 @@ impl Surface<'_> {
             button.y + 15,
             button.width - 14,
             TEAL,
-            dialog.action_label(),
+            &dialog.action_label(),
         )
     }
 }

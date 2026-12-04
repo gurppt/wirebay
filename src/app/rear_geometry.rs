@@ -23,6 +23,9 @@ const CLEAR: f64 = 5.;
 const RAILS: usize = 14;
 const BRIDGES: usize = 512;
 
+#[path = "rear_fanout.rs"]
+mod fanout;
+
 #[derive(Default, Clone)]
 pub(crate) struct WorldCache {
     stamp: Option<u64>,
@@ -33,7 +36,6 @@ pub(crate) struct WorldCache {
 #[derive(Clone)]
 struct WorldPath {
     terminals: Terminals,
-    lane: f64,
     guide_stamp: u64,
     points: Vec<P>,
     valid: bool,
@@ -158,7 +160,7 @@ fn leg(a: P, b: P, lane: f64, obstacles: &[Rect]) -> Vec<P> {
         }
     };
     let mut rails = [Vec::new(), Vec::new()];
-    let margin = 1. + lane.abs().min(20.);
+    let margin = 1. + lane.abs().min(55.);
     for obstacle in obstacles {
         rails[0].extend([obstacle.a.x - margin, obstacle.b.x + margin]);
         rails[1].extend([obstacle.a.y - margin, obstacle.b.y + margin]);
@@ -250,14 +252,14 @@ fn jumps(paths: &[RearTrace], bounds: Rect) -> Vec<Jump> {
 
 fn route_points(
     terminals: Terminals,
-    step: f64,
+    steps: [f64; 2],
     lane: f64,
     guides: &[([f64; 2], bool)],
     obstacles: &[Rect],
 ) -> Vec<P> {
     let Terminals { a, b, da, db } = terminals;
-    let mut out = a + da * step;
-    let incoming = b + db * step;
+    let mut out = a + da * steps[0];
+    let incoming = b + db * steps[1];
     let mut points = vec![a, out];
     for &([x, y], vertical) in guides {
         let center = p(x, y);
@@ -277,21 +279,21 @@ fn route_points(
 
 fn checked_route(
     terminals: Terminals,
-    step: f64,
+    steps: [f64; 2],
     lane: f64,
     guides: &[([f64; 2], bool)],
     outlines: &[Rect],
     clearance: &[Rect],
 ) -> (Vec<P>, bool) {
     let valid = |points: &[P]| valid_path(points, terminals, outlines.iter().copied());
-    let first = route_points(terminals, step, lane, guides, clearance);
+    let first = route_points(terminals, steps, lane, guides, clearance);
     if valid(&first) {
         return (first, true);
     }
 
     // In a narrow gap the requested port exit can reach a neighbour.
     // Try the minimum stub against the physical outlines before marking it blocked.
-    let short = route_points(terminals, 3., lane, guides, outlines);
+    let short = route_points(terminals, [3.; 2], lane, guides, outlines);
     if valid(&short) {
         return (short, true);
     }
@@ -323,7 +325,11 @@ impl App {
         let world_stamp = world_hash.finish();
         let mut hash = DefaultHasher::new();
         world_stamp.hash(&mut hash);
-        self.shown_multipair.hash(&mut hash);
+        self.ribbon_transition
+            .as_ref()
+            .filter(|t| t.releasing)
+            .map(|t| t.id)
+            .hash(&mut hash);
         for coord in [area.x, area.y, area.width, area.height] {
             coord.hash(&mut hash);
         }
@@ -348,10 +354,8 @@ impl App {
             *world = self.route_world(world_stamp, std::mem::take(&mut *world));
         }
         let hidden_members: BTreeSet<_> = self
-            .shown_multipair
-            .and_then(|id| self.doc.multipairs().get(&id))
-            .into_iter()
-            .flat_map(|pair| pair.member_ids())
+            .ribbons()
+            .flat_map(|ribbon| ribbon.branches.into_iter().map(|(id, _, _)| id))
             .collect();
         let paths: Vec<_> = world
             .paths
@@ -420,87 +424,65 @@ impl App {
             .collect();
         let mut paths = BTreeMap::new();
         let mut movable = BTreeSet::new();
-        for pair in &self.open_relations {
-            if self.folded_owner(pair.0).is_some() || self.folded_owner(pair.1).is_some() {
-                continue;
+        for plan in fanout::initial_routes(self) {
+            let route_key = plan.key;
+            let terminals = plan.terminals;
+            let drawing = self
+                .route_draft(route_key)
+                .or_else(|| self.routes.get(&route_key));
+            let mut guides_hash = DefaultHasher::new();
+            for &([x, y], vertical) in drawing.into_iter().flat_map(|d| &d.guides) {
+                x.to_bits().hash(&mut guides_hash);
+                y.to_bits().hash(&mut guides_hash);
+                vertical.hash(&mut guides_hash);
             }
-            let Some(ids) = self.rear_links.get(pair) else {
-                continue;
-            };
-            for (lane, &id) in ids.iter().enumerate() {
-                let cable = &self.doc.cables[&id];
-                let lane_width = (lane as f64 - (ids.len() - 1) as f64 * 0.5) * LANE;
-                for (ret, to) in std::iter::once((false, &cable.b))
-                    .chain(cable.insert_y.iter().map(|y| (true, &y.return_end)))
+            let guide_stamp = guides_hash.finish();
+            if let Some(mut old) = previous
+                .paths
+                .remove(&route_key)
+                .filter(|old| old.valid && old.guide_stamp == guide_stamp)
+            {
+                if old.terminals == terminals
+                    && !old.points.windows(2).any(|line| {
+                        moved
+                            .iter()
+                            .any(|b| b.intersects_interior(line[0], line[1]))
+                    })
                 {
-                    let from = &cable.a;
-                    if (from.unit.min(to.unit), from.unit.max(to.unit)) != *pair {
+                    paths.insert(route_key, old);
+                    continue;
+                }
+                if drawing.is_none_or(|d| d.guides.is_empty()) {
+                    if let Some(points) = repair(&old.points, old.terminals, terminals)
+                        .filter(|points| valid_path(points, terminals, blocks.values().copied()))
+                    {
+                        old.points = points;
+                        old.terminals = terminals;
+                        paths.insert(route_key, old);
                         continue;
                     }
-                    let (a, da) = self.layout.terminal(from);
-                    let (b, db) = self.layout.terminal(to);
-                    let terminals = Terminals { a, b, da, db };
-                    let route_key = (id, ret);
-                    let drawing = self
-                        .route_draft(route_key)
-                        .or_else(|| self.routes.get(&route_key));
-                    let mut guides_hash = DefaultHasher::new();
-                    for &([x, y], vertical) in drawing.into_iter().flat_map(|d| &d.guides) {
-                        x.to_bits().hash(&mut guides_hash);
-                        y.to_bits().hash(&mut guides_hash);
-                        vertical.hash(&mut guides_hash);
-                    }
-                    let guide_stamp = guides_hash.finish();
-                    if let Some(mut old) = previous.paths.remove(&route_key).filter(|old| {
-                        old.valid && old.guide_stamp == guide_stamp && old.lane == lane_width
-                    }) {
-                        if old.terminals == terminals
-                            && !old.points.windows(2).any(|line| {
-                                moved
-                                    .iter()
-                                    .any(|b| b.intersects_interior(line[0], line[1]))
-                            })
-                        {
-                            paths.insert(route_key, old);
-                            continue;
-                        }
-                        if drawing.is_none_or(|d| d.guides.is_empty()) {
-                            if let Some(points) = repair(&old.points, old.terminals, terminals)
-                                .filter(|points| {
-                                    valid_path(points, terminals, blocks.values().copied())
-                                })
-                            {
-                                old.points = points;
-                                old.terminals = terminals;
-                                paths.insert(route_key, old);
-                                continue;
-                            }
-                        }
-                    }
-                    let step = EXIT + (lane % 12) as f64 * LANE;
-                    let (points, valid) = checked_route(
-                        terminals,
-                        step,
-                        lane_width,
-                        drawing.map_or(&[], |d| d.guides.as_slice()),
-                        &outlines,
-                        &obstacles,
-                    );
-                    if valid && drawing.is_none_or(|d| d.guides.is_empty()) {
-                        movable.insert(route_key);
-                    }
-                    paths.insert(
-                        route_key,
-                        WorldPath {
-                            terminals,
-                            lane: lane_width,
-                            guide_stamp,
-                            points,
-                            valid,
-                        },
-                    );
                 }
             }
+            let (points, valid) = checked_route(
+                terminals,
+                plan.fit_exits(&outlines),
+                plan.lane,
+                drawing.map_or(&[], |d| d.guides.as_slice()),
+                &outlines,
+                &obstacles,
+            );
+            if valid && drawing.is_none_or(|d| d.guides.is_empty()) {
+                movable.insert(route_key);
+            }
+            paths.insert(
+                route_key,
+                WorldPath {
+                    terminals,
+                    guide_stamp,
+                    points,
+                    valid,
+                },
+            );
         }
         if !movable.is_empty() {
             let mut tracks: Vec<_> = paths
@@ -535,6 +517,38 @@ fn local_leg_avoids_a_module_without_diagonals() {
 }
 
 #[test]
+fn removing_and_restoring_a_cable_keeps_the_other_world_paths() {
+    let mut app = App::with_document(1024, 600, crate::document::Document::dense_console());
+    let (relation, ids) = app
+        .rear_links
+        .iter()
+        .max_by_key(|(_, ids)| ids.len())
+        .unwrap();
+    let removed = *ids.iter().next().unwrap();
+    app.open_relations.insert(*relation);
+    app.rear_geometry();
+    let previous = app.rear_world.borrow().paths.clone();
+    let cable = app.doc.cables.remove(&removed).unwrap();
+    app.update_rear_links();
+    app.rear_geometry();
+    assert_eq!(app.rear_world.borrow().paths.len() + 1, previous.len());
+    assert!(!app
+        .rear_world
+        .borrow()
+        .paths
+        .contains_key(&(removed, false)));
+    app.doc.cables.insert(removed, cable);
+    app.update_rear_links();
+    app.rear_geometry();
+    let settled = app.rear_world.borrow();
+    assert_eq!(settled.paths.len(), previous.len());
+    for (key, old) in previous.iter().filter(|(key, _)| key.0 != removed) {
+        assert_eq!(settled.paths[key].points, old.points);
+        assert!(settled.paths[key].valid);
+    }
+}
+
+#[test]
 fn outer_rail_reaches_beyond_the_nearest_candidates() {
     let mut blocks = vec![Rect {
         a: p(35., 42.),
@@ -550,7 +564,7 @@ fn outer_rail_reaches_beyond_the_nearest_candidates() {
         da: p(-1., 0.),
         db: p(0., 1.),
     };
-    let points = route_points(terminals, 3., -0.5, &[], &blocks);
+    let points = route_points(terminals, [3.; 2], -0.5, &[], &blocks);
     assert!(valid_path(&points, terminals, blocks.into_iter()));
 }
 
@@ -567,11 +581,11 @@ fn narrow_gap_uses_a_shorter_stub_before_showing_a_blocked_trace() {
         db: p(1., 0.),
     };
     assert!(!valid_path(
-        &route_points(terminals, 19., 0., &[], &[outline]),
+        &route_points(terminals, [19.; 2], 0., &[], &[outline]),
         terminals,
         [outline].into_iter(),
     ));
-    let (path, valid) = checked_route(terminals, 19., 0., &[], &[outline], &[outline]);
+    let (path, valid) = checked_route(terminals, [19.; 2], 0., &[], &[outline], &[outline]);
     assert!(valid);
     assert!(valid_path(&path, terminals, [outline].into_iter()));
 }
@@ -817,6 +831,10 @@ fn route_guide_label_and_rack_roundtrip_without_changing_cables() {
 #[cfg(test)]
 #[path = "rear_geometry_bench.rs"]
 mod bench;
+
+#[cfg(test)]
+#[path = "rear_audit.rs"]
+mod audit;
 
 #[test]
 fn camera_edits_and_a_cancelled_obstacle_drag_keep_valid_paths() {

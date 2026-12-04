@@ -6,6 +6,7 @@ use crate::{
 
 impl Surface<'_> {
     pub(super) fn dock(&self, a: &App) -> Result<()> {
+        use crate::locale::text as tr;
         let edge = a.canvas_area().right();
         let rail = a.width - RAIL;
         let height = a.height - FOOT - HEADER;
@@ -20,8 +21,9 @@ impl Surface<'_> {
                 TAB_H - 2,
                 if active { TEAL_DARK } else { PANEL },
             )?;
-            let start = y + (TAB_H - name.chars().count() as i32 * 7) / 2 + 6;
-            for (j, c) in name.to_uppercase().chars().enumerate() {
+            let name = tr(["menu.View", "ui.studio", "ui.colors", "ui.item"][i], name);
+            let start = y + (TAB_H - name.chars().count().min(8) as i32 * 7) / 2 + 6;
+            for (j, c) in name.to_uppercase().chars().take(8).enumerate() {
                 self.small_text(
                     rail + 7,
                     start + j as i32 * 7,
@@ -42,32 +44,46 @@ impl Surface<'_> {
             .as_ref()
             .filter(|_| a.dock.tab == DockTab::Item)
         {
-            self.text_fit(x, HEADER + 20, w, WHITE, &format!("{name}_"))?;
+            self.text_input(x, HEADER + 20, w, 1, name)?;
         } else {
             self.text(x, HEADER + 20, TEAL, title)?;
         }
         if a.dock.tab == DockTab::Studio {
             for (row, key) in FIELDS.iter().enumerate() {
-                let y = HEADER + 30 + row as i32 * DOCK_ROW;
-                self.rect(x, y, w, DOCK_ROW - 2, PANEL)?;
-                self.small_text(x + 4, y + 8, MUTED, key)?;
-                let text = a
-                    .studio_edit
-                    .as_ref()
-                    .filter(|(index, _)| *index == row)
-                    .map(|(_, s)| format!("{s}_"))
-                    .unwrap_or_else(|| a.dock.studio[row].clone());
-                self.text_fit(x + 4, y + 20, w - 8, WHITE, &text)?;
+                let area = a.studio_field(row);
+                self.rect(area.x, area.y, area.width, area.height, PANEL)?;
+                let label = tr(
+                    ["ui.studio_name", "ui.engineer", "ui.location", "ui.notes"][row],
+                    key,
+                );
+                self.small_text(area.x + 4, area.y + 8, MUTED, &label)?;
+                let rows = ((area.height - 11) / crate::text_input::LINE).max(1) as usize;
+                if let Some((_, input)) = a.studio_edit.as_ref().filter(|(index, _)| *index == row)
+                {
+                    self.text_input(area.x + 4, area.y + 20, area.width - 8, rows, input)?;
+                } else if row == 3 {
+                    let display =
+                        crate::text_input::TextInput::new(a.dock.studio[row].clone(), 4096, true);
+                    self.text_input(area.x + 4, area.y + 20, area.width - 8, rows, &display)?;
+                } else {
+                    self.text_fit(
+                        area.x + 4,
+                        area.y + 20,
+                        area.width - 8,
+                        WHITE,
+                        &a.dock.studio[row],
+                    )?;
+                }
             }
             self.text_fit(
                 x,
-                HEADER + 150,
+                a.studio_field(3).bottom() + 17,
                 w,
                 MUTED,
                 &format!(
-                    "{} appareils / {} câbles",
+                    "{} / {}",
                     a.doc.count(),
-                    a.doc.cables.len()
+                    crate::locale::cable_count(a.doc.cables.len())
                 ),
             )?;
         } else {
@@ -95,7 +111,7 @@ impl Surface<'_> {
                     y + 15,
                     w - 8,
                     if a.available(cmd) { WHITE } else { RIM },
-                    cmd.label(),
+                    &cmd.label(),
                 )?;
             }
             if a.dock.tab == DockTab::Item && a.dock_actions().is_empty() {

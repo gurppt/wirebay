@@ -1,10 +1,12 @@
 use super::App;
 use crate::{
-    commands::{character, config_directory, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{config_directory, Chord, ENTER, ESC, SHIFT},
     layout::{Viewport, P},
+    text_input::{TextField, TextInput},
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use wirebay::document::inventory::{metres_value, parse_metres};
 
 pub const DEVICE_COLORS: [u32; 10] = [
     0x8dd3c1, 0xffbc66, 0x9ebde3, 0xc6abcd, 0x9acb8c, 0xe47b78, 0xe49b63, 0x79c7d3, 0xd58bad,
@@ -19,6 +21,10 @@ pub const INTERACTION_COLORS: [u32; 5] = [0xf3f6fa, 0x66e8f4, 0xbeff95, 0xf5aee9
 pub struct Preferences {
     pub lengths: Vec<u32>,
     pub effects: bool,
+    pub language: String,
+    pub check_updates: bool,
+    pub matrix_density: u8,
+    pub matrix_label_width: i32,
     pub devices: [u32; 10],
     #[serde(rename = "cables", skip_serializing)]
     _legacy_cables: [u32; 4],
@@ -28,8 +34,12 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            lengths: vec![1500, 3000, 6000],
+            lengths: vec![500, 1500, 3000, 6000],
             effects: true,
+            language: "fr".into(),
+            check_updates: false,
+            matrix_density: 1,
+            matrix_label_width: 156,
             devices: DEVICE_COLORS,
             _legacy_cables: CABLE_COLORS,
             labels: LABEL_SLOTS,
@@ -46,7 +56,7 @@ impl Preferences {
 
     fn validate(&self) -> Result<(), String> {
         if self.lengths.len() > 6 || self.lengths.contains(&0) {
-            return Err("Indiquer au maximum six longueurs positives en mm".into());
+            return Err("Indiquer au maximum six longueurs positives".into());
         }
         if self
             .devices
@@ -61,7 +71,7 @@ impl Preferences {
         Ok(())
     }
 
-    fn save(&self) -> Result<(), String> {
+    pub(super) fn save(&self) -> Result<(), String> {
         self.validate()?;
         let path = Self::path()?;
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|error| error.to_string())?;
@@ -73,12 +83,12 @@ impl Preferences {
 
 pub struct PreferencesDialog {
     pub draft: Preferences,
-    pub lengths: String,
+    pub(crate) lengths: [TextInput; 4],
+    languages: Vec<String>,
     pub field: usize,
     pub slot: usize,
-    pub hex: String,
+    pub(crate) hex: TextInput,
     pub error: String,
-    replace: bool,
 }
 
 impl PreferencesDialog {
@@ -93,10 +103,9 @@ impl PreferencesDialog {
     }
 
     fn set_slot(&mut self, slot: usize) {
-        self.field = 1;
+        self.field = 4;
         self.slot = slot;
-        self.hex = format!("{:06X}", self.draft.devices[slot]);
-        self.replace = true;
+        self.hex = TextInput::new(format!("{:06X}", self.draft.devices[slot]), 6, false);
     }
 
     pub fn channels(bounds: Viewport) -> [Viewport; 3] {
@@ -112,27 +121,33 @@ impl PreferencesDialog {
         let shift = 8 * (2 - channel);
         let color = &mut self.draft.devices[self.slot];
         *color = (*color & !(255 << shift)) | (value << shift);
-        self.hex = format!("{color:06X}");
-        self.field = 1;
-        self.replace = true;
+        self.hex = TextInput::new(format!("{color:06X}"), 6, false);
+        self.field = 4;
     }
 
-    fn apply_hex(&mut self, ch: Option<char>) {
-        if std::mem::take(&mut self.replace) {
-            self.hex.clear();
-        }
-        if let Some(ch) = ch {
-            if self.hex.len() < 6 {
-                self.hex.push(ch.to_ascii_uppercase());
-            }
-        } else {
-            self.hex.pop();
-        }
-        if self.hex.len() == 6 {
-            if let Ok(rgb) = u32::from_str_radix(&self.hex, 16) {
-                self.draft.devices[self.slot] = rgb;
-            }
-        }
+    pub fn lengths(bounds: Viewport) -> [Viewport; 4] {
+        let w = (bounds.width - 122) / 4;
+        std::array::from_fn(|i| Viewport {
+            x: bounds.x + 110 + i as i32 * w,
+            y: bounds.y + 35,
+            width: w - 4,
+            height: 23,
+        })
+    }
+
+    fn length_fields(prefs: &Preferences) -> [TextInput; 4] {
+        std::array::from_fn(|i| {
+            TextInput::new(
+                prefs
+                    .lengths
+                    .get(i)
+                    .copied()
+                    .map(metres_value)
+                    .unwrap_or_default(),
+                14,
+                false,
+            )
+        })
     }
 }
 
@@ -154,47 +169,63 @@ impl App {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => self.status = format!("Préférences par défaut / {error}"),
         }
+        if let Err(error) = crate::locale::activate(&self.preferences.language) {
+            self.status = format!("Langue / {error}");
+        }
     }
 
     pub(super) fn open_preferences(&mut self) {
         let draft = self.preferences.clone();
-        let lengths = draft
-            .lengths
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let lengths = PreferencesDialog::length_fields(&draft);
+        let hex = TextInput::new(format!("{:06X}", draft.devices[0]), 6, false);
         self.preferences_dialog = Some(PreferencesDialog {
             draft,
             lengths,
+            languages: crate::locale::languages(),
             error: String::new(),
-            hex: String::new(),
+            hex,
             field: 0,
             slot: 0,
-            replace: true,
         });
     }
 
     fn apply_preferences(&mut self) {
         let d = self.preferences_dialog.as_mut().unwrap();
-        if d.field != 0 && d.hex.len() != 6 {
+        let Ok(rgb) = u32::from_str_radix(&d.hex.value, 16) else {
+            d.error = "Une couleur contient six chiffres hexadécimaux".into();
+            return;
+        };
+        if d.hex.value.len() != 6 {
             d.error = "Une couleur contient six chiffres hexadécimaux".into();
             return;
         }
-        let lengths: Result<Vec<u32>, _> = d
+        let lengths: Option<Vec<_>> = d
             .lengths
-            .split(|ch: char| ch == ',' || ch.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .map(str::parse)
+            .iter()
+            .map(|field| field.value.trim())
+            .filter(|value| !value.is_empty())
+            .map(parse_metres)
             .collect();
-        let Ok(lengths) = lengths else {
-            d.error = "Longueurs entières en millimètres".into();
+        let Some(mut lengths) = lengths else {
+            d.error = "Longueurs positives en mètres, trois décimales au maximum".into();
             return;
         };
+        lengths.extend(d.draft.lengths.iter().skip(4).copied());
         d.draft.lengths = lengths;
+        d.draft.devices[d.slot] = rgb;
+        if let Err(error) = crate::locale::activate(&d.draft.language) {
+            d.error = error;
+            return;
+        }
         match d.draft.save() {
-            Ok(()) => self.preferences = self.preferences_dialog.take().unwrap().draft,
-            Err(error) => d.error = error,
+            Ok(()) => {
+                self.preferences = d.draft.clone();
+                d.error = "Préférences enregistrées".into();
+            }
+            Err(error) => {
+                let _ = crate::locale::activate(&self.preferences.language);
+                d.error = error;
+            }
         }
     }
 
@@ -203,40 +234,24 @@ impl App {
         match chord.key() {
             ESC => self.preferences_dialog = None,
             ENTER => self.apply_preferences(),
-            0xff09 => {
-                if d.field == 1 {
-                    d.field = 0;
-                    d.replace = true;
-                } else {
-                    d.set_slot(d.slot);
+            0xff09 | 0xfe20 => {
+                d.field = (d.field + if chord.modifiers() & SHIFT == 0 { 1 } else { 4 }) % 5;
+            }
+            _ if d.field < 4 => {
+                if d.lengths[d.field].key(chord, sym) {
+                    d.error.clear();
                 }
             }
-            0xff51 | 0xff53 if d.field != 0 => {
-                let len = d.draft.devices.len();
-                let delta = if chord.key() == 0xff51 { len - 1 } else { 1 };
-                d.set_slot((d.slot + delta) % len);
-            }
-            0x61 if chord.modifiers() == CTRL => d.replace = true,
-            key if chord.modifiers() & !SHIFT == 0 => {
-                let ch = character(sym);
-                if d.field == 0 {
-                    if key == 0xff08
-                        || ch.is_some_and(|c| c.is_ascii_digit() || c == ',' || c == ' ')
-                    {
-                        if std::mem::take(&mut d.replace) {
-                            d.lengths.clear();
-                        }
-                        if key == 0xff08 {
-                            d.lengths.pop();
-                        } else if d.lengths.len() < 80 {
-                            d.lengths.push(ch.unwrap());
+            _ => {
+                if d.hex.key(chord, sym) {
+                    d.error.clear();
+                    if d.hex.value.len() == 6 {
+                        if let Ok(rgb) = u32::from_str_radix(&d.hex.value, 16) {
+                            d.draft.devices[d.slot] = rgb;
                         }
                     }
-                } else if key == 0xff08 || ch.is_some_and(|c| c.is_ascii_hexdigit()) {
-                    d.apply_hex(if key == 0xff08 { None } else { ch });
                 }
             }
-            _ => (),
         }
     }
 
@@ -250,11 +265,51 @@ impl App {
         let d = self.preferences_dialog.as_mut().unwrap();
         match (x, y) {
             _ if !b.contains(at) => self.preferences_dialog = None,
-            (8.., 35..58) => {
-                d.field = 0;
-                d.replace = true;
+            (110.., 35..58) => {
+                if let Some((i, area)) = PreferencesDialog::lengths(b)
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, area)| area.contains(at))
+                {
+                    d.field = i;
+                    self.begin_text_selection(
+                        TextField::Preference(i),
+                        Viewport {
+                            x: area.x + 4,
+                            y: area.y + 6,
+                            width: area.width - 8,
+                            height: 14,
+                        },
+                        at,
+                        false,
+                    );
+                }
             }
-            (8.., 61..82) => d.draft.effects = !d.draft.effects,
+            (212.., 184..207) => d.draft.check_updates = !d.draft.check_updates,
+            (110..200, 184..207) => {
+                d.field = 4;
+                self.begin_text_selection(
+                    TextField::Preference(4),
+                    Viewport {
+                        x: b.x + 124,
+                        y: b.y + 189,
+                        width: 60,
+                        height: 14,
+                    },
+                    at,
+                    false,
+                );
+            }
+            (322.., 61..82) => {
+                let index = d
+                    .languages
+                    .iter()
+                    .position(|code| code == &d.draft.language);
+                d.draft
+                    .language
+                    .clone_from(&d.languages[index.map_or(0, |i| (i + 1) % d.languages.len())]);
+            }
+            (8..322, 61..82) => d.draft.effects = !d.draft.effects,
             (110.., 90..110) => {
                 let slot = ((x - 110) / 26) as usize;
                 if slot < d.draft.devices.len() {
@@ -262,23 +317,36 @@ impl App {
                 }
             }
             (_, 118..181) => {
-                for (i, slider) in PreferencesDialog::channels(b).into_iter().enumerate() {
-                    if slider.contains(at) {
-                        d.set_channel(
-                            i,
-                            (255 * (at.x as i32 - slider.x) / (slider.width - 1).max(1)) as u32,
-                        );
-                    }
+                if let Some(channel) = PreferencesDialog::channels(b)
+                    .iter()
+                    .position(|slider| slider.contains(at))
+                {
+                    self.drag = Some(super::Drag::PreferenceColor(channel));
+                    self.preference_color_motion(channel, at);
                 }
             }
             (8..118, 232..257) => self.preferences_dialog = None,
             (125..245, 232..257) => {
                 d.draft = Preferences::default();
-                d.lengths = "1500, 3000, 6000".into();
+                d.lengths = PreferencesDialog::length_fields(&d.draft);
                 d.set_slot(0);
             }
             (_, 232..257) if x >= b.width - 110 => self.apply_preferences(),
             _ => (),
         }
+    }
+
+    pub(super) fn preference_color_motion(&mut self, channel: usize, at: P) -> bool {
+        let Some(dialog) = &mut self.preferences_dialog else {
+            return false;
+        };
+        let slider =
+            PreferencesDialog::channels(PreferencesDialog::bounds(self.width, self.height))
+                [channel];
+        let span = (slider.width - 1).max(1);
+        let value = (255 * (at.x as i32 - slider.x).clamp(0, span) / span) as u32;
+        let previous = dialog.draft.devices[dialog.slot];
+        dialog.set_channel(channel, value);
+        previous != dialog.draft.devices[dialog.slot]
     }
 }

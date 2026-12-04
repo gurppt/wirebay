@@ -1,5 +1,5 @@
 use super::{Cable, Definition, Document, End, NormalMode, PatchLabelOverride, Role};
-use crate::instance::{Instance, Instrument, UnitId, UnitKind};
+use crate::instance::{BayWiring, Instance, Instrument, UnitId, UnitKind};
 
 pub struct RemovedUnit {
     id: UnitId,
@@ -29,6 +29,30 @@ impl Definition {
                         Role::Passive,
                     );
                 }
+            }
+        }
+        definition
+    }
+    pub(super) fn patchbay(name: &str, points: usize, wiring: BayWiring) -> Self {
+        if wiring.switched() {
+            let mut definition = Self::trs_patchbay(name, points);
+            if wiring == BayWiring::Px2000 {
+                for socket in &mut definition.sockets {
+                    socket.connector = "TS".into();
+                }
+            }
+            return definition;
+        }
+        let mut definition = Self::new("Patchbay XLR");
+        definition.name = name.into();
+        for (face, connector) in [("rear", "XLRM"), ("front", "XLRF")] {
+            for n in 1..=points {
+                definition.socket(
+                    format!("{face}-top-{n}"),
+                    format!("T{n:02}"),
+                    connector,
+                    Role::Passive,
+                );
             }
         }
         definition
@@ -116,9 +140,20 @@ impl Document {
 
     pub fn patch_pairs(&self, id: UnitId) -> usize {
         match self.instance(id).map(|instance| instance.kind) {
-            Some(UnitKind::Patchbay { pairs }) => pairs,
+            Some(UnitKind::Patchbay { pairs, .. }) => pairs,
             _ => 0,
         }
+    }
+
+    pub fn bay_wiring(&self, id: UnitId) -> Option<BayWiring> {
+        match self.instance(id)?.kind {
+            UnitKind::Patchbay { wiring, .. } => Some(wiring),
+            _ => None,
+        }
+    }
+
+    pub fn has_normalisation(&self, id: UnitId) -> bool {
+        self.bay_wiring(id).is_some_and(|wiring| wiring.switched())
     }
 
     pub fn is_bay(&self, id: UnitId) -> bool {

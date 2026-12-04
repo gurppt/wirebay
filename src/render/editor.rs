@@ -20,18 +20,11 @@ impl Surface<'_> {
         self.rect(a.width - 100, 7, 90, 24, PANEL)?;
         self.text(a.width - 92, 23, WHITE, "Fermer / Esc")?;
         self.rect(12, 52, split - 24, 28, DARK)?;
-        let field = if cat.query.is_empty() && !cat.searching {
-            "/ Nom, fabricant…".into()
+        if cat.query.value.is_empty() && !cat.searching {
+            self.text_fit(22, 71, split - 170, MUTED, "/ Nom, fabricant…")?;
         } else {
-            format!("{}{}", cat.query, if cat.searching { "_" } else { "" })
-        };
-        self.text_fit(
-            22,
-            71,
-            split - 170,
-            if cat.searching { WHITE } else { MUTED },
-            &field,
-        )?;
+            self.text_input(22, 71, split - 170, 1, &cat.query)?;
+        }
         self.rect(split - 140, 52, 128, 28, PANEL)?;
         self.text_fit(
             split - 131,
@@ -445,7 +438,7 @@ impl Surface<'_> {
         }
         if ed.field.is_some() {
             self.rect(18, h - 140, w - 36, 26, DARK)?;
-            self.text(28, h - 122, AMBER, &format!("> {}_", ed.input))?;
+            self.text_input(28, h - 122, w - 56, 1, &ed.input)?;
         }
         self.hardware_actions(a, ed)
     }
@@ -474,7 +467,7 @@ impl Surface<'_> {
         }
         if ed.field.is_some() && ed.tab != EditorTab::Connectors {
             self.rect(18, a.height - 111, a.width - 36, 24, DARK)?;
-            self.text_fit(28, a.height - 94, a.width - 56, AMBER, &ed.input)?;
+            self.text_input(28, a.height - 94, a.width - 56, 1, &ed.input)?;
         }
         self.rect(0, a.height - FOOT, a.width, FOOT, DARK)?;
         self.text_fit(

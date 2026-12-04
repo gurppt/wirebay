@@ -66,13 +66,9 @@ impl Surface<'_> {
         if let Some(input) = input {
             let y = b.bottom() - 61;
             self.rect(list.x, y, list.width, 22, SELECTED)?;
-            self.text_fit(
-                list.x + 5,
-                y + 15,
-                list.width - 10,
-                WHITE,
-                &format!("Nom   {input}_"),
-            )?;
+            let area = a.preset_name_area();
+            self.text(list.x + 5, y + 15, MUTED, "Nom")?;
+            self.text_input(area.x, area.y + 9, area.width, 1, input)?;
         }
         for (index, (area, label)) in panel.actions.into_iter().zip(PRESET_ACTIONS).enumerate() {
             let (enabled, label) = if input.is_some() {

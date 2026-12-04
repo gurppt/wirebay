@@ -1,5 +1,6 @@
-use super::{App, Hit, View};
+use super::{App, Hit, Menu, View, MENU_PADDING, MENU_ROW};
 use crate::{
+    catalog::{analog_input, ANALOG_DESTINATIONS},
     commands::{Chord, ENTER, ESC},
     document::{End, Role},
     instance::Instrument,
@@ -7,9 +8,12 @@ use crate::{
 };
 use wirebay::simulation::{simulate_with_flow, Contact, Signal, Terminal};
 
+pub const SIGNAL_CHOICES: usize = Instrument::ALL.len() + ANALOG_DESTINATIONS.len();
+
 impl App {
     pub(crate) fn animation_visible(&self) -> bool {
         self.animate_signal
+            && !self.updates.open
             && self.relation_picker.is_none()
             && self.menu.is_none()
             && self.context_menu.is_none()
@@ -77,7 +81,7 @@ impl App {
                 }
                 (self.view == View::Rear || self.split.is_some())
                     && (self.rear_geometry().paths.iter().any(|path| {
-                        simulation.rear_flows_from_a(path.id).is_some()
+                        simulation.rear_branch_from_a(path.id, path.ret).is_some()
                             && visible(View::Rear, &path.points)
                     }) || self.show_rear_links
                         && self.rear_badges().iter().any(|(pair, _)| {
@@ -98,6 +102,9 @@ impl App {
             let Some(signal) = self.rear_cable_signal(pair, cable) else {
                 continue;
             };
+            if cable.third_end().is_some() {
+                return None;
+            }
             let from_a = sim.rear_flows_from_a(id)?;
             let forward = from_a == (cable.a.unit == pair.0);
             if direction.is_some_and(|prior| prior != forward) {
@@ -162,11 +169,17 @@ impl App {
     }
 
     pub fn source_picker_bounds(&self) -> Viewport {
-        let width = self.width.saturating_sub(24).clamp(1, 298);
-        let height = 34 + Instrument::ALL.len() as i32 * 22;
+        let parent = self.menu_bounds(Menu::Simulation);
+        let width = self.width.clamp(1, 264);
+        let height = SIGNAL_CHOICES as i32 * MENU_ROW + 2 * MENU_PADDING;
+        let x = if parent.right() + width <= self.width {
+            parent.right() - 1
+        } else {
+            (parent.x - width + 1).max(0)
+        };
         Viewport {
-            x: (self.width - width) / 2,
-            y: (self.height - height) / 2,
+            x,
+            y: parent.y + MENU_PADDING,
             width,
             height,
         }
@@ -177,39 +190,79 @@ impl App {
             return;
         }
         let bounds = self.source_picker_bounds();
-        let row = at.y as i32 - bounds.y - 27;
-        if bounds.contains(at) && row >= 0 {
-            if let Some(&instrument) = Instrument::ALL.get((row / 22) as usize) {
-                self.add_instrument(instrument);
-            }
+        if let Some(row) = self.source_at(at) {
+            self.add_signal_choice(row);
         } else {
             self.source_picker = None;
+            if !bounds.contains(at) {
+                self.menu = None;
+            }
         }
+    }
+
+    pub(super) fn source_at(&self, at: P) -> Option<usize> {
+        let bounds = self.source_picker_bounds();
+        let offset = at.y as i32 - bounds.y - MENU_PADDING;
+        if !bounds.contains(at) || offset < 0 {
+            return None;
+        }
+        let row = (offset / MENU_ROW) as usize;
+        (row < SIGNAL_CHOICES).then_some(row)
     }
 
     pub(super) fn source_key(&mut self, chord: Chord) {
         let index = self.source_picker.unwrap();
-        let count = Instrument::ALL.len();
         match chord.key() {
-            ESC => self.source_picker = None,
-            ENTER => self.add_instrument(Instrument::ALL[index]),
-            0xff52 => self.source_picker = Some((index + count - 1) % count),
-            0xff54 => self.source_picker = Some((index + 1) % count),
+            ESC | 0xff51 => self.source_picker = None,
+            ENTER => self.add_signal_choice(index),
+            0xff52 => self.source_picker = Some((index + SIGNAL_CHOICES - 1) % SIGNAL_CHOICES),
+            0xff54 => self.source_picker = Some((index + 1) % SIGNAL_CHOICES),
             _ => (),
         }
     }
 
-    pub(super) fn add_instrument(&mut self, instrument: Instrument) {
+    pub fn signal_choice_label(row: usize) -> (&'static str, usize, bool) {
+        if let Some(&instrument) = Instrument::ALL.get(row) {
+            (instrument.label(), instrument.channels(), true)
+        } else {
+            let (_, name, channels, _) = ANALOG_DESTINATIONS[row - Instrument::ALL.len()];
+            (name, channels, false)
+        }
+    }
+
+    fn add_signal_choice(&mut self, row: usize) {
+        self.menu = None;
         self.source_picker = None;
-        let name = (1..)
-            .map(|i| format!("{} {i}", instrument.label()))
+        if let Some(&instrument) = Instrument::ALL.get(row) {
+            self.add_instrument(instrument);
+            return;
+        }
+        let (key, model, channels, connector) = ANALOG_DESTINATIONS[row - Instrument::ALL.len()];
+        let name = self.next_signal_unit_name(model);
+        match self
+            .doc
+            .install(key, name, analog_input(model, channels, connector))
+        {
+            Ok(unit) => self.place_unit(unit),
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn next_signal_unit_name(&self, label: &str) -> String {
+        (1..)
+            .map(|i| format!("{label} {i}"))
             .find(|name| {
                 !self
                     .doc
                     .units()
                     .any(|id| self.doc.name(id).eq_ignore_ascii_case(name))
             })
-            .unwrap();
+            .unwrap()
+    }
+
+    pub(super) fn add_instrument(&mut self, instrument: Instrument) {
+        self.source_picker = None;
+        let name = self.next_signal_unit_name(instrument.label());
         match self
             .doc
             .install_source(instrument, name, self.view == View::Front)

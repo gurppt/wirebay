@@ -1,10 +1,14 @@
 use super::{App, Selection, TablePanel, View};
 use crate::layout::p;
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, CTRL, ENTER, ESC},
     layout::{Viewport, P},
+    text_input::{TextField, TextInput},
 };
-use wirebay::document::multipair::Multipair;
+use wirebay::document::{
+    inventory::{metres_value, parse_metres},
+    multipair::Multipair,
+};
 
 pub const MULTIPAIR_WIDTH: i32 = 760;
 pub const MULTIPAIR_ACTIONS: [&str; 5] =
@@ -13,8 +17,7 @@ pub const MULTIPAIR_ACTIONS: [&str; 5] =
 pub struct MultEditor {
     pub id: u32,
     pub pair: Multipair,
-    pub length: String,
-    pub capacity: String,
+    pub(crate) fields: [TextInput; 3],
     pub field: Option<usize>,
 }
 
@@ -45,6 +48,16 @@ impl MultPanel {
         })
     }
 
+    pub(crate) fn text_area(panel: &TablePanel, field: usize) -> Viewport {
+        let area = Self::fields(panel)[field];
+        Viewport {
+            x: area.x + 42,
+            y: area.y + 6,
+            width: area.width - 50,
+            height: 14,
+        }
+    }
+
     fn set_row(&mut self, row: usize, total: usize, capacity: usize) {
         self.selected = row.min(total.saturating_sub(1));
         self.offset = self
@@ -63,16 +76,24 @@ impl MultEditor {
     fn new(id: u32, pair: Multipair) -> Self {
         Self {
             id,
-            capacity: pair.lanes.len().to_string(),
-            length: pair.length_mm.map(|mm| mm.to_string()).unwrap_or_default(),
+            fields: [
+                TextInput::new(pair.name.clone(), 48, false),
+                TextInput::new(pair.lanes.len().to_string(), 3, false),
+                TextInput::new(
+                    pair.length_mm.map(metres_value).unwrap_or_default(),
+                    14,
+                    false,
+                ),
+            ],
             pair,
             field: None,
         }
     }
 
     fn resize(&mut self) -> Result<(), &'static str> {
-        let capacity = self
-            .capacity
+        let capacity = self.fields[1]
+            .value
+            .trim()
             .parse::<usize>()
             .ok()
             .filter(|n| (2..=256).contains(n))
@@ -86,18 +107,13 @@ impl MultEditor {
 
     fn finish(&mut self) -> Result<Multipair, &'static str> {
         self.resize()?;
-        let mm = self.length.trim();
+        let mm = self.fields[2].value.trim();
         self.pair.length_mm = if mm.is_empty() {
             None
         } else {
-            Some(
-                mm.parse::<u32>()
-                    .ok()
-                    .filter(|v| *v > 0)
-                    .ok_or("Longueur en mm entiers positifs")?,
-            )
+            Some(parse_metres(mm).ok_or("Longueur positive en mètres (trois décimales)")?)
         };
-        self.pair.name = self.pair.name.trim().to_owned();
+        self.pair.name = self.fields[0].value.trim().to_owned();
         Ok(self.pair.clone())
     }
 }
@@ -160,7 +176,6 @@ impl App {
                 self.status = error;
                 return;
             }
-            self.shown_multipair = None;
             self.start_ribbon_transition(id, pair, true);
             self.status = format!("MP{id:02} dissocié / voies toujours câblées");
         }
@@ -238,7 +253,10 @@ impl App {
                     .map_err(str::to_owned)
                     .and_then(|pair| self.edit_multipair(id, pair));
                 match result {
-                    Ok(()) if action == 4 => self.focus_multipair(id),
+                    Ok(()) if action == 4 => {
+                        let state = self.multipair_panel.as_mut().unwrap();
+                        state.notice = "Multipaire mis à jour".into();
+                    }
                     Ok(()) => {
                         self.multipair_panel = None;
                         self.reset_edit();
@@ -262,7 +280,10 @@ impl App {
             .filter(|id| self.doc.cables.contains_key(id))
             .collect();
         self.sel = Selection::Group(selected);
-        self.shown_multipair = Some(id);
+        for cable in pair.member_ids().filter_map(|id| self.doc.cables.get(&id)) {
+            let (a, b) = (cable.a.unit, cable.b.unit);
+            self.open_relations.insert((a.min(b), a.max(b)));
+        }
         self.status = format!(
             "M{id:03} / {} / {} sur {} voies",
             pair.name,
@@ -271,7 +292,7 @@ impl App {
         );
     }
 
-    pub(super) fn multipair_press(&mut self, button: u8, at: P) {
+    pub(super) fn multipair_press(&mut self, button: u8, at: P, extend: bool) {
         let panel = TablePanel::new(self.width, self.height, MULTIPAIR_WIDTH);
         let state = self.multipair_panel.as_mut().unwrap();
         let total = state.row_count(self.doc.multipairs().len());
@@ -292,6 +313,12 @@ impl App {
             {
                 if let Some(editor) = &mut state.editor {
                     editor.field = Some(index);
+                    self.begin_text_selection(
+                        TextField::Multipair(index),
+                        MultPanel::text_area(&panel, index),
+                        at,
+                        extend,
+                    );
                 }
             } else if panel.list.contains(at) {
                 if let Some(editor) = &mut state.editor {
@@ -326,23 +353,18 @@ impl App {
         }
     }
 
-    pub(crate) fn ribbon_pair(&self) -> Option<(u32, &Multipair)> {
-        if let Some(editor) = self
-            .multipair_panel
-            .as_ref()
-            .and_then(|state| state.editor.as_ref())
-        {
-            return Some((editor.id, &editor.pair));
-        }
-        if let Some(t) = self.ribbon_transition.as_ref().filter(|t| t.releasing) {
-            return Some((t.id, &t.pair));
-        }
-        let id = self.shown_multipair?;
-        Some((id, self.doc.multipairs().get(&id)?))
+    pub(crate) fn ribbons(&self) -> impl Iterator<Item = Ribbon> + '_ {
+        let releasing = self.ribbon_transition.as_ref().filter(|t| t.releasing);
+        self.doc
+            .multipairs()
+            .iter()
+            .map(|(&id, pair)| (id, pair))
+            .chain(releasing.map(|t| (t.id, &t.pair)))
+            .filter_map(|(id, pair)| self.ribbon_for(id, pair))
     }
 
-    pub(crate) fn ribbon(&self) -> Option<Ribbon> {
-        let (id, pair) = self.ribbon_pair()?;
+    fn ribbon_for(&self, id: u32, pair: &Multipair) -> Option<Ribbon> {
+        let blocks = &self.layout.blocks;
         let mut center_a = p(0., 0.);
         let mut center_b = p(0., 0.);
         let branches: Vec<_> = pair
@@ -353,6 +375,10 @@ impl App {
                 let cable = self.doc.cables.get(&lane.cable)?;
                 if self.folded_owner(cable.a.unit).is_some()
                     || self.folded_owner(cable.b.unit).is_some()
+                    || !self.open_relations.contains(&(
+                        cable.a.unit.min(cable.b.unit),
+                        cable.a.unit.max(cable.b.unit),
+                    ))
                 {
                     return None;
                 }
@@ -361,11 +387,13 @@ impl App {
                 } else {
                     (&cable.a, &cable.b)
                 };
-                let a = self.camera.screen(self.layout.anchor(a));
-                let b = self.camera.screen(self.layout.anchor(b));
-                center_a = center_a + a;
-                center_b = center_b + b;
-                Some((a, b))
+                let (from, from_direction) = self.layout.terminal(a);
+                let (to, to_direction) = self.layout.terminal(b);
+                let exit_a = from + from_direction * 12.;
+                let exit_b = to + to_direction * 12.;
+                center_a = center_a + exit_a;
+                center_b = center_b + exit_b;
+                Some((lane.cable, lane.reversed, [from, exit_a, exit_b, to]))
             })
             .collect();
         if branches.is_empty() {
@@ -373,11 +401,46 @@ impl App {
         }
         let count = branches.len() as f64;
         let dock = |t| (center_a + (center_b - center_a) * t) * (1. / count);
+        let clear = |a, b| {
+            !blocks.values().any(|block| {
+                let rect = crate::selection::Rect {
+                    a: block.pos + p(0.5, 0.5),
+                    b: block.pos + block.size - p(0.5, 0.5),
+                };
+                rect.intersects_segment(a, b)
+            })
+        };
+        let direction = center_b - center_a;
+        let normal = if direction.x.abs() >= direction.y.abs() {
+            p(0., 1.)
+        } else {
+            p(1., 0.)
+        };
+        let (start, end) = [0., 24., -24., 48., -48., 96., -96., 144., -144.]
+            .into_iter()
+            .map(|offset| (dock(0.30) + normal * offset, dock(0.70) + normal * offset))
+            .find(|&(start, end)| {
+                (end - start).x.hypot((end - start).y) >= 1.
+                    && clear(start, end)
+                    && branches.iter().all(|(_, _, [a, exit_a, exit_b, b])| {
+                        clear(*a, *exit_a)
+                            && clear(*exit_a, start)
+                            && clear(end, *exit_b)
+                            && clear(*exit_b, *b)
+                    })
+            })?;
         Some(Ribbon {
             id,
-            branches,
-            start: dock(0.30),
-            end: dock(0.70),
+            color: pair.color,
+            capacity: pair.lanes.len(),
+            branches: branches
+                .into_iter()
+                .map(|(id, reversed, points)| {
+                    (id, reversed, points.map(|at| self.camera.screen(at)))
+                })
+                .collect(),
+            start: self.camera.screen(start),
+            end: self.camera.screen(end),
         })
     }
 
@@ -436,23 +499,7 @@ impl App {
                 let Some(field) = editor.field else {
                     return;
                 };
-                let text = match field {
-                    0 => &mut editor.pair.name,
-                    1 => &mut editor.capacity,
-                    _ => &mut editor.length,
-                };
-                if key == 0xff08 {
-                    text.pop();
-                } else if key == u32::from(b'a') && chord.modifiers() == CTRL {
-                    text.clear();
-                } else if chord.modifiers() & !SHIFT == 0
-                    && text.chars().count() < if field == 0 { 48 } else { 10 }
-                {
-                    if let Some(ch) = character(sym).filter(|ch| field == 0 || ch.is_ascii_digit())
-                    {
-                        text.push(ch);
-                    }
-                }
+                editor.fields[field].key(chord, sym);
             }
         }
     }
@@ -460,7 +507,9 @@ impl App {
 
 pub(crate) struct Ribbon {
     pub id: u32,
-    pub branches: Vec<(P, P)>,
+    pub branches: Vec<(u32, bool, [P; 4])>,
+    pub color: Option<usize>,
+    pub capacity: usize,
     pub start: P,
     pub end: P,
 }
@@ -494,7 +543,7 @@ fn direct_conversion_and_dissociation_keep_connections_and_stock() {
         app.doc.multipairs().values().next().unwrap().spec().ends,
         wirebay::document::inventory::CableEnds::MixedMultipair(_)
     ));
-    assert_eq!(app.ribbon().unwrap().branches.len(), 2);
+    assert_eq!(app.open_relations.len(), 2);
     assert!(app.multipair_panel.is_none());
     assert_eq!(
         app.doc
@@ -520,4 +569,49 @@ fn direct_conversion_and_dissociation_keep_connections_and_stock() {
     assert_eq!(app.doc.multipairs().len(), 1);
     app.undo(false);
     assert!(app.doc.multipairs().is_empty());
+}
+
+#[test]
+fn two_deployed_multipairs_keep_their_own_ribbons_after_selection_and_reopen() {
+    use crate::{
+        commands::Command,
+        document::{Document, End},
+    };
+    let mut doc = Document::empty();
+    let units: Vec<_> = (0..4).map(|_| doc.install_patchbay(3).unwrap()).collect();
+    let mut groups = Vec::new();
+    for bays in units.as_chunks::<2>().0 {
+        groups.push(
+            (1..=2)
+                .map(|n| {
+                    doc.connect(
+                        End::new(bays[0], format!("rear-bottom-{n}")),
+                        End::new(bays[1], format!("rear-top-{n}")),
+                    )
+                    .unwrap()
+                })
+                .collect(),
+        );
+    }
+    let mut app = App::with_document(1024, 600, doc);
+    for (i, &id) in units.iter().enumerate() {
+        let block = app.layout.blocks.get_mut(&id).unwrap();
+        block.pos = p(
+            ((i % 2) * 70 + (i / 2) * 750) as f64,
+            ((i % 2) * 340) as f64,
+        );
+    }
+    for ids in groups {
+        app.set_cables(ids, false);
+        app.execute(Command::AssembleMultipair);
+    }
+    app.sel = Selection::None;
+    app.ribbon_transition = None;
+    assert_eq!(app.ribbons().count(), 2);
+    assert!(app.rear_geometry().paths.is_empty());
+    let mut reopened =
+        App::from_project(1024, 600, "multipaires.wirebay.json".into(), app.project());
+    assert_eq!(reopened.ribbons().count(), 2);
+    reopened.open_relations.remove(&(units[0], units[1]));
+    assert_eq!(reopened.ribbons().count(), 1);
 }

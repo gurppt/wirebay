@@ -1,8 +1,9 @@
 use crate::{
     app::{App, View},
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, ENTER, ESC},
     document::{End, Role},
     layout::{p, Viewport, P},
+    text_input::{TextField, TextInput},
 };
 use wirebay::simulation::{
     Contact, Interruption, PathOutcome, PathResult, PathTest, Simulation, Terminal,
@@ -25,7 +26,7 @@ pub struct Paths {
     pub open: bool,
     pub selected: usize,
     pub offset: usize,
-    pub rename: Option<String>,
+    pub(crate) rename: Option<TextInput>,
     pub draft: Option<PathDraft>,
     pub located: Option<usize>,
 }
@@ -217,7 +218,7 @@ impl App {
             .paths
             .cases
             .get(self.paths.selected)
-            .map(|case| case.test.name.clone());
+            .map(|case| TextInput::new(case.test.name.clone(), 48, false));
     }
 
     pub(crate) fn focus_port(&mut self, location: &End) {
@@ -274,7 +275,17 @@ impl App {
         }
     }
 
-    pub(super) fn path_press(&mut self, button: u8, at: P) {
+    pub(crate) fn path_name_area(&self) -> Viewport {
+        let panel = PathPanel::new(self.width, self.height);
+        Viewport {
+            x: panel.list.x + 38,
+            y: panel.bounds.bottom() - 51,
+            width: panel.list.width - 43,
+            height: 14,
+        }
+    }
+
+    pub(super) fn path_press(&mut self, button: u8, at: P, extend: bool) {
         let panel = PathPanel::new(self.width, self.height);
         if panel.list.contains(at) && matches!(button, 4 | 5) {
             self.paths.offset = if button == 4 {
@@ -286,6 +297,8 @@ impl App {
             if panel.close.contains(at) || !panel.bounds.contains(at) {
                 self.paths.rename = None;
                 self.paths.open = false;
+            } else if self.paths.rename.is_some() && self.path_name_area().contains(at) {
+                self.begin_text_selection(TextField::PathName, self.path_name_area(), at, extend);
             } else if self.paths.rename.is_none() {
                 if let Some(action) = panel.actions.iter().position(|button| button.contains(at)) {
                     self.run_path_action(action);
@@ -307,20 +320,13 @@ impl App {
         if let Some(name) = &mut self.paths.rename {
             match chord.key() {
                 ESC => self.paths.rename = None,
-                ENTER if !name.trim().is_empty() => {
-                    self.paths.cases[self.paths.selected].test.name = name.trim().into();
+                ENTER if !name.value.trim().is_empty() => {
+                    self.paths.cases[self.paths.selected].test.name = name.value.trim().into();
                     self.paths.rename = None;
                 }
-                0xff08 => {
-                    name.pop();
+                _ => {
+                    name.key(chord, sym);
                 }
-                0x61 if chord.modifiers() == CTRL => name.clear(),
-                _ if chord.modifiers() & !SHIFT == 0 && name.chars().count() < 48 => {
-                    if let Some(ch) = character(sym) {
-                        name.push(ch);
-                    }
-                }
-                _ => (),
             }
             return;
         }

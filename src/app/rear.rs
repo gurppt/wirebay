@@ -45,8 +45,7 @@ pub fn groups(doc: &Document) -> BTreeMap<DevicePair, BTreeSet<u32>> {
             continue;
         }
         let a = cable.a.unit;
-        let neighbors = std::iter::once(cable.b.unit)
-            .chain(cable.insert_y.as_ref().map(|insert| insert.return_end.unit));
+        let neighbors = std::iter::once(cable.b.unit).chain(cable.third_end().map(|end| end.unit));
         for b in neighbors.filter(|&b| b != a) {
             groups.entry((a.min(b), a.max(b))).or_default().insert(id);
         }
@@ -139,7 +138,7 @@ impl App {
         let cable = &self.doc.cables[&id];
         let a = cable.a.unit;
         let b = if ret {
-            cable.insert_y.as_ref().unwrap().return_end.unit
+            cable.third_end().unwrap().unit
         } else {
             cable.b.unit
         };
@@ -167,6 +166,14 @@ impl App {
             .filter_map(|(_, contact)| simulation.contact(&cable.a, contact))
             .filter(|s| s.conflict || !s.confirmed.is_empty() || !s.possible.is_empty())
             .max_by_key(|s| (s.conflict, s.confirmed.len(), s.possible.len()))
+        } else if let Some(y) = &cable.distribution_y {
+            [&cable.b, &y.branch]
+                .into_iter()
+                .filter(|end| joins(end.unit))
+                .chain(std::iter::once(&cable.a))
+                .filter_map(|end| simulation.contact(end, Contact::Jack))
+                .filter(|s| s.conflict || !s.confirmed.is_empty() || !s.possible.is_empty())
+                .max_by_key(|s| (s.conflict, s.confirmed.len(), s.possible.len()))
         } else {
             simulation.contact(&cable.b, Contact::Jack)?;
             simulation

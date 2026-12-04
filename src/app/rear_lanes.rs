@@ -3,6 +3,40 @@ use super::rear_stability::{valid_path, Terminals};
 use crate::{layout::P, selection::Rect};
 
 const PAIR_BUDGET: usize = 160_000;
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
+pub(super) struct NudgeStats {
+    pub candidates: usize,
+    pub solved: usize,
+    pub applied: usize,
+    pub infeasible: usize,
+    pub rolled_back: usize,
+    pub budget_exhausted: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static STATS: std::cell::Cell<Option<NudgeStats>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn measure<T>(operation: impl FnOnce() -> T) -> (T, NudgeStats) {
+    STATS.set(Some(NudgeStats::default()));
+    let result = operation();
+    (result, STATS.take().unwrap())
+}
+
+macro_rules! count {
+    ($field:ident) => {
+        #[cfg(test)]
+        STATS.with(|slot| {
+            if let Some(mut stats) = slot.get() {
+                stats.$field += 1;
+                slot.set(Some(stats));
+            }
+        });
+    };
+}
 
 pub(super) struct LanePath<'a> {
     pub points: &'a mut Vec<P>,
@@ -105,6 +139,7 @@ fn separate_axis(paths: &mut [LanePath<'_>], blocks: &[Rect], gap: f64, vertical
                 break;
             }
             if budget == 0 {
+                count!(budget_exhausted);
                 return;
             }
             budget -= 1;
@@ -126,9 +161,7 @@ fn separate_axis(paths: &mut [LanePath<'_>], blocks: &[Rect], gap: f64, vertical
         groups[leader].push(at);
     }
 
-    let mut upper: Vec<_> = segments.iter().map(|s| s.hi).collect();
-    let mut lower: Vec<_> = segments.iter().map(|s| s.lo).collect();
-    let mut chosen: Vec<_> = segments.iter().map(|s| s.at).collect();
+    let mut solver = LaneSolver::new(&segments, &heads, gap);
     for group in groups.iter().filter(|g| g.len() > 1) {
         if !group.iter().any(|&i| {
             heads[i]
@@ -137,53 +170,144 @@ fn separate_axis(paths: &mut [LanePath<'_>], blocks: &[Rect], gap: f64, vertical
         }) {
             continue;
         }
-        let mut solved = false;
-        for separation in [gap, gap * 0.5] {
-            for &i in group.iter().rev() {
-                let s = &segments[i];
-                upper[i] = heads[i]
-                    .iter()
-                    .fold(s.hi, |hi, &j| hi.min(upper[j] - separation));
-            }
-            if group.iter().any(|&i| upper[i] < segments[i].lo) {
-                continue;
-            }
-            for &i in group {
-                lower[i] = segments[i].lo;
-            }
-            for &i in group {
-                chosen[i] = segments[i].at.clamp(lower[i], upper[i]);
-                for &j in &heads[i] {
-                    lower[j] = lower[j].max(chosen[i] + separation);
+        count!(candidates);
+        // Keep trying the original ordered constraints. A local failure anchors
+        // the offending track and leaves the rest of the component solvable.
+        for retry in 0..=4 {
+            let failure = match solver
+                .solve(group, gap, retry != 0)
+                .or_else(|_| solver.solve(group, gap * 0.5, retry != 0))
+            {
+                Err(index) => {
+                    count!(infeasible);
+                    index
                 }
-            }
-            solved = true;
-            break;
+                Ok(()) => {
+                    count!(solved);
+                    let axis = |p: P| if vertical { p.x } else { p.y };
+                    let changed: Vec<_> = group
+                        .iter()
+                        .copied()
+                        .filter(|&i| segments[i].at != solver.chosen[i])
+                        .map(|i| (i, turn_directions(paths, &segments[i], &axis)))
+                        .collect();
+                    if changed.is_empty() {
+                        break;
+                    }
+                    for &(i, _) in &changed {
+                        move_segment(paths, &segments[i], solver.chosen[i], vertical);
+                    }
+                    let invalid = changed.iter().find(|&&(i, directions)| {
+                        let path = &paths[segments[i].route];
+                        directions != turn_directions(paths, &segments[i], &axis)
+                            || !valid_path(path.points, path.terminals, blocks.iter().copied())
+                    });
+                    let Some(&(invalid, _)) = invalid else {
+                        count!(applied);
+                        break;
+                    };
+                    count!(rolled_back);
+                    for &(i, _) in &changed {
+                        move_segment(paths, &segments[i], segments[i].at, vertical);
+                    }
+                    invalid
+                }
+            };
+            let Some(constrained) = solver.constrained_track(failure, gap * 0.5, retry != 0) else {
+                break;
+            };
+            solver.freeze(constrained);
         }
-        if !solved {
-            continue;
-        }
+    }
+}
 
-        let changed: Vec<_> = group
-            .iter()
-            .copied()
-            .filter(|&i| segments[i].at != chosen[i])
-            .map(|i| (i, turn_directions(paths, &segments[i], &axis)))
-            .collect();
-        // The shifted segments keep their intervals. The adjacent turns must
-        // still point the same way after all lanes in the group have moved.
-        for &(i, _) in &changed {
-            move_segment(paths, &segments[i], chosen[i], vertical);
+struct LaneSolver<'a> {
+    segments: &'a [Segment],
+    heads: &'a [Vec<usize>],
+    frozen: Vec<bool>,
+    upper: Vec<f64>,
+    lower: Vec<f64>,
+    chosen: Vec<f64>,
+    preferred: f64,
+}
+
+impl<'a> LaneSolver<'a> {
+    fn new(segments: &'a [Segment], heads: &'a [Vec<usize>], preferred: f64) -> Self {
+        Self {
+            segments,
+            heads,
+            frozen: segments.iter().map(|s| s.lo == s.hi).collect(),
+            upper: vec![0.; segments.len()],
+            lower: vec![0.; segments.len()],
+            chosen: vec![0.; segments.len()],
+            preferred,
         }
-        if changed.iter().any(|&(i, directions)| {
-            let path = &paths[segments[i].route];
-            directions != turn_directions(paths, &segments[i], &axis)
-                || !valid_path(path.points, path.terminals, blocks.iter().copied())
-        }) {
-            for &(i, _) in &changed {
-                move_segment(paths, &segments[i], segments[i].at, vertical);
+    }
+
+    fn separation(&self, i: usize, j: usize, gap: f64, retry: bool) -> f64 {
+        let distance = self.segments[j].at - self.segments[i].at;
+        match (retry, self.frozen[i], self.frozen[j]) {
+            (true, true, true) => 0.,
+            // A fixed lane still limits its neighbour. If the original gap was
+            // already too narrow, keep at least that gap, with one pixel for
+            // an exact coincidence when neighbouring turns permit it.
+            (true, true, _) | (true, _, true) => gap.min(distance.max(1.)),
+            _ => gap.max(distance.min(self.preferred)),
+        }
+    }
+
+    fn solve(&mut self, group: &[usize], gap: f64, retry: bool) -> Result<(), usize> {
+        for &i in group.iter().rev() {
+            let segment = &self.segments[i];
+            let end = if self.frozen[i] {
+                segment.at
+            } else {
+                segment.hi
+            };
+            self.upper[i] = self.heads[i].iter().fold(end, |hi, &j| {
+                hi.min(self.upper[j] - self.separation(i, j, gap, retry))
+            });
+        }
+        for &i in group {
+            let segment = &self.segments[i];
+            self.lower[i] = if self.frozen[i] {
+                segment.at
+            } else {
+                segment.lo
+            };
+            if self.upper[i] < self.lower[i] {
+                return Err(i);
             }
         }
+        for &i in group {
+            if self.lower[i] - self.upper[i] > 1e-8 {
+                return Err(i);
+            }
+            self.chosen[i] = self.segments[i]
+                .at
+                .clamp(self.lower[i].min(self.upper[i]), self.upper[i]);
+            for &j in &self.heads[i] {
+                self.lower[j] =
+                    self.lower[j].max(self.chosen[i] + self.separation(i, j, gap, retry));
+            }
+        }
+        Ok(())
+    }
+
+    fn constrained_track(&self, mut i: usize, gap: f64, retry: bool) -> Option<usize> {
+        // Follow the successor which reduced the available interval if the
+        // failing track is already fixed. All edges follow physical lane order.
+        while self.frozen[i] {
+            i = *self.heads[i].iter().min_by(|&&j, &&k| {
+                (self.upper[j] - self.separation(i, j, gap, retry))
+                    .total_cmp(&(self.upper[k] - self.separation(i, k, gap, retry)))
+            })?;
+        }
+        Some(i)
+    }
+
+    fn freeze(&mut self, index: usize) {
+        self.frozen[index] = true;
     }
 }
 
@@ -222,6 +346,35 @@ pub(super) fn separate(paths: &mut [LanePath<'_>], blocks: &[Rect], gap: f64) {
 mod tests {
     use super::*;
     use crate::layout::p;
+
+    #[test]
+    fn constrained_tracks_remain_boundaries_for_a_movable_subgroup() {
+        let track = |at, lo, hi| Segment {
+            route: 0,
+            vertex: 0,
+            at,
+            begin: 0.,
+            end: 100.,
+            approach: (at, at),
+            lo,
+            hi,
+        };
+        let tracks = [
+            track(39., 39., 39.),
+            track(40., 38., 50.),
+            track(41., 41., 41.),
+            track(41.5, 41.5, 60.),
+        ];
+        let heads = [vec![1], vec![2, 3], vec![3], vec![]];
+        let group = [0, 1, 2, 3];
+        let mut solver = LaneSolver::new(&tracks, &heads, 5.);
+        let failure = solver.solve(&group, 2.5, false).unwrap_err();
+        let fixed = solver.constrained_track(failure, 2.5, false).unwrap();
+        assert_eq!(fixed, 1);
+        solver.freeze(fixed);
+        solver.solve(&group, 5., true).unwrap();
+        assert_eq!(solver.chosen, [39., 40., 41., 42.]);
+    }
 
     fn cable(top: f64, bottom: f64) -> (Terminals, Vec<P>) {
         let terminals = Terminals {

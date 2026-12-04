@@ -1,8 +1,9 @@
 use super::{App, TablePanel, View};
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, ENTER, ESC},
     document::PatchState,
-    layout::P,
+    layout::{Viewport, P},
+    text_input::{TextField, TextInput},
 };
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ pub struct Presets {
     pub offset: usize,
     pub invalid: BTreeMap<String, String>,
     pub notice: String,
-    pub name: Option<String>,
+    pub(crate) name: Option<TextInput>,
     renaming: bool,
 }
 
@@ -64,7 +65,7 @@ impl App {
     fn preset_action(&mut self, index: usize) {
         if index == 0 {
             let p = self.presets.as_mut().unwrap();
-            p.name = Some(String::new());
+            p.name = Some(TextInput::new(String::new(), 48, false));
             p.renaming = false;
             p.notice.clear();
             return;
@@ -93,7 +94,7 @@ impl App {
                 self.presets.as_mut().unwrap().notice = "Preset actualisé".into();
             }
             3 => {
-                p.name = Some(name);
+                p.name = Some(TextInput::new(name, 48, false));
                 p.renaming = true;
             }
             4 => {
@@ -110,7 +111,7 @@ impl App {
 
     fn save_preset_name(&mut self) {
         let p = self.presets.as_ref().unwrap();
-        let name = p.name.as_deref().unwrap().trim().to_owned();
+        let name = p.name.as_ref().unwrap().value.trim().to_owned();
         let old = p.renaming.then(|| self.selected_preset().unwrap());
         if old.is_some_and(|(key, _)| key == &name) {
             self.presets.as_mut().unwrap().name = None;
@@ -144,12 +145,31 @@ impl App {
         .into();
     }
 
-    pub(super) fn preset_press(&mut self, button: u8, at: P) {
+    pub(crate) fn preset_name_area(&self) -> Viewport {
+        let panel = TablePanel::new(self.width, self.height, 620);
+        Viewport {
+            x: panel.list.x + 38,
+            y: panel.bounds.bottom() - 55,
+            width: panel.list.width - 44,
+            height: 14,
+        }
+    }
+
+    pub(super) fn preset_press(&mut self, button: u8, at: P, extend: bool) {
         let panel = TablePanel::new(self.width, self.height, 620);
         let p = self.presets.as_mut().unwrap();
         if button == 1 && (panel.close.contains(at) || !panel.bounds.contains(at)) {
             self.presets = None;
         } else if p.name.is_some() {
+            if button == 1 && self.preset_name_area().contains(at) {
+                self.begin_text_selection(
+                    TextField::PresetName,
+                    self.preset_name_area(),
+                    at,
+                    extend,
+                );
+                return;
+            }
             if button == 1 && panel.actions[0].contains(at) {
                 self.save_preset_name();
             }
@@ -181,20 +201,7 @@ impl App {
                     p.notice.clear();
                 }
                 ENTER => self.save_preset_name(),
-                0xff08 => {
-                    name.pop();
-                    p.notice.clear();
-                }
-                0x61 if chord.modifiers() == CTRL => {
-                    name.clear();
-                    p.notice.clear();
-                }
-                _ if chord.modifiers() & !SHIFT == 0 && name.chars().count() < 48 => {
-                    if let Some(ch) = character(sym) {
-                        name.push(ch);
-                        p.notice.clear();
-                    }
-                }
+                _ if name.key(chord, sym) => p.notice.clear(),
                 _ => (),
             }
             return;

@@ -132,6 +132,7 @@ pub struct Block {
     pub pins: Vec<Pin>,
     pub horizontal: bool,
     pub patch_pairs: usize,
+    pub single_row: bool,
 }
 impl Block {
     pub fn pin_pitch(&self, pin: &Pin) -> f64 {
@@ -152,7 +153,9 @@ impl Block {
     }
 
     pub fn modes_visible(&self, camera: &Camera) -> bool {
-        self.ports_visible(camera) && (FRONT_MODES_BOTTOM - FRONT_MODES_TOP) * camera.zoom >= 8.
+        !self.single_row
+            && self.ports_visible(camera)
+            && (FRONT_MODES_BOTTOM - FRONT_MODES_TOP) * camera.zoom >= 8.
     }
 
     fn new(doc: &Document, u: UnitId, pos: P, horizontal: bool, front: bool) -> Self {
@@ -176,6 +179,11 @@ impl Block {
         front: bool,
     ) -> Self {
         let bay = patch_pairs > 0;
+        let single_row = bay
+            && !dev
+                .sockets
+                .iter()
+                .any(|socket| socket.id.starts_with("front-bottom-"));
         let visible = || {
             dev.sockets
                 .iter()
@@ -211,7 +219,9 @@ impl Block {
         let size = if horizontal {
             p(
                 width,
-                if front && bay {
+                if single_row {
+                    78.
+                } else if front && bay {
                     FRONT_BAY_HEIGHT
                 } else if bay {
                     REAR_BAY_HEIGHT
@@ -262,6 +272,7 @@ impl Block {
             pins,
             horizontal,
             patch_pairs,
+            single_row,
         }
     }
 
@@ -360,7 +371,7 @@ impl Layout {
         self.blocks
             .insert(unit, Block::new(doc, unit, p(x, y).snap(), true, front));
     }
-    pub fn try_place_in_view(&mut self, unit: UnitId, camera: &Camera) -> bool {
+    pub fn place_near(&mut self, unit: UnitId, camera: &Camera, preferred: P) -> bool {
         let block = &self.blocks[&unit];
         let size = block.size;
         let area = camera.viewport;
@@ -370,7 +381,14 @@ impl Layout {
             f64::from(area.bottom() - 16),
         ));
         let space = end - start - size;
+        let wanted = camera.world(preferred) - p(size.x.min(140.) * 0.5, 28.);
+        let clamped = p(
+            wanted.x.clamp(start.x, (end.x - size.x).max(start.x)),
+            wanted.y.clamp(start.y, (end.y - size.y).max(start.y)),
+        )
+        .snap();
         if space.x < 0. || space.y < 0. {
+            self.blocks.get_mut(&unit).unwrap().pos = clamped;
             return false;
         }
         let fits = |at: P| {
@@ -391,12 +409,16 @@ impl Layout {
                 p(space.x * f64::from(col) / 8., space.y * f64::from(row) / 8.) + start
             })
         });
-        if let Some(at) = candidates.map(P::snap).find(|&at| fits(at)) {
-            self.blocks.get_mut(&unit).unwrap().pos = at;
-            true
-        } else {
-            false
-        }
+        let distance = |at: P| {
+            let delta = at - wanted;
+            delta.x * delta.x + delta.y * delta.y
+        };
+        let placement = std::iter::once(clamped)
+            .chain(candidates.map(P::snap))
+            .filter(|&at| fits(at))
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
+        self.blocks.get_mut(&unit).unwrap().pos = placement.unwrap_or(clamped);
+        placement.is_some()
     }
 
     pub(crate) fn rebuild_bay(&mut self, doc: &Document, u: UnitId, horizontal: bool, front: bool) {

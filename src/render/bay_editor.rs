@@ -1,5 +1,5 @@
 use super::{patchbay::BayGraphic, *};
-use crate::app::{BayDialog, BayPanel, BayTab, BAY_FIELDS, BAY_MODES, LABEL_COLORS};
+use crate::app::{BayDialog, BayPanel, BayTab, BAY_FIELDS, LABEL_COLORS};
 
 impl Surface<'_> {
     pub(super) fn bay_dialog(&self, a: &App, editor: &BayDialog) -> Result<()> {
@@ -22,7 +22,12 @@ impl Surface<'_> {
         {
             let area = panel.tabs()[i];
             let active = editor.tab == [BayTab::Definition, BayTab::Normalize, BayTab::Labels][i];
-            self.bay_button(area, label, if active { TEAL_DARK } else { PANEL }, WHITE)?;
+            let ink = if i == 1 && !editor.config.wiring.switched() {
+                MUTED
+            } else {
+                WHITE
+            };
+            self.bay_button(area, label, if active { TEAL_DARK } else { PANEL }, ink)?;
         }
         let accent = editor.color.map_or_else(
             || editor.unit.map_or(TEAL, |unit| bay_color(a, unit)),
@@ -31,11 +36,23 @@ impl Surface<'_> {
         if editor.tab == BayTab::Definition {
             for (i, (area, value)) in panel.fields().into_iter().zip(editor.fields()).enumerate() {
                 self.text_fit(b.x + 9, area.y + 15, 110, MUTED, BAY_FIELDS[i])?;
-                self.bay_field(area, value, editor.field == i && editor.save_name.is_none())?;
+                let active = editor.field == i && editor.save_name.is_none();
+                self.bay_field(area, value, active, editor.text.as_ref().filter(|_| active))?;
             }
             let ox = panel.options()[0].x;
             self.text(ox, b.y + 72, TEAL, "COULEUR DU MODULE")?;
-            self.text(b.x + 10, b.y + 201, MUTED, "Connectique  TRS")?;
+            self.bay_button(
+                panel.area(8, 185, 302, 22),
+                match editor.config.wiring {
+                    crate::instance::BayWiring::XlrFeedthrough => {
+                        "XLR / Front F · Rear M / une rangée"
+                    }
+                    crate::instance::BayWiring::Px2000 => "Connectique TS / deux rangées",
+                    _ => "Connectique TRS / deux rangées",
+                },
+                if editor.unit.is_none() { PANEL } else { DARK },
+                WHITE,
+            )?;
             for (i, area) in panel.palette().into_iter().enumerate() {
                 self.rect(
                     area.x,
@@ -60,13 +77,15 @@ impl Surface<'_> {
                 PANEL,
                 WHITE,
             )?;
-            let mode = editor.initial.map_or("Indéterminé", |mode| mode.name());
-            self.bay_button(
-                panel.options()[1],
-                &format!("Nouvelles paires : {mode}"),
-                PANEL,
-                WHITE,
-            )?;
+            if editor.config.wiring.switched() {
+                let mode = editor.initial.map_or("Indéterminé", |mode| mode.name());
+                self.bay_button(
+                    panel.options()[1],
+                    &format!("Nouvelles paires : {mode}"),
+                    PANEL,
+                    WHITE,
+                )?;
+            }
         } else {
             if editor.tab == BayTab::Labels {
                 self.bay_button(
@@ -121,12 +140,10 @@ impl Surface<'_> {
                     PICKED,
                     &format!("{count} paire(s) sélectionnée(s)  /  {}", editor.address()),
                 )?;
-                for (i, (area, mode)) in panel.mode_buttons().into_iter().zip(BAY_MODES).enumerate()
-                {
-                    let shortcuts = ["H", "N", "T", "U"];
+                for (area, (key, mode)) in panel.mode_buttons().into_iter().zip(editor.modes()) {
                     let label = format!(
                         "{}  {}",
-                        shortcuts[i],
+                        char::from(key).to_ascii_uppercase(),
                         mode.map_or("Indéterminé", |value| value.name())
                     );
                     self.bay_button(
@@ -151,7 +168,8 @@ impl Surface<'_> {
                         MUTED,
                         if i == 0 { "Connecteur" } else { "Groupe" },
                     )?;
-                    self.bay_field(area, value, editor.field == i && editor.save_name.is_none())?;
+                    let active = editor.field == i && editor.save_name.is_none();
+                    self.bay_field(area, value, active, editor.text.as_ref().filter(|_| active))?;
                 }
                 self.bay_button(panel.area(8, 227, 98, 22), "Label auto", PANEL, WHITE)?;
                 for (i, color) in LABEL_COLORS.into_iter().enumerate() {
@@ -191,6 +209,7 @@ impl Surface<'_> {
                 },
                 name,
                 true,
+                editor.text.as_ref(),
             )?;
         }
         let [cancel, save, apply] = panel.footer();
@@ -237,10 +256,20 @@ impl Surface<'_> {
         )
     }
 
-    fn bay_field(&self, area: Viewport, value: &str, active: bool) -> Result<()> {
+    fn bay_field(
+        &self,
+        area: Viewport,
+        value: &str,
+        active: bool,
+        edit: Option<&crate::text_input::TextInput>,
+    ) -> Result<()> {
         self.rect(area.x, area.y, area.width, area.height, DARK)?;
         self.rim(area, if active { ACTIVE } else { RIM })?;
-        self.text_fit(area.x + 7, area.y + 15, area.width - 14, WHITE, value)
+        if let Some(edit) = edit {
+            self.text_input(area.x + 7, area.y + 15, area.width - 14, 1, edit)
+        } else {
+            self.text_fit(area.x + 7, area.y + 15, area.width - 14, WHITE, value)
+        }
     }
 
     fn bay_preview(&self, a: &App, editor: &BayDialog, area: Viewport, accent: u32) -> Result<()> {

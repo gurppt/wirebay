@@ -108,7 +108,7 @@ impl Document {
         let mut length = first.length_mm;
         for &id in ids {
             let cable = self.cables.get(&id).ok_or("Câble absent")?;
-            if cable.is_front() || cable.insert_y.is_some() || self.multipair_for(id).is_some() {
+            if cable.is_front() || cable.third_end().is_some() || self.multipair_for(id).is_some() {
                 return Err("Choisir des câbles arrière simples et libres".into());
             }
             let ordered = (cable.plug_a.plug, cable.plug_b.plug);
@@ -213,7 +213,7 @@ impl Document {
                 } else {
                     (cable.plug_a.plug, cable.plug_b.plug)
                 };
-                if cable.is_front() || cable.insert_y.is_some() || (a, b) != plugs {
+                if cable.is_front() || cable.third_end().is_some() || (a, b) != plugs {
                     return Err(format!("Voie incompatible / C{:03}", lane.cable));
                 }
             }

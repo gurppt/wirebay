@@ -16,44 +16,29 @@ impl Surface<'_> {
             &format!("PROPRIÉTÉS / {} câble(s)", ed.ids.len()),
         )?;
         self.text(b.right() - 52, y + 16, WHITE, "Fermer")?;
-        for (i, (field, top, width, label, value, empty)) in [
-            (
-                Property::Group,
-                48,
-                b.width - 16,
-                "Groupe",
-                &ed.group,
-                "Sans groupe",
-            ),
-            (
-                Property::Length,
-                93,
-                120,
-                "Longueur (mm)",
-                &ed.length,
-                "Inconnue",
-            ),
+        for (i, (field, label, input, empty)) in [
+            (Property::Group, "Groupe", &ed.group, "Sans groupe"),
+            (Property::Length, "Longueur (m)", &ed.length, "Inconnue"),
         ]
         .into_iter()
         .enumerate()
         {
-            self.text(x + 9, y + top - 7, MUTED, label)?;
-            let area = Viewport {
-                x: x + 8,
-                y: y + top,
-                width,
-                height: 22,
-            };
+            let area = CableProps::area(b, field);
+            let room = area.width - 12;
+            self.text(x + 9, area.y - 7, MUTED, label)?;
             self.rect(area.x, area.y, area.width, area.height, BG)?;
             self.rim(area, if ed.field == field { ACTIVE } else { RIM })?;
-            let shown = if ed.mixed[i] {
-                "Mixte"
-            } else if value.is_empty() {
-                empty
+            if !ed.mixed[i] && (ed.field == field || !input.value.is_empty()) {
+                self.text_input(area.x + 6, area.y + 15, room, 1, input)?;
             } else {
-                value
-            };
-            self.text_fit(x + 14, area.y + 15, width - 12, WHITE, shown)?;
+                self.text_fit(
+                    area.x + 6,
+                    area.y + 15,
+                    room,
+                    MUTED,
+                    if ed.mixed[i] { "Mixte" } else { empty },
+                )?;
+            }
         }
         for (index, mm) in a.preferences.lengths.iter().enumerate() {
             let at = x + 136 + index as i32 * 65;
@@ -61,14 +46,11 @@ impl Surface<'_> {
                 break;
             }
             self.rect(at, y + 93, 60, 22, PANEL)?;
-            let label = if mm % 1000 == 0 {
-                format!("{} m", mm / 1000)
-            } else {
-                format!("{mm} mm")
-            };
+            let label = wirebay::document::inventory::metres(*mm);
             self.text_fit(at + 4, y + 108, 52, WHITE, &label)?;
         }
-        let ends = if ed.insert_y {
+        let ends = if let Some(kind) = ed.kind {
+            self.text_fit(x + 9, y + 163, b.width - 18, TEAL, kind)?;
             format!(
                 "A {}   B {}   C {}",
                 ed.terminations[0], ed.terminations[1], ed.terminations[2]

@@ -1,6 +1,7 @@
 use super::{App, TablePanel};
+use crate::text_input::{TextField, TextInput};
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, ENTER, ESC, SHIFT},
     document::Plug,
     layout::{Viewport, P},
 };
@@ -86,30 +87,68 @@ pub fn stock_cell(list: Viewport, row: usize) -> Viewport {
 
 pub struct StockForm {
     pub ends: CableEnds,
-    pub length: String,
-    pub quantity: String,
+    pub(crate) length: TextInput,
+    pub(crate) quantity: TextInput,
     pub field: usize,
-    pub lanes: String,
+    pub(crate) lanes: TextInput,
     pub new: bool,
     spec: CableSpec,
-    replace: bool,
 }
 
 impl StockForm {
     fn new(spec: CableSpec, owned: u32, new: bool) -> Self {
-        Self {
-            ends: spec.ends.clone(),
-            length: spec.length_mm.map(|mm| mm.to_string()).unwrap_or_default(),
-            quantity: if new {
+        let mut quantity = TextInput::new(
+            if new {
                 String::new()
             } else {
                 owned.to_string()
             },
+            10,
+            false,
+        );
+        quantity.select_all();
+        Self {
+            ends: spec.ends.clone(),
+            length: TextInput::new(
+                spec.length_mm
+                    .map(wirebay::document::inventory::metres_value)
+                    .unwrap_or_default(),
+                14,
+                false,
+            ),
+            quantity,
             field: usize::from(!new),
-            lanes: "8".into(),
+            lanes: TextInput::new("8".into(), 3, false),
             new,
             spec,
-            replace: !new,
+        }
+    }
+
+    pub(crate) fn active(&mut self) -> &mut TextInput {
+        match self.field {
+            0 => &mut self.length,
+            1 => &mut self.quantity,
+            _ => &mut self.lanes,
+        }
+    }
+
+    pub(crate) fn editor_area(&self, panel: &TablePanel, state: &InventoryPanel) -> Viewport {
+        if self.new {
+            let area = self.fields(panel)[self.field];
+            Viewport {
+                x: area.x + 82,
+                y: area.y + 6,
+                width: area.width - 90,
+                height: 14,
+            }
+        } else {
+            let area = stock_cell(panel.list, state.selected.saturating_sub(state.offset));
+            Viewport {
+                x: area.x + 4,
+                y: area.y + 2,
+                width: area.width - 8,
+                height: 14,
+            }
         }
     }
 
@@ -143,6 +182,21 @@ impl StockForm {
                 format!("Return {}", ret.short()),
                 "Valider".into(),
             ],
+            CableEnds::Distribution {
+                common,
+                branches,
+                pinout,
+            } => [
+                if pinout == wirebay::document::DistributionPinout::Unknown {
+                    "Y brochage inconnu".into()
+                } else {
+                    "Y symétrique".into()
+                },
+                format!("Commune {}", common.short()),
+                branches[0].short().into(),
+                branches[1].short().into(),
+                "Valider".into(),
+            ],
             CableEnds::Multipair { a, b, .. } => [
                 "Multipaire".into(),
                 a.short().into(),
@@ -172,7 +226,23 @@ impl StockForm {
                 send: Ts,
                 ret: Ts,
             },
-            (CableEnds::Insert { .. }, 0) => CableEnds::Multipair {
+            (CableEnds::Insert { .. }, 0) => CableEnds::Distribution {
+                common: Trs,
+                branches: [Trs; 2],
+                pinout: wirebay::document::DistributionPinout::BalancedMono,
+            },
+            (
+                CableEnds::Distribution {
+                    pinout: wirebay::document::DistributionPinout::BalancedMono,
+                    ..
+                },
+                0,
+            ) => CableEnds::Distribution {
+                common: Trs,
+                branches: [Trs; 2],
+                pinout: wirebay::document::DistributionPinout::Unknown,
+            },
+            (CableEnds::Distribution { .. }, 0) => CableEnds::Multipair {
                 a: Trs,
                 b: Trs,
                 lanes: 8,
@@ -208,6 +278,39 @@ impl StockForm {
                 send,
                 ret: cycle(ret),
             },
+            (
+                CableEnds::Distribution {
+                    mut common,
+                    mut branches,
+                    pinout,
+                },
+                field @ 1..=3,
+            ) => {
+                let cycle_plug = |plug| {
+                    let next = cycle(plug);
+                    if pinout == wirebay::document::DistributionPinout::BalancedMono
+                        && !next.balanced()
+                    {
+                        match plug {
+                            Trs => XlrMale,
+                            XlrFemale => Trs,
+                            _ => XlrFemale,
+                        }
+                    } else {
+                        next
+                    }
+                };
+                match field {
+                    1 => common = cycle_plug(common),
+                    2 | 3 => branches[field - 2] = cycle_plug(branches[field - 2]),
+                    _ => unreachable!(),
+                }
+                CableEnds::Distribution {
+                    common,
+                    branches,
+                    pinout,
+                }
+            }
             (ends, _) => ends,
         };
     }
@@ -215,6 +318,8 @@ impl StockForm {
     fn parse(&self) -> Result<(CableSpec, u32), &'static str> {
         let quantity = self
             .quantity
+            .value
+            .trim()
             .parse::<u32>()
             .map_err(|_| "Indiquer la quantité possédée")?;
         if !self.new {
@@ -223,15 +328,12 @@ impl StockForm {
         if quantity == 0 {
             return Err("Indiquer une quantité positive");
         }
-        let length_mm = if self.length.is_empty() {
+        let length_mm = if self.length.value.trim().is_empty() {
             None
         } else {
             Some(
-                self.length
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|mm| *mm > 0)
-                    .ok_or("Longueur en mm invalide")?,
+                wirebay::document::inventory::parse_metres(&self.length.value)
+                    .ok_or("Longueur positive en mètres (trois décimales)")?,
             )
         };
         let ends = match self.ends.clone() {
@@ -239,11 +341,25 @@ impl StockForm {
             CableEnds::Multipair { a, b, .. } => {
                 let lanes = self
                     .lanes
+                    .value
+                    .trim()
                     .parse::<u16>()
                     .ok()
                     .filter(|n| (2..=256).contains(n))
                     .ok_or("Capacité de 2 à 256 voies")?;
                 return Ok((CableSpec::multipair(a, b, lanes, length_mm), quantity));
+            }
+            CableEnds::Distribution {
+                common,
+                mut branches,
+                pinout,
+            } => {
+                branches.sort_unstable();
+                CableEnds::Distribution {
+                    common,
+                    branches,
+                    pinout,
+                }
             }
             insert => insert,
         };
@@ -351,8 +467,38 @@ impl App {
         }
     }
 
-    pub(super) fn inventory_press(&mut self, button: u8, at: P) {
+    pub(super) fn inventory_press(&mut self, button: u8, at: P, extend: bool) {
         let panel = inventory_table(self.width, self.height);
+        let p = self.inventory.as_ref().unwrap();
+        if button == 1 && p.stock.as_ref().is_some_and(|form| !form.new) {
+            let row = ((at.y as i32 - panel.list.y) / TablePanel::ROW).max(0) as usize;
+            if row == p.selected.saturating_sub(p.offset)
+                && panel.list.contains(at)
+                && stock_cell(panel.list, row).contains(at)
+            {
+                let area = p.stock.as_ref().unwrap().editor_area(&panel, p);
+                self.begin_text_selection(TextField::Stock(1), area, at, extend);
+                return;
+            }
+            let target = (row < panel.rows() && panel.list.contains(at))
+                .then(|| p.rows().nth(p.offset + row).map(|(key, _)| key.clone()))
+                .flatten();
+            self.finish_stock();
+            let p = self.inventory.as_ref().unwrap();
+            if p.stock.is_some() {
+                return;
+            }
+            if let Some(key) = target {
+                let index = p.rows().position(|(id, _)| id == &key);
+                if let Some(index) = index {
+                    self.select_inventory(index);
+                    if stock_cell(panel.list, row).contains(at) {
+                        self.inventory_action(1);
+                    }
+                }
+                return;
+            }
+        }
         let count = self.inventory_count();
         let p = self.inventory.as_mut().unwrap();
         if button == 1 && (panel.close.contains(at) || !panel.bounds.contains(at)) {
@@ -361,18 +507,6 @@ impl App {
             if button == 1 {
                 if panel.actions[4].contains(at) {
                     self.finish_stock();
-                } else if !form.new && panel.list.contains(at) {
-                    let row = ((at.y as i32 - panel.list.y) / TablePanel::ROW) as usize;
-                    let index = p.offset + row;
-                    if index < count && stock_cell(panel.list, row).contains(at) {
-                        self.finish_stock();
-                        if self.inventory.as_ref().unwrap().stock.is_none() {
-                            self.select_inventory(
-                                index.min(self.inventory_count().saturating_sub(1)),
-                            );
-                            self.inventory_action(1);
-                        }
-                    }
                 } else if form.new {
                     let count = if form.has_capacity() { 3 } else { 2 };
                     if let Some(field) = form.fields(&panel)[..count]
@@ -380,6 +514,9 @@ impl App {
                         .position(|area| area.contains(at))
                     {
                         form.field = field;
+                        let state = self.inventory.as_ref().unwrap();
+                        let region = state.stock.as_ref().unwrap().editor_area(&panel, state);
+                        self.begin_text_selection(TextField::Stock(field), region, at, extend);
                     } else if let Some(i) = panel.actions.iter().position(|area| area.contains(at))
                     {
                         form.cycle(i);
@@ -424,11 +561,6 @@ impl App {
     pub(super) fn inventory_key(&mut self, chord: Chord, sym: u32) {
         let p = self.inventory.as_mut().unwrap();
         if let Some(form) = &mut p.stock {
-            let input = match form.field {
-                0 => &mut form.length,
-                1 => &mut form.quantity,
-                _ => &mut form.lanes,
-            };
             match chord.key() {
                 ESC => {
                     p.stock = None;
@@ -456,27 +588,7 @@ impl App {
                         self.inventory_action(1);
                     }
                 }
-                0xff08 => {
-                    if std::mem::take(&mut form.replace) {
-                        input.clear();
-                    } else {
-                        input.pop();
-                    }
-                    p.notice.clear();
-                }
-                0x61 if chord.modifiers() == CTRL => {
-                    form.replace = true;
-                    p.notice.clear();
-                }
-                _ if chord.modifiers() & !SHIFT == 0 && (form.replace || input.len() < 10) => {
-                    if let Some(ch) = character(sym).filter(char::is_ascii_digit) {
-                        if std::mem::take(&mut form.replace) {
-                            input.clear();
-                        }
-                        input.push(ch);
-                        p.notice.clear();
-                    }
-                }
+                _ if form.active().key(chord, sym) => p.notice.clear(),
                 _ => (),
             }
             return;
@@ -512,6 +624,7 @@ fn stock_cells_edit_inline_and_tab_commits_the_previous_quantity() {
     app.inventory_press(
         1,
         crate::layout::p(f64::from(cell.x + 5), f64::from(cell.y + 5)),
+        false,
     );
     assert!(app.inventory.as_ref().unwrap().stock.is_some());
     app.inventory_key(Chord::new(b'7'.into(), 0), b'7'.into());

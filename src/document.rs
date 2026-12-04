@@ -151,6 +151,10 @@ pub enum Plug {
     Unknown,
 }
 impl Plug {
+    pub fn balanced(self) -> bool {
+        matches!(self, Self::Trs | Self::XlrFemale | Self::XlrMale)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::XlrMale => "XLR male",
@@ -215,6 +219,19 @@ pub struct InsertY {
     pub return_end: End,
     pub return_plug: Termination,
 }
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub enum DistributionPinout {
+    BalancedMono,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DistributionY {
+    pub branch: End,
+    pub plug: Termination,
+    pub pinout: DistributionPinout,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsertConductor {
     TipSend,
@@ -243,6 +260,8 @@ pub struct Cable {
     pub plug_a: Termination,
     pub plug_b: Termination,
     pub insert_y: Option<InsertY>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution_y: Option<DistributionY>,
 }
 impl Cable {
     pub const COLOR_COUNT: usize = 4;
@@ -251,14 +270,17 @@ impl Cable {
     }
 
     pub fn ends(&self) -> impl Iterator<Item = &End> {
-        [
-            Some(&self.a),
-            Some(&self.b),
-            self.insert_y.as_ref().map(|y| &y.return_end),
-        ]
-        .into_iter()
-        .flatten()
+        [Some(&self.a), Some(&self.b), self.third_end()]
+            .into_iter()
+            .flatten()
     }
+    pub fn third_end(&self) -> Option<&End> {
+        self.insert_y
+            .as_ref()
+            .map(|y| &y.return_end)
+            .or_else(|| self.distribution_y.as_ref().map(|y| &y.branch))
+    }
+
     pub fn insert_paths(&self) -> Option<[LogicalPath<'_>; 2]> {
         let y = self.insert_y.as_ref()?;
         Some([
@@ -274,7 +296,7 @@ impl Cable {
             },
         ])
     }
-    fn termination_at(&self, end: &End) -> Option<Termination> {
+    pub fn termination_at(&self, end: &End) -> Option<Termination> {
         if self.a == *end {
             Some(self.plug_a)
         } else if self.b == *end {
@@ -284,6 +306,12 @@ impl Cable {
                 .as_ref()
                 .filter(|y| y.return_end == *end)
                 .map(|y| y.return_plug)
+                .or_else(|| {
+                    self.distribution_y
+                        .as_ref()
+                        .filter(|y| y.branch == *end)
+                        .map(|y| y.plug)
+                })
         }
     }
     fn replace_end(&mut self, from: &End, to: End) {
@@ -294,6 +322,10 @@ impl Cable {
         } else if let Some(y) = &mut self.insert_y {
             if y.return_end == *from {
                 y.return_end = to;
+            }
+        } else if let Some(y) = &mut self.distribution_y {
+            if y.branch == *from {
+                y.branch = to;
             }
         }
     }
@@ -334,6 +366,8 @@ pub enum NormalMode {
     Thru,
     HalfNormal,
     Normal,
+    Parallel,
+    RearSplit,
 }
 
 impl NormalMode {
@@ -342,6 +376,8 @@ impl NormalMode {
             Self::Thru => "T",
             Self::HalfNormal => "HN",
             Self::Normal => "N",
+            Self::Parallel => "P",
+            Self::RearSplit => "S",
         }
     }
 
@@ -350,9 +386,53 @@ impl NormalMode {
             Self::Thru => "Thru",
             Self::HalfNormal => "Half-normal",
             Self::Normal => "Normal",
+            Self::Parallel => "Parallèle",
+            Self::RearSplit => "Split arrière",
         }
     }
 }
+
+impl crate::instance::BayWiring {
+    pub fn normal_modes(self) -> &'static [NormalMode] {
+        use NormalMode::*;
+        match self {
+            Self::SwitchedTrs => &[Thru, HalfNormal, Normal],
+            Self::NormalHalfTrs => &[HalfNormal, Normal],
+            Self::HalfThruTrs => &[Thru, HalfNormal],
+            Self::Px2000 => &[Thru, HalfNormal, Normal, Parallel],
+            Self::NeutrikTrs => &[HalfNormal, RearSplit],
+            Self::XlrFeedthrough => &[],
+        }
+    }
+
+    /// The physical rear-row contact. Unknown modes only yield a confirmed state
+    /// if every hardware-supported setting has the same continuity.
+    pub fn rear_contact(
+        self,
+        mode: Option<NormalMode>,
+        ft: bool,
+        fb: bool,
+        rt: bool,
+    ) -> Option<bool> {
+        let state = |mode| match mode {
+            NormalMode::Thru => false,
+            NormalMode::HalfNormal => !fb,
+            NormalMode::Normal => !ft && !fb,
+            NormalMode::Parallel => true,
+            NormalMode::RearSplit => !rt,
+        };
+        let modes = self.normal_modes();
+        if let Some(mode) = mode {
+            return modes.contains(&mode).then(|| state(mode));
+        }
+        let first = state(*modes.first()?);
+        modes
+            .iter()
+            .all(|&mode| state(mode) == first)
+            .then_some(first)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PatchColor {
     Teal,
@@ -411,6 +491,11 @@ impl CabledPorts<'_> {
         self.cords.get(end).map(|&(id, _)| id)
     }
 
+    pub fn normal_continuity(&self, unit: UnitId, pair: usize) -> Option<bool> {
+        self.document
+            .resolve_normal_contact(unit, pair, |end| self.occupied(end))
+    }
+
     pub fn patch_badge(&self, end: &End) -> Option<PatchBadge<'_>> {
         if !self.document.is_bay(end.unit) {
             return None;
@@ -444,7 +529,12 @@ impl Document {
     }
 
     pub fn set_normal_mode(&mut self, unit: UnitId, pair: usize, mode: Option<NormalMode>) -> bool {
-        if !(1..=self.patch_pairs(unit)).contains(&pair) {
+        if !(1..=self.patch_pairs(unit)).contains(&pair)
+            || self.bay_wiring(unit).is_none_or(|wiring| {
+                !wiring.switched()
+                    || mode.is_some_and(|mode| !wiring.normal_modes().contains(&mode))
+            })
+        {
             return false;
         }
         if let Some(mode) = mode {
@@ -458,12 +548,26 @@ impl Document {
     /// Continuity from Rear Top to Rear Bottom. Insertion alone opens the
     /// contact, even if the other end of the front cord carries no signal.
     pub fn normal_continuity(&self, unit: UnitId, pair: usize) -> Option<bool> {
-        let front = |row| self.occupied(&End::new(unit, format!("front-{row}-{pair}")));
-        Some(match self.normal_mode(unit, pair)? {
-            NormalMode::Thru => false,
-            NormalMode::HalfNormal => !front("bottom"),
-            NormalMode::Normal => !front("top") && !front("bottom"),
-        })
+        self.resolve_normal_contact(unit, pair, |end| self.occupied(end))
+    }
+
+    fn resolve_normal_contact(
+        &self,
+        unit: UnitId,
+        pair: usize,
+        plugged: impl Fn(&End) -> bool,
+    ) -> Option<bool> {
+        if !self.has_normalisation(unit) || !(1..=self.patch_pairs(unit)).contains(&pair) {
+            return None;
+        }
+        let wiring = self.bay_wiring(unit)?;
+        let occupied = |id| plugged(&End::new(unit, format!("{id}-{pair}")));
+        wiring.rear_contact(
+            self.normal_mode(unit, pair),
+            occupied("front-top"),
+            occupied("front-bottom"),
+            wiring == crate::instance::BayWiring::NeutrikTrs && occupied("rear-top"),
+        )
     }
 
     pub fn unit_patch_color(&self, unit: UnitId) -> PatchColor {
@@ -576,6 +680,7 @@ impl Document {
                 plug_a,
                 plug_b,
                 insert_y: None,
+                distribution_y: None,
                 color: None,
                 origin: Origin::Session,
             },
@@ -648,6 +753,8 @@ impl Document {
                 InsertTerminal::Return
             };
             self.validate_insert_terminal(to, position)?;
+        } else if let Some(y) = &cable.distribution_y {
+            self.validate_distribution_terminal(to, y.pinout)?;
         } else {
             let other = if cable.a == *from { &cable.b } else { &cable.a };
             self.validate_link_shape(other, to)?;
@@ -738,6 +845,63 @@ impl Document {
                 insert_y: Some(InsertY {
                     return_end,
                     return_plug: confirmed(Plug::Ts),
+                }),
+                distribution_y: None,
+            },
+        );
+        Ok(self.next)
+    }
+    pub fn validate_distribution_terminal(
+        &self,
+        end: &End,
+        pinout: DistributionPinout,
+    ) -> Result<Termination, &'static str> {
+        if end.is_front() {
+            return Err("Distribution Y réservée aux prises arrière");
+        }
+        let socket = self.socket(end).ok_or("Prise inconnue")?;
+        if socket.role == Role::Insert {
+            return Err("Utiliser un Y d’insert pour cette prise");
+        }
+        let plug = Termination::inferred(socket);
+        if pinout == DistributionPinout::BalancedMono && !plug.plug.balanced() {
+            return Err("Le Y symétrique mono exige une fiche TRS ou XLR");
+        }
+        Ok(plug)
+    }
+
+    pub fn connect_distribution_y(
+        &mut self,
+        [a, b, branch]: [End; 3],
+        pinout: DistributionPinout,
+    ) -> Result<u32, &'static str> {
+        if a == b || a == branch || b == branch {
+            return Err("Trois prises distinctes requises");
+        }
+        if [&a, &b, &branch].into_iter().any(|end| self.occupied(end)) {
+            return Err("Prise occupée");
+        }
+        let plug_a = self.validate_distribution_terminal(&a, pinout)?;
+        let plug_b = self.validate_distribution_terminal(&b, pinout)?;
+        let plug = self.validate_distribution_terminal(&branch, pinout)?;
+        self.ensure_cable_ids(1)?;
+        self.next += 1;
+        self.cables.insert(
+            self.next,
+            Cable {
+                group: String::new(),
+                length_mm: None,
+                origin: Origin::Session,
+                color: None,
+                a,
+                b,
+                plug_a,
+                plug_b,
+                insert_y: None,
+                distribution_y: Some(DistributionY {
+                    branch,
+                    plug,
+                    pinout,
                 }),
             },
         );

@@ -80,7 +80,7 @@ impl PatchState {
         let mut occupied = BTreeSet::new();
         for (&id, cable) in &self.cords {
             doc.validate_cable_properties(id, cable)?;
-            if cable.insert_y.is_some()
+            if cable.third_end().is_some()
                 || cable.ends().any(|end| {
                     !end.is_front()
                         || !issued(end.unit)
@@ -124,8 +124,12 @@ impl PatchState {
             doc.validate_link_shape(&cable.a, &cable.b)
                 .map_err(|error| format!("C{id:03} / {error}"))?;
         }
-        for &(unit, pair) in self.modes.keys() {
-            if !(1..=doc.patch_pairs(unit)).contains(&pair) {
+        for (&(unit, pair), mode) in &self.modes {
+            if doc
+                .bay_wiring(unit)
+                .is_none_or(|wiring| !wiring.normal_modes().contains(mode))
+                || !(1..=doc.patch_pairs(unit)).contains(&pair)
+            {
                 return Err(format!(
                     "Paire absente / {} {pair:02}",
                     unit_name(doc, unit)
@@ -237,6 +241,7 @@ impl Document {
         if !(1..=self.next).contains(&id)
             || cable.color.is_some_and(|color| color >= Cable::COLOR_COUNT)
             || cable.length_mm == Some(0)
+            || cable.insert_y.is_some() && cable.distribution_y.is_some()
         {
             return Err(format!("Propriétés invalides pour C{id:03}"));
         }

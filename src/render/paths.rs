@@ -76,13 +76,9 @@ impl Surface<'_> {
         let y = b.bottom() - 42;
         if let Some(name) = &a.paths.rename {
             self.rect(list.x, y - 13, list.width, 19, SELECTED)?;
-            self.text_fit(
-                list.x + 5,
-                y,
-                list.width - 10,
-                AMBER,
-                &format!("Nom   {name}_   / Entree : valider"),
-            )?;
+            let area = a.path_name_area();
+            self.text(list.x + 5, y, MUTED, "Nom")?;
+            self.text_input(area.x, area.y + 9, area.width, 1, name)?;
         } else if let Some(case) = a.paths.cases.get(a.paths.selected) {
             let port = |end: &crate::document::End| {
                 format!(

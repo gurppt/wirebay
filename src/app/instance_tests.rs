@@ -9,6 +9,27 @@ mod tests {
     use wirebay::simulation::PathOutcome;
 
     #[test]
+    fn simulation_submenu_installs_an_analog_destination_without_a_signal_source() {
+        let mut app = App::with_document(1024, 600, Document::empty());
+        app.toggle_menu(crate::app::Menu::Simulation);
+        app.dispatch_key(Chord::new(ENTER, 0), ENTER);
+        app.dispatch_key(Chord::new(0xff52, 0), 0xff52);
+        app.dispatch_key(Chord::new(ENTER, 0), ENTER);
+        assert!(app.menu.is_none() && app.source_picker.is_none());
+        assert!(app.signal_sources.is_empty());
+        let instance = app.doc.instance(app.doc.units().next().unwrap()).unwrap();
+        assert_eq!(instance.library_key, "generic-sink-computer");
+        assert_eq!(instance.definition.sockets.len(), 2);
+        assert!(instance
+            .definition
+            .sockets
+            .iter()
+            .all(|s| s.role == crate::document::Role::Input));
+        app.undo(false);
+        assert_eq!(app.doc.count(), 0);
+    }
+
+    #[test]
     fn path_panel_captures_ordered_ports_renames_and_centers_the_diagnostic() {
         let mut a = App::with_document(1024, 600, Document::empty());
         let bay = a.doc.install_patchbay(1).unwrap();
@@ -118,6 +139,8 @@ mod tests {
             false,
             false,
         );
+        a.release();
+        a.dispatch_key(Chord::new(b'a'.into(), crate::commands::CTRL), b'a'.into());
         for (base, keypad) in [(0xff9b, 0xffb3), (0xff99, 0xffb2)] {
             a.dispatch_key(Chord::from_event(base, keypad, 0), keypad);
         }
@@ -166,10 +189,10 @@ mod tests {
         a.editor_press(1, 100, 55, false, false);
         a.editor_press(1, 900, a.height - 65, false, false);
         a.editor.as_mut().unwrap().input = "Drawmer DL241".into();
-        a.editor_key(0xff0d, false);
+        a.editor_key(crate::commands::Chord::new(0xff0d, 0), 0xff0d);
         assert!(a.editor.is_some());
         a.editor.as_mut().unwrap().input = "Drawmer B".into();
-        a.editor_key(0xff0d, false);
+        a.editor_key(crate::commands::Chord::new(0xff0d, 0), 0xff0d);
         let Selection::Unit(u) = a.sel else {
             panic!("nouvel appareil attendu")
         };

@@ -5,6 +5,10 @@ use crate::{
     document::{Definition, Role},
     library,
 };
+use crate::{
+    commands::{Chord, CTRL, ENTER, ESC},
+    text_input::{TextField, TextInput},
+};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Field {
     Name,
@@ -90,7 +94,7 @@ pub struct Editor {
     pub series_tools: bool,
     pub scroll: usize,
     pub field: Option<Field>,
-    pub input: String,
+    pub(crate) input: TextInput,
     pub series: String,
     pub count: usize,
     pub role: Role,
@@ -115,7 +119,7 @@ impl Editor {
             index: 0,
             scroll: 0,
             field: None,
-            input: String::new(),
+            input: TextInput::default(),
             series: "LINE".into(),
             count: 8,
             role: Role::Input,
@@ -145,7 +149,7 @@ impl Editor {
             .selected
             .first()
             .and_then(|&i| self.draft.sockets.get(i));
-        self.input = match field {
+        let input = match field {
             Field::Name => self.draft.name.clone(),
             Field::Label => socket.map(|s| s.label.clone()).unwrap_or_default(),
             Field::Group => socket.map(|s| s.group.clone()).unwrap_or_default(),
@@ -159,14 +163,15 @@ impl Editor {
                 .map(|r| r.condition.clone())
                 .unwrap_or_default(),
         };
+        self.input = TextInput::new(input, 120, false);
         self.field = Some(field);
-        self.notice = "Saisir le texte. Ctrl+A efface, Entree accepte, Echap annule.".into();
+        self.notice = "Ctrl+A : sélectionner / Entrée : accepter / Échap : annuler".into();
     }
     fn finish_field(&mut self) {
         if self.field.is_none() {
             return;
         }
-        let value = self.input.trim();
+        let value = self.input.value.trim();
         if value.is_empty() && self.field != Some(Field::Condition) {
             self.notice = "Valeur vide".into();
             return;
@@ -206,28 +211,36 @@ impl Editor {
         self.field = None;
         self.notice = "Brouillon modifie".into();
     }
-    pub fn key(&mut self, sym: u32, ctrl: bool) -> bool {
+    pub fn key(&mut self, chord: Chord, sym: u32) -> bool {
         if self.field.is_none() {
             return false;
         }
-        match sym {
-            0xff1b => {
+        match chord.key() {
+            ESC => {
                 self.field = None;
-                self.notice = "Saisie annulee".into()
+                self.notice = "Saisie annulée".into();
             }
-            0xff0d | 0xff8d => self.finish_field(),
-            0xff08 => {
-                self.input.pop();
+            ENTER => self.finish_field(),
+            _ => {
+                self.input.key(chord, sym);
             }
-            0x61 | 0x41 if ctrl => self.input.clear(),
-            _ if !ctrl => {
-                if let Some(c) = crate::commands::character(sym) {
-                    self.input.push(c);
-                }
-            }
-            _ => (),
         }
         true
+    }
+
+    pub(crate) fn field_area(&self, width: i32, height: i32) -> crate::layout::Viewport {
+        let baseline = height
+            - if self.tab == EditorTab::Connectors {
+                122
+            } else {
+                94
+            };
+        crate::layout::Viewport {
+            x: 28,
+            y: baseline - 9,
+            width: width - 56,
+            height: 14,
+        }
     }
 }
 pub const BUTTON_H: i32 = 27;
@@ -286,11 +299,12 @@ impl App {
             }
             1 | 2 => {
                 ed.start(Field::LibraryKey);
-                ed.input = if ed.library_key.is_empty() {
+                let input = if ed.library_key.is_empty() {
                     ed.draft.name.clone()
                 } else {
                     format!("{} copie", ed.library_key)
                 };
+                ed.input = TextInput::new(input, 120, false);
             }
             3 => {
                 let result = ed
@@ -310,7 +324,11 @@ impl App {
             }
             4 => {
                 ed.start(Field::InstanceName);
-                ed.input = format!("{} {}", ed.draft.name, self.doc.count() + 1);
+                ed.input = TextInput::new(
+                    format!("{} {}", ed.draft.name, self.doc.count() + 1),
+                    120,
+                    false,
+                );
             }
             _ => (),
         }
@@ -330,14 +348,14 @@ impl App {
         }
     }
 
-    pub fn editor_key(&mut self, sym: u32, ctrl: bool) {
+    pub fn editor_key(&mut self, chord: Chord, sym: u32) {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
         if sym != 0xff1b {
             ed.confirmation = None;
         }
-        if ctrl && sym == b'z' as u32 && ed.field.is_none() {
+        if chord.modifiers() & CTRL != 0 && chord.key() == b'z' as u32 && ed.field.is_none() {
             if let Some(routes) = &mut ed.relations {
                 if let Some(previous) = routes.undo.pop() {
                     ed.draft.relations = previous;
@@ -357,16 +375,16 @@ impl App {
             let _ = r.action(&mut ed.draft, 4);
         } else if ed.field == Some(Field::RenameInstance) && matches!(sym, 0xff0d | 0xff8d) {
             let unit = ed.target.unwrap();
-            match self.doc.rename(unit, &ed.input) {
+            match self.doc.rename(unit, &ed.input.value) {
                 Ok(()) => {
                     ed.field = None;
                     self.editor = None;
-                    self.focus(unit);
+                    self.select_unit(unit);
                 }
                 Err(error) => ed.notice = error,
             }
         } else if ed.field == Some(Field::LibraryKey) && matches!(sym, 0xff0d | 0xff8d) {
-            let key = ed.input.trim();
+            let key = ed.input.value.trim();
             let result =
                 library::path(key).and_then(|path| library::create_model(&path, key, &ed.draft));
             match result {
@@ -381,7 +399,7 @@ impl App {
         } else if ed.field == Some(Field::InstanceName) && matches!(sym, 0xff0d | 0xff8d) {
             match self
                 .doc
-                .install(&ed.library_key, ed.input.clone(), ed.draft.clone())
+                .install(&ed.library_key, ed.input.value.clone(), ed.draft.clone())
             {
                 Ok(u) => {
                     if let Some(color) = ed.color {
@@ -395,7 +413,7 @@ impl App {
                 }
                 Err(message) => ed.notice = message,
             }
-        } else if !ed.key(sym, ctrl) && sym == 0xff1b {
+        } else if !ed.key(chord, sym) && sym == 0xff1b {
             self.close_editor();
         }
     }
@@ -514,6 +532,17 @@ impl App {
     pub fn editor_press(&mut self, button: u8, x: i32, y: i32, shift: bool, ctrl: bool) {
         let at = crate::layout::p(f64::from(x), f64::from(y));
         if button == 1 {
+            if let Some(area) = self
+                .editor
+                .as_ref()
+                .filter(|ed| ed.field.is_some())
+                .map(|ed| ed.field_area(self.width, self.height))
+                .filter(|area| area.contains(at))
+            {
+                self.begin_text_selection(TextField::Editor, area, at, shift);
+                return;
+            }
+
             if y < 38 && x >= self.width - 100 {
                 self.close_editor();
                 return;
@@ -808,7 +837,7 @@ fn graph_edit_applies_to_running_split_and_survives_reload() {
     assert!(simulate(&project.document, &project.sources)
         .at(&Terminal::jack(dest.clone()))
         .is_some_and(|s| s.confirmed.contains(&0)));
-    app.editor_key(0xff1b, false);
+    app.editor_key(crate::commands::Chord::new(0xff1b, 0), 0xff1b);
     app.undo(false);
     assert!(app.signal_at(&dest).is_none_or(|s| s.confirmed.is_empty()));
     app.undo(true);

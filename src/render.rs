@@ -127,6 +127,22 @@ pub struct Surface<'a> {
 fn i(v: f64) -> i16 {
     v.round() as i16
 }
+fn word_wrap(text: &str, width: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for word in text.split_whitespace() {
+        let last = rows.last_mut().unwrap();
+        if last.is_empty() {
+            last.push_str(word);
+        } else if last.chars().count() + word.chars().count() < width {
+            last.push(' ');
+            last.push_str(word);
+        } else {
+            rows.push(word.to_owned());
+        }
+    }
+    rows
+}
+
 fn point(p: P) -> Point {
     Point {
         x: i(p.x),
@@ -469,6 +485,10 @@ impl<'a> Surface<'a> {
             }
         }
 
+        if a.updates.open {
+            self.updates(a)?;
+            return self.present();
+        }
         if let Some(picker) = &a.relation_picker {
             let b = picker.area;
             self.rect(b.x, b.y, b.width, b.height, DARK)?;
@@ -534,25 +554,27 @@ impl<'a> Surface<'a> {
             self.preferences(a, dialog)?;
         }
         if let Some(index) = a.source_picker {
+            use crate::app::{MENU_PADDING, MENU_ROW, SIGNAL_CHOICES};
             let b = a.source_picker_bounds();
             self.rect(b.x, b.y, b.width, b.height, DARK)?;
             self.rim(b, RIM)?;
-            self.text(b.x + 8, b.y + 18, TEAL, "SOURCE DE SIMULATION")?;
-            for (row, instrument) in crate::instance::Instrument::ALL.into_iter().enumerate() {
-                let y = b.y + 27 + row as i32 * 22;
+            for row in 0..SIGNAL_CHOICES {
+                let y = b.y + MENU_PADDING + row as i32 * MENU_ROW;
+                let (name, channels, source) = App::signal_choice_label(row);
                 if row == index {
-                    self.rect(b.x + 3, y, b.width - 6, 21, SELECTED)?;
+                    self.rect(b.x + 3, y, b.width - 6, MENU_ROW, SELECTED)?;
                 }
+                let direction = if source {
+                    crate::locale::text("ui.output", "sortie")
+                } else {
+                    crate::locale::text("ui.input", "entrée")
+                };
                 self.text_fit(
                     b.x + 8,
-                    y + 15,
+                    y + MENU_ROW - 5,
                     b.width - 16,
                     if row == index { PICKED } else { WHITE },
-                    &format!(
-                        "{}  /  {} sortie(s)",
-                        instrument.label(),
-                        instrument.channels()
-                    ),
+                    &format!("{name}  /  {channels} {direction}"),
                 )?;
             }
         }
@@ -789,9 +811,16 @@ impl<'a> Surface<'a> {
                     .as_ref()
                     .filter(|_| marker_budget > 0)
                     .and_then(|sim| {
+                        use wirebay::simulation::Contact;
+                        let cable = &a.doc.cables[&path.id];
+                        let contact = match (cable.insert_y.is_some(), path.ret) {
+                            (true, false) => Contact::Send,
+                            (true, true) => Contact::Return,
+                            _ => Contact::Jack,
+                        };
                         Some((
-                            sim.rear_flows_from_a(path.id)?,
-                            a.signal_at(&a.doc.cables[&path.id].a)?,
+                            sim.rear_branch_from_a(path.id, path.ret)?,
+                            sim.contact(&cable.a, contact)?,
                         ))
                     })
                 {
@@ -826,9 +855,60 @@ impl<'a> Surface<'a> {
                     }
                 }
             }
-            if input {
-                self.multipair_fanout(a)?;
+            let mut first_legs = std::collections::BTreeMap::new();
+            for path in &geometry.paths {
+                if path.degraded || a.doc.cables[&path.id].distribution_y.is_none() {
+                    continue;
+                }
+                let [common, first, ..] = path.points.as_slice() else {
+                    continue;
+                };
+                if !path.ret {
+                    first_legs.insert(path.id, *first);
+                } else if let Some(&other) = first_legs.get(&path.id) {
+                    let d = *first - *common;
+                    let e = other - *common;
+                    if d.x * e.y == d.y * e.x && d.x * e.x + d.y * e.y > 0. {
+                        let junction = if d.x.abs() + d.y.abs() < e.x.abs() + e.y.abs() {
+                            *first
+                        } else {
+                            other
+                        };
+                        self.rect(
+                            junction.x.round() as i32 - 2,
+                            junction.y.round() as i32 - 2,
+                            5,
+                            5,
+                            color(path.id),
+                        )?;
+                    }
+                }
             }
+            if input {
+                if let Some((draft, common)) =
+                    a.y_draft.as_ref().and_then(|d| Some((d, d.ends.first()?)))
+                {
+                    let hover = match &a.hover {
+                        Some(Hit::Pin(end)) if a.validate_draft_end(end).is_ok() => Some(end),
+                        _ => None,
+                    };
+                    let at = camera.screen(layout.anchor(common));
+                    for end in draft.ends.iter().skip(1).chain(hover) {
+                        let to = camera.screen(layout.anchor(end));
+                        let mid = (at.x + to.x) * 0.5;
+                        self.line(
+                            &[
+                                point(at),
+                                point(p(mid, at.y)),
+                                point(p(mid, to.y)),
+                                point(to),
+                            ],
+                            PENDING,
+                        )?;
+                    }
+                }
+            }
+            self.multipair_fanout(a)?;
         }
         if face == View::Rear && a.show_rear_links {
             for (pair, center) in a.rear_badges() {
@@ -861,7 +941,7 @@ impl<'a> Surface<'a> {
                 } else {
                     material
                 };
-                if !(opened || input && a.shown_multipair.is_some() && ids == &selected) {
+                if !opened {
                     self.line(
                         &[point(start), point(end)],
                         if signal.is_some() { material } else { color },
@@ -941,6 +1021,19 @@ impl<'a> Surface<'a> {
                 self.hardware_block(a, face, u, accent)?;
             }
             if active {
+                let ink = a.placement_flash.filter(|(unit, _)| *unit == u).map_or(
+                    PICKED,
+                    |(_, until)| {
+                        let light = (until
+                            .saturating_duration_since(std::time::Instant::now())
+                            .as_millis()
+                            .min(200)
+                            * 90
+                            / 200) as u32;
+                        let channel = |shift: u32| (((PICKED >> shift) & 255u32) + light).min(255);
+                        channel(16) << 16 | channel(8) << 8 | channel(0)
+                    },
+                );
                 self.rim(
                     Viewport {
                         x: s.x.round() as i32 - 1,
@@ -948,7 +1041,7 @@ impl<'a> Surface<'a> {
                         width: (end.x - s.x).round() as i32 + 3,
                         height: bh + 3,
                     },
-                    PICKED,
+                    ink,
                 )?;
             }
             if !b.ports_visible(camera) {
@@ -972,9 +1065,9 @@ impl<'a> Surface<'a> {
                     matches!(&a.sel,Selection::Ports(ends) if ends.contains(&pin.end));
                 let range_target = a.range_targets.contains(&pin.end);
                 let pending = a
-                    .insert_y
+                    .y_draft
                     .as_ref()
-                    .is_some_and(|ends| ends.contains(&pin.end))
+                    .is_some_and(|draft| draft.ends.contains(&pin.end))
                     || a.pending.as_ref() == Some(&pin.end)
                     || a.paths.draft_contains(&pin.end)
                     || matches!(&a.drag, Some(Drag::Plug { from, .. }) if from == &pin.end);
@@ -1359,20 +1452,256 @@ impl<'a> Surface<'a> {
         self.c.flush()?;
         Ok(())
     }
+    fn updates(&self, a: &App) -> Result<()> {
+        use crate::locale::text as tr;
+        let area = crate::app::Updates::bounds(a.width, a.height);
+        self.rect(area.x, area.y, area.width, area.height, DARK)?;
+        self.rim(area, RIM)?;
+        self.rect(area.x + 1, area.y + 1, area.width - 2, 22, PANEL)?;
+        self.text(
+            area.x + 9,
+            area.y + 16,
+            TEAL,
+            &tr("ui.updates", "MISES À JOUR"),
+        )?;
+        self.text(
+            area.right() - 63,
+            area.y + 16,
+            WHITE,
+            &tr("ui.close", "Fermer"),
+        )?;
+        if let Some(description) = a.updates.description() {
+            let width = ((area.width - 22) / 6).max(1) as usize;
+            let mut rows = description.lines().flat_map(|line| word_wrap(line, width));
+            for (i, line) in rows.by_ref().take(11).enumerate() {
+                self.text_fit(
+                    area.x + 9,
+                    area.y + 42 + i as i32 * 14,
+                    area.width - 18,
+                    WHITE,
+                    &line,
+                )?;
+            }
+        }
+        self.text_fit(
+            area.x + 9,
+            area.bottom() - 42,
+            area.width - 18,
+            TEAL,
+            &a.updates.message,
+        )?;
+        let caption = if a.updates.can_install() {
+            tr("ui.update_install", "Installer la mise à jour")
+        } else {
+            tr("ui.update_check", "Vérifier")
+        };
+        let at = area.right() - 204;
+        self.rect(
+            at,
+            area.bottom() - 31,
+            194,
+            23,
+            if a.updates.pending() {
+                PANEL
+            } else {
+                TEAL_DARK
+            },
+        )?;
+        self.text_fit(
+            at + 6,
+            area.bottom() - 15,
+            182,
+            if a.updates.pending() { MUTED } else { WHITE },
+            &caption,
+        )
+    }
+
+    fn text_input(
+        &self,
+        x: i32,
+        baseline: i32,
+        width: i32,
+        rows: usize,
+        input: &crate::text_input::TextInput,
+    ) -> Result<()> {
+        use crate::text_input::{CELL, LINE};
+        let columns = (width / CELL).max(1) as usize;
+        let selection = input.selection();
+        for (index, range) in input.visible_rows(columns, rows).into_iter().enumerate() {
+            let at = baseline + index as i32 * LINE;
+            let start = selection.start.max(range.start);
+            let end = selection.end.min(range.end);
+            if start < end {
+                let offset = input.value[range.start..start].chars().count() as i32 * CELL;
+                let width = input.value[start..end].chars().count() as i32 * CELL;
+                self.rect(x + offset, at - 9, width, 11, SELECTED)?;
+            }
+            self.text_fit(x, at, width, WHITE, &input.value[range])?;
+        }
+        Ok(())
+    }
+
+    fn shared_caret(&self, a: &App) -> Option<(i32, i32)> {
+        use crate::text_input::{CELL, LINE};
+        let (input, x, baseline, width, height) = if let Some(dialog) = &a.files.dialog {
+            if !dialog.captures_text() || dialog.browser.is_some() {
+                return None;
+            }
+            let area = crate::app::FileDialog::input_area(
+                dialog.bounds(a.width, a.height),
+                dialog.editing_name,
+            );
+            (
+                if dialog.editing_name {
+                    &dialog.filename
+                } else {
+                    &dialog.input
+                },
+                area.x + 6,
+                area.y + 16,
+                area.width - 12,
+                1,
+            )
+        } else if let Some(dialog) = &a.connect_to {
+            let b = crate::app::ConnectTo::bounds(a.width, a.height);
+            (&dialog.input, b.x + 13, b.y + 47, b.width - 26, 1)
+        } else if let Some(catalog) = a.catalog.as_ref().filter(|catalog| catalog.searching) {
+            (
+                &catalog.query,
+                22,
+                71,
+                crate::catalog::catalog_split(a.width) - 170,
+                1,
+            )
+        } else if let Some(state) = a.matrix.as_ref().filter(|matrix| matrix.filtering) {
+            let at = state.search_area(&a.matrix_grid(), &a.doc);
+            (&state.filter, at.x + 6, at.y + 16, at.width - 12, 1)
+        } else if let Some(editor) = a.shortcuts.as_ref().filter(|editor| editor.searching()) {
+            let at = crate::app::ShortcutLayout::new(a.width, a.height).search;
+            (&editor.filter, at.x + 6, at.y + 16, at.width - 12, 1)
+        } else if let Some((dialog, input)) = a
+            .bay_dialog
+            .as_ref()
+            .and_then(|dialog| Some((dialog, dialog.text.as_ref()?)))
+        {
+            let at = dialog.text_area(&crate::app::BayPanel::new(a.width, a.height))?;
+            (input, at.x, at.y + 9, at.width, 1)
+        } else if let Some(name) = &a.paths.rename {
+            let at = a.path_name_area();
+            (name, at.x, at.y + 9, at.width, 1)
+        } else if let Some(name) = a.presets.as_ref().and_then(|state| state.name.as_ref()) {
+            let at = a.preset_name_area();
+            (name, at.x, at.y + 9, at.width, 1)
+        } else if a.parc_search {
+            let at = a.parc_search_area();
+            (&a.parc_filter, at.x, at.y + 9, at.width, 1)
+        } else if let Some((_, input)) = &a.frame_name {
+            let at = a.frame_field_area()?;
+            (input, at.x, at.y + 9, at.width, 1)
+        } else if let Some(ed) = a
+            .multipair_panel
+            .as_ref()
+            .and_then(|state| state.editor.as_ref())
+            .filter(|ed| ed.field.is_some())
+        {
+            let field = ed.field.unwrap();
+            let panel = crate::app::TablePanel::new(a.width, a.height, crate::app::MULTIPAIR_WIDTH);
+            let area = crate::app::MultPanel::text_area(&panel, field);
+            (&ed.fields[field], area.x, area.y + 9, area.width, 1)
+        } else if let Some(ed) = a.editor.as_ref().filter(|ed| ed.field.is_some()) {
+            let at = ed.field_area(a.width, a.height);
+            (&ed.input, at.x, at.y + 9, at.width, 1)
+        } else if let Some(ed) = &a.label_editor {
+            let area = crate::app::LabelPanel::new(a.width, a.height).fields[ed.field];
+            (
+                &ed.values[ed.field],
+                area.x + 6,
+                area.y + 15,
+                area.width - 12,
+                1,
+            )
+        } else if let Some((state, form)) = a
+            .inventory
+            .as_ref()
+            .and_then(|state| Some((state, state.stock.as_ref()?)))
+        {
+            let area = form.editor_area(&crate::app::inventory_table(a.width, a.height), state);
+            (
+                match form.field {
+                    0 => &form.length,
+                    1 => &form.quantity,
+                    _ => &form.lanes,
+                },
+                area.x,
+                area.y + 9,
+                area.width,
+                1,
+            )
+        } else if let Some(ed) = &a.cable_props {
+            use crate::cable_props::{CableProps, Property};
+            let area = CableProps::area(CableProps::bounds(a.width, a.height), ed.field);
+            (
+                if ed.field == Property::Length {
+                    &ed.length
+                } else {
+                    &ed.group
+                },
+                area.x + 6,
+                area.y + 15,
+                area.width - 12,
+                1,
+            )
+        } else if let Some(d) = &a.preferences_dialog {
+            let bounds = crate::app::PreferencesDialog::bounds(a.width, a.height);
+            if d.field == 4 {
+                (&d.hex, bounds.x + 124, bounds.y + 198, 60, 1)
+            } else {
+                let area = crate::app::PreferencesDialog::lengths(bounds)[d.field];
+                (
+                    &d.lengths[d.field],
+                    area.x + 4,
+                    area.y + 15,
+                    area.width - 8,
+                    1,
+                )
+            }
+        } else {
+            let (field, input) = a.studio_edit.as_ref()?;
+            let area = a.studio_field(*field);
+            (
+                input,
+                area.x + 4,
+                area.y + 20,
+                area.width - 8,
+                ((area.height - 11) / LINE).max(1) as usize,
+            )
+        };
+        if width < CELL {
+            return None;
+        }
+        let columns = (width / CELL).max(1) as usize;
+        let rows = input.visible_rows(columns, height);
+        let cursor = input.cursor();
+        let row = rows
+            .iter()
+            .rposition(|r| (r.start..=r.end).contains(&cursor))?;
+        let col = input.value[rows[row].start..cursor].chars().count() as i32;
+        Some((
+            x + (col * CELL).min((width - CELL).max(0)),
+            baseline + row as i32 * LINE - 9,
+        ))
+    }
+
     pub fn toggle_address_caret(&self, a: &App) -> Result<()> {
         self.address_caret(a, !self.caret_ink.get())
     }
 
     pub fn address_caret(&self, a: &App, on: bool) -> Result<()> {
-        let Some(dialog) = &a.connect_to else {
+        let Some((x, y)) = self.shared_caret(a) else {
             return Ok(());
         };
+        let (width, height) = (5, 11);
         self.caret_ink.set(on);
-        let b = crate::app::ConnectTo::bounds(a.width, a.height);
-        let advance = i32::from(MAIN_CELL);
-        let (_, cursor) = dialog.text_window(((b.width - 26).max(advance) / advance) as usize);
-        let x = (b.x + 13 + cursor as i32 * advance).min(b.right() - 9);
-        let y = b.y + 49;
         if on {
             self.c.poly_fill_rectangle(
                 self.win,
@@ -1380,8 +1709,8 @@ impl<'a> Surface<'a> {
                 &[Rectangle {
                     x: x as i16,
                     y: y as i16,
-                    width: 4,
-                    height: 1,
+                    width,
+                    height,
                 }],
             )?;
         } else {
@@ -1393,8 +1722,8 @@ impl<'a> Surface<'a> {
                 y as i16,
                 x as i16,
                 y as i16,
-                4,
-                1,
+                width,
+                height,
             )?;
         }
         self.c.flush()?;
@@ -1420,16 +1749,9 @@ impl<'a> Surface<'a> {
         };
         self.text_fit(b.x + 8, b.y + 16, b.width - 88, TEAL, &title)?;
         self.text(b.right() - 60, b.y + 16, MUTED, "Annuler")?;
-        self.rect(
-            b.x + 8,
-            b.y + 31,
-            b.width - 16,
-            23,
-            if dialog.replace_text { SELECTED } else { PANEL },
-        )?;
+        self.rect(b.x + 8, b.y + 31, b.width - 16, 23, PANEL)?;
         let room = b.width - 26;
-        let (shown, _) = dialog.text_window((room.max(6) / 6) as usize);
-        self.text_fit(b.x + 13, b.y + 47, room, WHITE, shown)?;
+        self.text_input(b.x + 13, b.y + 47, room, 1, &dialog.input)?;
         self.text_fit(
             b.x + 8,
             b.y + 70,
@@ -1437,7 +1759,7 @@ impl<'a> Surface<'a> {
             MUTED,
             "Exemple  PB03_T01-06,PB02_B23-24",
         )?;
-        let (color, message, enabled) = if dialog.input.is_empty() {
+        let (color, message, enabled) = if dialog.input.value.is_empty() {
             (MUTED, "Saisir une destination".into(), false)
         } else {
             match dialog.destinations(a) {
@@ -1631,14 +1953,14 @@ impl<'a> Surface<'a> {
             )?;
         }
         self.text(40, 20, WHITE, "WIREBAY")?;
-        for (x, label, menu) in [
-            (104, "Fichier", crate::app::Menu::File),
-            (160, "Edition", crate::app::Menu::Edit),
-            (216, "Module", crate::app::Menu::Module),
-            (270, "Cablage", crate::app::Menu::Cable),
-            (330, "Vue", crate::app::Menu::View),
-            (372, "Simulation", crate::app::Menu::Simulation),
-            (456, "Inventaire", crate::app::Menu::Inventory),
+        for (x, menu) in [
+            (104, crate::app::Menu::File),
+            (160, crate::app::Menu::Edit),
+            (216, crate::app::Menu::Module),
+            (270, crate::app::Menu::Cable),
+            (330, crate::app::Menu::View),
+            (372, crate::app::Menu::Simulation),
+            (456, crate::app::Menu::Inventory),
         ] {
             if a.menu == Some(menu) {
                 self.styled_text(
@@ -1649,23 +1971,43 @@ impl<'a> Surface<'a> {
                         advance: MAIN_CELL,
                         bold: true,
                     },
-                    label,
+                    &menu.label(),
                 )?;
             } else {
-                self.text(x, 20, MUTED, label)?;
+                self.text(x, 20, MUTED, &menu.label())?;
             }
         }
         self.rect(0, MENU_BAR, w, HEADER - MENU_BAR - 2, PANEL)?;
         for (x, width, label, active) in [
-            (8, 76, "+ MODULE", false),
-            (90, 64, "+ PB", false),
-            (160, 72, "REAR", a.view == View::Rear && a.matrix.is_none()),
-            (238, 72, "FRONT", a.view == View::Front),
-            (316, 72, "SPLIT", a.split.is_some() && a.matrix.is_none()),
-            (394, 86, "MATRICE", a.matrix.is_some()),
+            (
+                8,
+                76,
+                crate::locale::text("ui.module_add", "+ MODULE"),
+                false,
+            ),
+            (90, 64, "+ PB".into(), false),
+            (
+                160,
+                72,
+                "REAR".into(),
+                a.view == View::Rear && a.matrix.is_none(),
+            ),
+            (238, 72, "FRONT".into(), a.view == View::Front),
+            (
+                316,
+                72,
+                "SPLIT".into(),
+                a.split.is_some() && a.matrix.is_none(),
+            ),
+            (
+                394,
+                86,
+                crate::locale::text("ui.matrix", "MATRICE"),
+                a.matrix.is_some(),
+            ),
         ] {
             self.rect(x, 31, width, 20, if active { TEAL_DARK } else { DARK })?;
-            self.text(x + 10, 46, if active { TEAL } else { WHITE }, label)?;
+            self.text(x + 10, 46, if active { TEAL } else { WHITE }, &label)?;
         }
         self.text(
             w - 92,
@@ -1683,16 +2025,18 @@ impl<'a> Surface<'a> {
             } else {
                 "PATCHBAYS".into()
             };
-            let title = if a.parc_search || !a.parc_filter.is_empty() {
-                format!(
-                    "/ {}{}",
-                    a.parc_filter,
-                    if a.parc_search { "_" } else { "" }
-                )
+            if a.parc_search || !a.parc_filter.value.is_empty() {
+                let area = a.parc_search_area();
+                self.text_input(area.x, area.y + 9, area.width, 1, &a.parc_filter)?;
             } else {
-                format!("{panel_title}  /")
-            };
-            self.text_fit(12, HEADER + 22, SIDEBAR - 36, TEAL, &title)?;
+                self.text_fit(
+                    12,
+                    HEADER + 22,
+                    SIDEBAR - 36,
+                    TEAL,
+                    &format!("{panel_title}  /"),
+                )?;
+            }
             for (i, row) in a
                 .parc_rows()
                 .into_iter()
@@ -1817,8 +2161,8 @@ impl<'a> Surface<'a> {
                         || a.status.clone(),
                         |signal| {
                             format!(
-                    "Simulation / {} insert(s) indetermines / {} entree(s) sans trajet{}",
-                    signal.unresolved_inserts.len(),
+                    "Simulation / {} Y à brochage ou trajet indéterminé / {} entrée(s) sans trajet{}",
+                    signal.unresolved_inserts.len() + signal.unresolved_distributions.len(),
                     signal.undefined_inputs.len(),
                     if signal.feedback { " / Boucle potentielle" } else { "" },
                 )
@@ -1900,12 +2244,16 @@ impl<'a> Surface<'a> {
                 DARK,
             )?;
             for (i, &command) in menu_entries(menu).iter().enumerate() {
-                let label = match (command, a.show_connector_icons, a.animate_signal) {
-                    (Command::ToggleConnectorIcons, true, _) => "[x] Icônes de connectique",
-                    (Command::ToggleConnectorIcons, false, _) => "[ ] Icônes de connectique",
-                    (Command::AnimateSignal, _, true) => "[x] Animer les signaux Front",
-                    (Command::AnimateSignal, _, false) => "[ ] Animer les signaux Front",
-                    _ => command.label(),
+                let label = command.label();
+                let checked = match command {
+                    Command::ToggleConnectorIcons => Some(a.show_connector_icons),
+                    Command::AnimateSignal => Some(a.animate_signal),
+                    _ => None,
+                };
+                let label = if let Some(value) = checked {
+                    format!("[{}] {label}", if value { "×" } else { " " }).into()
+                } else {
+                    label
                 };
                 let enabled = a.available(command);
                 let shortcut = a.keymap.chord(command).map(|c| c.label());
@@ -1916,13 +2264,22 @@ impl<'a> Surface<'a> {
                 let sx = shortcut.as_ref().map_or(bounds.right() - 8, |key| {
                     bounds.right() - 8 - key.chars().count() as i32 * 6
                 });
-                self.text_fit(
-                    bounds.x + 8,
-                    y + 13,
-                    sx - bounds.x - 22,
-                    if enabled { WHITE } else { RIM },
-                    label,
-                )?;
+                let room = sx - bounds.x - 22;
+                let ink = if enabled { WHITE } else { RIM };
+                if label.chars().count() as i32 * i32::from(MAIN_CELL) <= room {
+                    self.text(bounds.x + 8, y + 13, ink, &label)?;
+                } else {
+                    let columns = (room / i32::from(SMALL_CELL)).max(1) as usize;
+                    for (line, text) in word_wrap(&label, columns).into_iter().take(2).enumerate() {
+                        self.raster_text(
+                            bounds.x + 8,
+                            y + 8 + line as i32 * 8,
+                            ink,
+                            SMALL_CELL,
+                            &text,
+                        )?;
+                    }
+                }
                 if let Some(chord) = shortcut {
                     self.text(sx, y + 13, if enabled { MUTED } else { RIM }, &chord)?;
                 }
@@ -1947,7 +2304,7 @@ impl<'a> Surface<'a> {
                     bounds.y + CABLE_MENU_TOP + 13 + i as i32 * MENU_ROW,
                     bounds.width - 16,
                     WHITE,
-                    &format!("Longueur  {mm} mm"),
+                    &format!("Longueur  {}", wirebay::document::inventory::metres(mm)),
                 )?;
             }
             for (i, command) in a.cable_menu_actions().enumerate() {
@@ -1957,13 +2314,15 @@ impl<'a> Surface<'a> {
                     bounds.y + CABLE_MENU_TOP + 13 + (i + lengths.len()) as i32 * MENU_ROW,
                     bounds.width - 16,
                     if a.available(command) { WHITE } else { RIM },
-                    label,
+                    &label,
                 )?;
             }
         }
         if let Some(context) = a.context_menu {
-            self.rect(context.x, context.y, 282, 188, RIM)?;
-            self.rect(context.x + 2, context.y + 2, 278, 184, DARK)?;
+            let is_bay = a.doc.is_bay(context.unit);
+            let height = if is_bay { 208 } else { 188 };
+            self.rect(context.x, context.y, 282, height, RIM)?;
+            self.rect(context.x + 2, context.y + 2, 278, height - 4, DARK)?;
             for (index, color) in a.preferences.devices.iter().enumerate() {
                 let x = context.x + 8 + index as i32 * 22;
                 let selected = a.module_color_index(context.unit) == index;
@@ -1976,31 +2335,25 @@ impl<'a> Surface<'a> {
                 )?;
                 self.rect(x + 2, context.y + 10, 14, 14, *color)?;
             }
-            for (index, label) in [
-                "Editer ce module...",
-                "Configurer le routage interne...",
-                "Renommer l'instance",
-                "Pivoter 90 degres",
-                "Dupliquer",
-                "Enregistrer comme nouveau modele",
-                "Supprimer du studio",
-            ]
-            .iter()
-            .enumerate()
+            for (index, &command) in App::MODULE_ACTIONS
+                .iter()
+                .take(if is_bay { 8 } else { 7 })
+                .enumerate()
             {
                 let y = context.y + 52 + index as i32 * 20;
                 if index == 6 {
                     self.rect(context.x + 6, y - 14, 270, 1, RIM)?;
                 }
-                self.text(
+                self.text_fit(
                     context.x + 10,
                     y,
+                    262,
                     if a.available(App::MODULE_ACTIONS[index]) {
                         MUTED
                     } else {
                         RIM
                     },
-                    label,
+                    &command.label(),
                 )?;
             }
         }

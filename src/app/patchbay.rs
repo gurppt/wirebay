@@ -1,6 +1,7 @@
 use super::App;
+use crate::text_input::{TextField, TextInput};
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, CTRL, ENTER, ESC, SHIFT},
     document::{
         bay::{pair_number, BayConfig},
         End, NormalMode, PatchColor, PatchLabelOverride,
@@ -10,11 +11,13 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-pub const BAY_MODES: [Option<NormalMode>; 4] = [
-    Some(NormalMode::HalfNormal),
-    Some(NormalMode::Normal),
-    Some(NormalMode::Thru),
-    None,
+const MODE_KEYS: [(u8, Option<NormalMode>); 6] = [
+    (b'h', Some(NormalMode::HalfNormal)),
+    (b'n', Some(NormalMode::Normal)),
+    (b't', Some(NormalMode::Thru)),
+    (b'p', Some(NormalMode::Parallel)),
+    (b's', Some(NormalMode::RearSplit)),
+    (b'u', None),
 ];
 pub const BAY_FIELDS: [&str; 5] = [
     "Nom de l’instance",
@@ -37,7 +40,7 @@ pub struct BayDialog {
     pub pairs: String,
     pub tab: BayTab,
     pub field: usize,
-    pub replace: bool,
+    pub(crate) text: Option<TextInput>,
     pub error: String,
     pub horizontal: bool,
     pub color: Option<usize>,
@@ -125,8 +128,8 @@ impl BayPanel {
         self.area(8 + index as i32 * w, 83, w - 3, 54)
     }
 
-    pub fn mode_buttons(&self) -> [Viewport; 4] {
-        let w = (self.b.width - 25) / 4;
+    pub fn mode_buttons(&self) -> [Viewport; 5] {
+        let w = (self.b.width - 28) / 5;
         std::array::from_fn(|i| self.area(8 + i as i32 * (w + 3), 164, w, 23))
     }
 
@@ -180,6 +183,67 @@ impl BayDialog {
         ]
     }
 
+    pub(crate) fn text_area(&self, panel: &BayPanel) -> Option<Viewport> {
+        let area = if self.save_name.is_some() {
+            let at = panel.preview();
+            Viewport {
+                y: at.y + 29 + if self.tab == BayTab::Labels { 32 } else { 0 },
+                height: 24,
+                ..at
+            }
+        } else {
+            match self.tab {
+                BayTab::Definition => panel.fields()[self.field],
+                BayTab::Labels => panel.label_fields()[self.field],
+                BayTab::Normalize => return None,
+            }
+        };
+        Some(Viewport {
+            x: area.x + 7,
+            y: area.y + 6,
+            width: area.width - 14,
+            height: 14,
+        })
+    }
+
+    fn text_for(&self, fallback: &PatchLabelOverride) -> String {
+        if let Some(name) = &self.save_name {
+            name.clone()
+        } else if self.tab == BayTab::Labels {
+            if self.field == 0 {
+                fallback.label.clone()
+            } else {
+                fallback.group.clone()
+            }
+        } else {
+            self.fields()[self.field].into()
+        }
+    }
+
+    fn store_text(&mut self, fallback: PatchLabelOverride) {
+        let Some(text) = &self.text else { return };
+        let value = text.value.clone();
+        let target = if let Some(name) = &mut self.save_name {
+            name
+        } else if self.tab == BayTab::Labels {
+            let label = self.config.labels.entry(self.socket()).or_insert(fallback);
+            if self.field == 0 {
+                &mut label.label
+            } else {
+                &mut label.group
+            }
+        } else {
+            match self.field {
+                0 => &mut self.config.name,
+                1 => &mut self.config.alias,
+                2 => &mut self.config.manufacturer,
+                3 => &mut self.config.model,
+                _ => &mut self.pairs,
+            }
+        };
+        *target = value;
+    }
+
     fn resize_draft(&mut self, capacity: usize) {
         let pairs = self.pairs();
         if pairs > self.config.modes.len() {
@@ -207,7 +271,13 @@ impl BayDialog {
         self.offset = self
             .offset
             .clamp(self.cursor.saturating_sub(capacity - 1), self.cursor);
-        self.replace = true;
+        self.text = None;
+    }
+
+    pub(crate) fn modes(&self) -> impl Iterator<Item = (u8, Option<NormalMode>)> + '_ {
+        MODE_KEYS.into_iter().filter(|&(_, mode)| {
+            mode.is_none_or(|m| self.config.wiring.normal_modes().contains(&m))
+        })
     }
 
     fn set_mode(&mut self, mode: Option<NormalMode>) {
@@ -282,7 +352,7 @@ impl App {
             config,
             tab: BayTab::Definition,
             field: if unit.is_some() { 0 } else { 4 },
-            replace: true,
+            text: None,
             error: String::new(),
             horizontal,
             color,
@@ -355,8 +425,18 @@ impl App {
         });
         match result {
             Ok(Some(unit)) => {
-                self.bay_dialog = None;
-                self.focus(unit);
+                if self
+                    .bay_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.unit.is_none())
+                {
+                    self.bay_dialog = None;
+                } else if let Some(dialog) = &mut self.bay_dialog {
+                    dialog.config = self.doc.bay_config(unit).unwrap();
+                    dialog.text = None;
+                    dialog.error = "Patchbay mise à jour".into();
+                }
+                self.select_unit(unit);
                 self.status = format!(
                     "{} / {} paires / {}",
                     self.doc.name(unit),
@@ -367,6 +447,7 @@ impl App {
             Ok(None) => {
                 let dialog = self.bay_dialog.as_mut().unwrap();
                 dialog.save_name = None;
+                dialog.text = None;
                 dialog.error = "Modèle disponible dans la bibliothèque".into();
             }
             Err(error) => self.bay_dialog.as_mut().unwrap().error = error,
@@ -383,7 +464,7 @@ impl App {
                     .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { ' ' })
                     .collect(),
             );
-            dialog.replace = true;
+            dialog.text = None;
         }
     }
 
@@ -426,6 +507,8 @@ impl App {
         if key == ESC {
             if dialog.save_name.take().is_none() {
                 self.bay_dialog = None;
+            } else {
+                dialog.text = None;
             }
             return;
         }
@@ -441,11 +524,21 @@ impl App {
                     (BayTab::Normalize, false) | (BayTab::Definition, true) => BayTab::Labels,
                     _ => BayTab::Definition,
                 };
+                if dialog.tab == BayTab::Normalize && !dialog.config.wiring.switched() {
+                    dialog.tab = if shift {
+                        BayTab::Definition
+                    } else {
+                        BayTab::Labels
+                    };
+                }
                 dialog.field = 0;
-                dialog.replace = true;
+                dialog.text = None;
                 return;
             }
-            if dialog.tab != BayTab::Definition && matches!(key, 0xff51 | 0xff53) {
+            if dialog.tab != BayTab::Definition
+                && dialog.text.is_none()
+                && matches!(key, 0xff51 | 0xff53)
+            {
                 dialog.select(
                     dialog
                         .cursor
@@ -459,8 +552,11 @@ impl App {
             if dialog.tab == BayTab::Normalize {
                 if ctrl && key == 0x61 {
                     dialog.selected = (0..dialog.pairs()).collect();
-                } else if let Some(index) = b"hntu".iter().position(|&b| u32::from(b) == key) {
-                    dialog.set_mode(BAY_MODES[index]);
+                } else {
+                    let chosen = dialog.modes().find(|&(bound, _)| u32::from(bound) == key);
+                    if let Some((_, mode)) = chosen {
+                        dialog.set_mode(mode);
+                    }
                 }
                 return;
             }
@@ -471,54 +567,52 @@ impl App {
                     2
                 };
                 dialog.field = (dialog.field + if shift { fields - 1 } else { 1 }) % fields;
-                dialog.replace = true;
+                dialog.text = None;
                 return;
             }
         }
-        if ctrl && key == 0x61 {
-            dialog.replace = true;
-            return;
+        let fallback = fallback.unwrap();
+        if dialog.text.is_none() {
+            let base = dialog.text_for(&fallback);
+            let mut field = TextInput::new(base, 80, false);
+            field.select_all();
+            dialog.text = Some(field);
         }
-        let ch = character(sym);
-        if key != 0xff08 && (ctrl || ch.is_none()) {
-            return;
+        let text = dialog.text.as_mut().unwrap();
+        let old = text.value.clone();
+        if text.key(chord, sym) && old != text.value {
+            dialog.store_text(fallback);
+            dialog.resize_draft(capacity);
+            dialog.error.clear();
         }
-        let input = if let Some(name) = &mut dialog.save_name {
-            name
-        } else if dialog.tab == BayTab::Labels {
-            let label = dialog
-                .config
-                .labels
-                .entry(dialog.socket())
-                .or_insert_with(|| fallback.unwrap());
-            if dialog.field == 0 {
-                &mut label.label
-            } else {
-                &mut label.group
-            }
-        } else {
-            match dialog.field {
-                0 => &mut dialog.config.name,
-                1 => &mut dialog.config.alias,
-                2 => &mut dialog.config.manufacturer,
-                3 => &mut dialog.config.model,
-                _ => &mut dialog.pairs,
-            }
+    }
+
+    pub(crate) fn refresh_bay_text(&mut self) {
+        let Some(dialog) = &self.bay_dialog else {
+            return;
         };
-        if std::mem::take(&mut dialog.replace) {
-            input.clear();
-        }
-        if key == 0xff08 {
-            input.pop();
-        } else if let Some(ch) = ch.filter(|ch| {
-            dialog.tab != BayTab::Definition || dialog.field != 4 || ch.is_ascii_digit()
-        }) {
-            if input.chars().count() < 80 {
-                input.push(ch);
-            }
-        }
+        let fallback = self.bay_label(dialog);
+        let capacity = BayPanel::new(self.width, self.height).visible_pairs();
+        let dialog = self.bay_dialog.as_mut().unwrap();
+        dialog.store_text(fallback);
         dialog.resize_draft(capacity);
         dialog.error.clear();
+    }
+
+    fn begin_bay_text(
+        &mut self,
+        fallback: PatchLabelOverride,
+        panel: &BayPanel,
+        at: P,
+        extend: bool,
+    ) {
+        let dialog = self.bay_dialog.as_mut().unwrap();
+        if dialog.text.is_none() {
+            dialog.text = Some(TextInput::new(dialog.text_for(&fallback), 80, false));
+        }
+        if let Some(area) = dialog.text_area(panel) {
+            self.begin_text_selection(TextField::Patchbay, area, at, extend);
+        }
     }
 
     pub(super) fn bay_press(&mut self, button: u8, at: P, shift: bool, ctrl: bool) {
@@ -543,33 +637,71 @@ impl App {
         if cancel.contains(at) || panel.area(panel.b.width - 30, 0, 30, 24).contains(at) {
             if dialog.save_name.take().is_none() {
                 self.bay_dialog = None;
+            } else {
+                dialog.text = None;
             }
         } else if apply.contains(at) {
             let saving = dialog.save_name.is_some();
             self.apply_bay_dialog(saving);
         } else if save.contains(at) {
             self.bay_model_prompt();
+        } else if dialog.save_name.is_some()
+            && dialog
+                .text_area(&panel)
+                .is_some_and(|area| area.contains(at))
+        {
+            self.begin_bay_text(fallback.unwrap(), &panel, at, shift);
         } else if dialog.save_name.is_none() {
             if let Some(tab) = panel.tabs().iter().position(|area| area.contains(at)) {
+                if tab == 1 && !dialog.config.wiring.switched() {
+                    return;
+                }
                 dialog.tab = [BayTab::Definition, BayTab::Normalize, BayTab::Labels][tab];
                 dialog.field = 0;
-                dialog.replace = true;
+                dialog.text = None;
             } else if dialog.tab == BayTab::Definition {
-                if let Some(field) = panel.fields().iter().position(|area| area.contains(at)) {
+                if dialog.unit.is_none()
+                    && dialog.config.model_id.is_empty()
+                    && panel.area(8, 185, 302, 22).contains(at)
+                {
+                    use crate::instance::BayWiring;
+                    dialog.config.wiring = if dialog.config.wiring.switched() {
+                        BayWiring::XlrFeedthrough
+                    } else {
+                        BayWiring::SwitchedTrs
+                    };
+                    dialog.initial = None;
+                    dialog.config.model_id.clear();
+                    dialog.config.modes.fill(None);
+                    dialog
+                        .config
+                        .labels
+                        .retain(|socket, _| !socket.starts_with("rear-bottom-"));
+                    dialog.bottom = false;
+                } else if let Some(field) = panel.fields().iter().position(|area| area.contains(at))
+                {
+                    if dialog.field != field {
+                        dialog.text = None;
+                    }
                     dialog.field = field;
-                    dialog.replace = true;
+                    self.begin_bay_text(fallback.unwrap(), &panel, at, shift);
                 } else if let Some(color) =
                     panel.palette().iter().position(|area| area.contains(at))
                 {
                     dialog.color = Some(color);
                 } else if panel.options()[0].contains(at) {
                     dialog.horizontal = !dialog.horizontal;
-                } else if panel.options()[1].contains(at) {
-                    let index = BAY_MODES
-                        .iter()
-                        .position(|&mode| mode == dialog.initial)
-                        .unwrap();
-                    dialog.initial = BAY_MODES[(index + 1) % BAY_MODES.len()];
+                } else if panel.options()[1].contains(at) && dialog.config.wiring.switched() {
+                    let next = if let Some(current) = dialog.initial {
+                        dialog
+                            .modes()
+                            .skip_while(|&(_, m)| m != Some(current))
+                            .nth(1)
+                    } else {
+                        dialog.modes().next()
+                    }
+                    .and_then(|(_, mode)| mode);
+                    dialog.initial = next;
                     if dialog.unit.is_none() {
                         dialog.config.modes.fill(dialog.initial);
                     }
@@ -586,20 +718,27 @@ impl App {
                     .iter()
                     .position(|area| area.contains(at))
                 {
-                    dialog.set_mode(BAY_MODES[index]);
+                    let mode = dialog.modes().nth(index);
+                    if let Some((_, mode)) = mode {
+                        dialog.set_mode(mode);
+                    }
                 }
             } else if let Some(index) = panel
                 .label_fields()
                 .iter()
                 .position(|area| area.contains(at))
             {
+                if dialog.field != index {
+                    dialog.text = None;
+                }
                 dialog.field = index;
-                dialog.replace = true;
+                self.begin_bay_text(fallback.unwrap(), &panel, at, shift);
             } else if panel.area(8, 54, 118, 24).contains(at) {
-                dialog.bottom = !dialog.bottom;
-                dialog.replace = true;
+                dialog.bottom = dialog.config.wiring.switched() && !dialog.bottom;
+                dialog.text = None;
             } else if panel.area(8, 227, 98, 22).contains(at) {
                 dialog.config.labels.remove(&dialog.socket());
+                dialog.text = None;
             } else if let Some(index) =
                 (0..4).find(|&i| panel.area(120 + i * 31, 227, 26, 22).contains(at))
             {
@@ -629,6 +768,8 @@ mod tests {
         let panel = BayPanel::new(app.width, app.height);
         let hit = |r: Viewport| p(f64::from(r.x + 5), f64::from(r.y + 5));
         app.press(1, hit(panel.fields()[1]), false, false);
+        app.release();
+        app.bay_key(Chord::new(b'a'.into(), CTRL), b'a'.into());
         for ch in b"FX01" {
             app.bay_key(Chord::new(u32::from(*ch), 0), u32::from(*ch));
         }
@@ -638,7 +779,8 @@ mod tests {
         app.press(1, hit(panel.pair_cell(3)), true, false);
         app.press(1, hit(panel.mode_buttons()[0]), false, false);
         app.press(1, hit(panel.footer()[2]), false, false);
-        assert!(app.bay_dialog.is_none());
+        assert!(app.bay_dialog.is_some());
+        app.bay_key(Chord::new(ESC, 0), ESC);
         assert_eq!(app.doc.alias(id), "FX01");
         assert!(!app.layout.blocks[&id].horizontal);
         assert!(app.front_layout.blocks[&id].horizontal);

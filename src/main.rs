@@ -1,15 +1,18 @@
 mod app;
 mod cable_props;
 mod catalog;
+mod clipboard;
 mod commands;
 mod editing;
 mod editor;
 mod editor_ports;
 mod layout;
 mod library;
+mod locale;
 mod relations;
 mod render;
 mod selection;
+mod text_input;
 
 use app::App;
 use commands::{Chord, ALT, CTRL, SHIFT, SUPER};
@@ -26,6 +29,18 @@ use x11rb::{
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
+
+fn report_frames(label: &str, times: &mut [Duration]) {
+    times.sort_unstable();
+    let millis = |at: usize| times[at].as_secs_f64() * 1000.;
+    let n = times.len();
+    println!(
+        "{label} / {n} images synchronisées / p50 {:.3} ms / p95 {:.3} ms / max {:.3} ms",
+        millis(n / 2),
+        millis((n * 95).div_ceil(100) - 1),
+        millis(n - 1)
+    );
+}
 
 fn keys(c: &RustConnection) -> Result<GetKeyboardMappingReply> {
     let setup = c.setup();
@@ -124,6 +139,18 @@ fn trace_input(event: &str) {
 fn main() -> Result<()> {
     let started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version") {
+        println!("wirebay {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if let Some(index) = args.iter().position(|arg| arg == "--validate-locale") {
+        let path = args
+            .get(index + 1)
+            .ok_or("Usage : --validate-locale FICHIER")?;
+        let source = std::fs::read_to_string(path)?;
+        println!("{} messages", locale::validate(&source)?);
+        return Ok(());
+    }
     let bench = args.iter().any(|arg| arg == "--bench-view");
     let opened = if let Some(index) = args.iter().position(|arg| arg == "--open") {
         let path = PathBuf::from(args.get(index + 1).ok_or("Usage : --open CHEMIN")?);
@@ -216,6 +243,7 @@ fn main() -> Result<()> {
         }
         app.load_shortcuts();
         app.load_preferences();
+        app.load_file_directories();
     }
     let mut surface = Surface::new(&c, win, screen, w, h)?;
     c.map_window(win)?;
@@ -236,6 +264,7 @@ fn main() -> Result<()> {
             "rear",
             "rear-focus",
             "rear-expanded",
+            "rear-all",
             "front",
             "split",
             "matrix",
@@ -255,13 +284,15 @@ fn main() -> Result<()> {
                         app.toggle_relation(pair);
                     }
                 }
+                "rear-all" => app.open_relations = app.rear_links.keys().copied().collect(),
                 "matrix" => app.press(1, p(426., 44.), false, false),
                 "front" => app.press(1, p(265., 44.), false, false),
                 "split" => app.press(1, p(350., 44.), false, false),
                 _ => (),
             }
-            let start = std::time::Instant::now();
+            let mut timings = Vec::with_capacity(120);
             for n in 0..120 {
+                let start = Instant::now();
                 if mode == "matrix" {
                     app.press(if n % 2 == 0 { 5 } else { 4 }, p(480., 245.), false, false);
                 } else {
@@ -274,11 +305,9 @@ fn main() -> Result<()> {
                 }
                 surface.draw(&app)?;
                 c.get_input_focus()?.reply()?;
+                timings.push(start.elapsed());
             }
-            println!(
-                "view={mode} 120 redraws incl. X11 sync: {:.3} ms/frame",
-                start.elapsed().as_secs_f64() * 1000. / 120.
-            );
+            report_frames(mode, &mut timings);
         }
         app.open_relations.clear();
         let Some(unit) = focus else {
@@ -286,31 +315,71 @@ fn main() -> Result<()> {
         };
         app.press(1, p(175., 44.), false, false);
         app.overview();
-        let start = std::time::Instant::now();
+        let mut timings = Vec::with_capacity(120);
         for n in 0..120 {
+            let start = Instant::now();
             let block = app.layout.blocks.get_mut(&unit).unwrap();
             block.pos.x += if n % 2 == 0 { 8. } else { -8. };
             surface.draw(&app)?;
             c.get_input_focus()?.reply()?;
+            timings.push(start.elapsed());
         }
-        println!(
-            "global module drag incl. X11 sync: {:.3} ms/frame",
-            start.elapsed().as_secs_f64() * 1000. / 120.
-        );
+        report_frames("déplacement global", &mut timings);
         return Ok(());
     }
+    app.maybe_check_updates();
+    let mut clipboard = clipboard::Clipboard::new(&c)?;
     let mut pointer = Pointer::default();
     let mut visible = true;
     let mut next_frame = Instant::now();
+    let has_caret = |a: &App| {
+        a.connect_to.is_some()
+            || a.preferences_dialog.is_some()
+            || a.studio_edit.is_some()
+            || a.cable_props.is_some()
+            || a.editor.as_ref().is_some_and(|ed| ed.field.is_some())
+            || a.label_editor.is_some()
+            || a.multipair_panel
+                .as_ref()
+                .and_then(|state| state.editor.as_ref())
+                .is_some_and(|ed| ed.field.is_some())
+            || a.paths.rename.is_some()
+            || a.bay_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.text.is_some())
+            || a.presets.as_ref().is_some_and(|state| state.name.is_some())
+            || a.frame_name.is_some()
+            || a.parc_search
+            || a.inventory
+                .as_ref()
+                .is_some_and(|state| state.stock.is_some())
+            || a.catalog.as_ref().is_some_and(|cat| cat.searching)
+            || a.matrix.as_ref().is_some_and(|matrix| matrix.filtering)
+            || a.shortcuts
+                .as_ref()
+                .is_some_and(|editor| editor.searching())
+            || a.files
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.captures_text() && d.browser.is_none())
+    };
     let mut caret = None;
     let mut focused = true;
     loop {
         let deadline = [
+            (visible && app.placement_flash.is_some()).then_some(next_frame),
+            app.placement_flash.map(|(_, until)| until),
+            app.updates
+                .pending()
+                .then(|| Instant::now() + Duration::from_millis(240)),
             (visible && (app.animation_visible() || app.ribbon_transition.is_some()))
                 .then_some(next_frame),
             app.ribbon_transition.as_ref().map(|t| t.expires),
             app.flash.as_ref().map(|flash| flash.expires),
-            caret.filter(|_| cfg!(unix) && focused && visible && app.connect_to.is_some()),
+            app.shortcuts
+                .as_ref()
+                .and_then(|editor| editor.feedback.map(|(_, until)| until)),
+            caret.filter(|_| cfg!(unix) && focused && visible && has_caret(&app)),
         ]
         .into_iter()
         .flatten()
@@ -437,8 +506,43 @@ fn main() -> Result<()> {
                         | (u8::from(e.state.contains(KeyButMask::CONTROL)) * CTRL)
                         | (u8::from(e.state.contains(KeyButMask::MOD1)) * ALT)
                         | (u8::from(e.state.contains(KeyButMask::MOD4)) * SUPER);
-                    app.dispatch_key(Chord::from_event(base, sym, modifiers), sym);
+                    let chord = Chord::from_event(base, sym, modifiers);
+                    let clipboard_key =
+                        chord.modifiers() == CTRL && matches!(chord.key(), 0x63 | 0x76 | 0x78);
+                    if let Some((field, input)) =
+                        clipboard_key.then(|| app.clipboard_input()).flatten()
+                    {
+                        if chord.key() == 0x76 {
+                            clipboard.paste(&c, win, e.time, field)?;
+                        } else {
+                            let selection = input.selection();
+                            if !selection.is_empty() {
+                                clipboard.copy(&c, win, e.time, &input.value[selection])?;
+                                if chord.key() == 0x78 {
+                                    input.insert("");
+                                    app.clipboard_edited(field);
+                                }
+                            }
+                        }
+                    } else {
+                        app.dispatch_key(chord, sym);
+                    }
                     dirty = true;
+                }
+                Event::SelectionRequest(e) => {
+                    clipboard.request(&c, e)?;
+                    c.flush()?;
+                }
+                Event::SelectionNotify(e) => {
+                    if let Some(((field, text), (current, input))) =
+                        clipboard.receive(&c, e)?.zip(app.clipboard_input())
+                    {
+                        if field == current {
+                            input.insert(&text);
+                            app.clipboard_edited(field);
+                            dirty = true;
+                        }
+                    }
                 }
                 Event::ClientMessage(e)
                     if e.type_ == protocols && e.data.as_data32()[0] == close =>
@@ -458,9 +562,13 @@ fn main() -> Result<()> {
         if let Some(pos) = last_motion {
             dirty |= app.motion(pos);
         }
+        dirty |= app.poll_updates();
         let now = Instant::now();
         let animate_signal = visible && app.animation_visible();
-        if visible && (animate_signal || app.ribbon_transition.is_some()) && now >= next_frame {
+        if visible
+            && (animate_signal || app.ribbon_transition.is_some() || app.placement_flash.is_some())
+            && now >= next_frame
+        {
             if animate_signal {
                 app.signal_frame = app.signal_frame.wrapping_add(1);
             }
@@ -479,7 +587,17 @@ fn main() -> Result<()> {
             app.flash = None;
             dirty |= visible;
         }
-        let wants_caret = app.connect_to.is_some() && focused && visible;
+        if let Some(editor) = app.shortcuts.as_mut() {
+            if editor.feedback.is_some_and(|(_, until)| until <= now) {
+                editor.feedback = None;
+                dirty |= visible;
+            }
+        }
+        if app.placement_flash.is_some_and(|(_, until)| until <= now) {
+            app.placement_flash = None;
+            dirty |= visible;
+        }
+        let wants_caret = has_caret(&app) && focused && visible;
         if dirty {
             surface.draw(&app)?;
             caret = wants_caret.then_some(now + Duration::from_millis(525));

@@ -117,7 +117,8 @@ impl App {
             };
             match cmd {
                 RenameFrame => {
-                    self.frame_name = Some((id, f.name));
+                    self.frame_name =
+                        Some((id, crate::text_input::TextInput::new(f.name, 48, false)));
                     self.dock.tab = super::dock::DockTab::Item;
                     self.dock.open = true;
                     self.update_viewports();
@@ -243,8 +244,45 @@ pub(crate) enum ParcRow {
 }
 
 impl App {
+    pub(crate) fn frame_field_area(&self) -> Option<crate::layout::Viewport> {
+        (self.dock.open && self.dock.tab == super::dock::DockTab::Item).then(|| {
+            let x = self.canvas_area().right() + 9;
+            crate::layout::Viewport {
+                x,
+                y: crate::layout::HEADER + 11,
+                width: self.width - super::dock::RAIL - x - 6,
+                height: 14,
+            }
+        })
+    }
+
+    pub(crate) fn parc_search_area(&self) -> crate::layout::Viewport {
+        crate::layout::Viewport {
+            x: 10,
+            y: crate::layout::HEADER + 13,
+            width: self.left_width() - 22,
+            height: 14,
+        }
+    }
+
+    pub(super) fn commit_frame_name(&mut self) {
+        let Some((id, input)) = self.frame_name.take() else {
+            return;
+        };
+        let name = input.value.trim();
+        if let Some(mut frame) = self
+            .frames
+            .get(&id)
+            .cloned()
+            .filter(|frame| !name.is_empty() && frame.name != name)
+        {
+            frame.name = name.into();
+            self.edit_frame(id, Some(frame));
+        }
+    }
+
     pub(crate) fn parc_rows(&self) -> Vec<ParcRow> {
-        let query = self.parc_filter.to_lowercase();
+        let query = self.parc_filter.value.to_lowercase();
         let matches = |id| {
             query.is_empty()
                 || self.doc.name(id).to_lowercase().contains(&query)

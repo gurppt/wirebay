@@ -1,9 +1,10 @@
 use super::{App, Drag, Selection, View};
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, CTRL, ENTER, ESC, SHIFT},
     document::{Document, End},
     instance::UnitId,
     layout::{Viewport, P},
+    text_input::{TextField, TextInput},
 };
 use std::collections::BTreeSet;
 
@@ -29,7 +30,7 @@ pub struct Matrix {
     pub column: usize,
     pub row_offset: usize,
     pub column_offset: usize,
-    pub filter: String,
+    pub(crate) filter: TextInput,
     pub filtering: bool,
     first_row: Option<usize>,
     hover: Option<(usize, usize)>,
@@ -45,12 +46,12 @@ pub struct Grid {
     pub area: Viewport,
     pub rows: usize,
     pub columns: usize,
+    pub label: i32,
+    pub cell_w: i32,
+    pub cell_h: i32,
 }
 
 impl Grid {
-    pub const LABEL: i32 = 156;
-    pub const CELL_W: i32 = 26;
-    pub const CELL_H: i32 = 19;
     pub const TOP: i32 = 56;
     pub const BAY_TAB: i32 = 64;
 
@@ -62,22 +63,46 @@ impl Grid {
         Self::sides_at(bays) + 136
     }
 
-    pub fn new(canvas: Viewport) -> Self {
+    fn new(canvas: Viewport, density: u8, preferred_label: i32, pair_count: usize) -> Self {
         let area = Viewport {
             x: canvas.x + 8,
             y: canvas.y + 8,
             width: (canvas.width - 16).max(0),
             height: (canvas.height - 16).max(0),
         };
+        let label = preferred_label.clamp(78, 260).min((area.width - 22).max(0));
+        let (label, cell_w, cell_h) = match density {
+            0 => (label, 22, 16),
+            1 => (label, 26, 19),
+            2 => (label, 32, 23),
+            _ => {
+                let pairs = pair_count.clamp(1, 24) as i32;
+                let label = label.min((area.width - pairs * 22).max(78));
+                (label, ((area.width - label) / pairs).clamp(22, 32), 17)
+            }
+        };
         Self {
             area,
-            rows: ((area.height - Self::TOP) / Self::CELL_H).max(1) as usize,
-            columns: ((area.width - Self::LABEL) / Self::CELL_W).max(1) as usize,
+            rows: ((area.height - Self::TOP) / cell_h).max(1) as usize,
+            columns: ((area.width - label) / cell_w).max(1) as usize,
+            label,
+            cell_w,
+            cell_h,
         }
     }
 }
 
 impl Matrix {
+    pub(crate) fn search_area(&self, grid: &Grid, doc: &Document) -> Viewport {
+        let start = Grid::search_at(self.bay_tabs(doc).count());
+        Viewport {
+            x: grid.area.x + start,
+            y: grid.area.y,
+            width: (grid.area.width - start - 102).clamp(0, 320),
+            height: 22,
+        }
+    }
+
     pub fn bay(&self, doc: &Document) -> Option<UnitId> {
         self.bay
             .filter(|&unit| doc.is_bay(unit))
@@ -85,7 +110,7 @@ impl Matrix {
     }
 
     pub fn rows(&self, doc: &Document) -> Vec<MatrixRow> {
-        let filter = self.filter.to_lowercase();
+        let filter = self.filter.value.to_lowercase();
         let mut rows = Vec::new();
         for id in doc
             .units()
@@ -113,7 +138,7 @@ impl Matrix {
         rows
     }
 
-    fn reset_rows(&mut self, doc: &Document) {
+    pub(crate) fn reset_rows(&mut self, doc: &Document) {
         self.row = self
             .rows(doc)
             .iter()
@@ -157,10 +182,12 @@ impl Matrix {
 
     pub fn end(&self, doc: &Document, row: usize) -> Option<End> {
         let unit = self.bay(doc)?;
-        (row < doc.patch_pairs(unit)).then(|| {
-            let side = if self.bottom { "bottom" } else { "top" };
-            End::new(unit, format!("rear-{side}-{}", row + 1))
-        })
+        (row < doc.patch_pairs(unit))
+            .then(|| {
+                let side = if self.bottom { "bottom" } else { "top" };
+                End::new(unit, format!("rear-{side}-{}", row + 1))
+            })
+            .filter(|end| doc.socket(end).is_some())
     }
 
     pub fn selected_rows(&self) -> std::ops::RangeInclusive<usize> {
@@ -187,6 +214,24 @@ impl Matrix {
     fn destinations(&self, doc: &Document, column: usize, count: usize) -> Vec<End> {
         (column..column + count)
             .map_while(|col| self.end(doc, col))
+            .collect()
+    }
+
+    pub(crate) fn patch_targets(
+        &self,
+        doc: &Document,
+        column: usize,
+        count: usize,
+        skip: bool,
+    ) -> Vec<End> {
+        if !skip {
+            return self.destinations(doc, column, count);
+        }
+        let cabled = doc.cabled_ports();
+        (column..)
+            .map_while(|col| self.end(doc, col))
+            .filter(|end| !cabled.occupied(end))
+            .take(count)
             .collect()
     }
 
@@ -225,6 +270,9 @@ impl Matrix {
     }
 
     fn set_bay(&mut self, doc: &Document, bay: UnitId) {
+        if !doc.has_normalisation(bay) {
+            self.bottom = false;
+        }
         self.bay = Some(bay);
         self.column = 0;
         self.column_offset = 0;
@@ -250,6 +298,45 @@ impl Matrix {
 }
 
 impl App {
+    pub(crate) fn matrix_grid(&self) -> Grid {
+        let pairs = self
+            .matrix
+            .as_ref()
+            .and_then(|state| state.bay(&self.doc))
+            .map_or(24, |bay| self.doc.patch_pairs(bay));
+        Grid::new(
+            self.canvas_area(),
+            self.preferences.matrix_density,
+            self.preferences.matrix_label_width,
+            pairs,
+        )
+    }
+
+    pub(super) fn change_matrix_density(&mut self, step: i32, fit: bool, label: bool) {
+        if label {
+            self.preferences.matrix_label_width =
+                (self.preferences.matrix_label_width.clamp(78, 260) + step * 12).clamp(78, 260);
+        } else {
+            self.preferences.matrix_density = if fit {
+                3
+            } else {
+                (i32::from(self.preferences.matrix_density.min(2)) + step).clamp(0, 2) as u8
+            };
+        }
+        let grid = self.matrix_grid();
+        if let Some(state) = &mut self.matrix {
+            state.highlight(state.row, state.column, false, &grid, &self.doc);
+        }
+        self.status = format!(
+            "Matrice / {} colonnes visibles / Noms {} px",
+            grid.columns, grid.label
+        );
+        #[cfg(not(test))]
+        if let Err(error) = self.preferences.save() {
+            self.status = format!("Matrice / {error}");
+        }
+    }
+
     pub(super) fn toggle_matrix(&mut self) {
         if self.matrix.take().is_none() {
             self.activate(View::Rear);
@@ -261,20 +348,21 @@ impl App {
     }
 
     pub(super) fn matrix_hover(&mut self, at: P) -> bool {
-        let grid = Grid::new(self.canvas_area());
+        let grid = self.matrix_grid();
         let state = self.matrix.as_mut().unwrap();
-        let x = at.x as i32 - grid.area.x - Grid::LABEL;
+        let x = at.x as i32 - grid.area.x - grid.label;
         let y = at.y as i32 - grid.area.y - Grid::TOP;
         if let Some(Drag::MatrixPatch { target, sources }) = &mut self.drag {
             let next = (grid.area.contains(at) && x >= 0)
-                .then_some((x / Grid::CELL_W) as usize)
+                .then_some((x / grid.cell_w) as usize)
                 .filter(|&col| col < grid.columns)
                 .map(|col| state.column_offset + col);
             if target.map(|(column, _)| column) == next {
                 return false;
             }
             *target = next.map(|column| {
-                let destinations = state.destinations(&self.doc, column, sources.len());
+                let destinations =
+                    state.patch_targets(&self.doc, column, sources.len(), self.skip_busy);
                 let result = if destinations.len() == sources.len() {
                     self.doc
                         .validate_ordered_connections(sources, &destinations)
@@ -291,7 +379,15 @@ impl App {
                             .patch_address(destinations.last().unwrap())
                             .unwrap(),
                     ),
-                    Err(error) => error.into(),
+                    Err(error) => sources
+                        .iter()
+                        .chain(&destinations)
+                        .find_map(|end| {
+                            self.doc.attached(end).map(|id| {
+                                format!("{error} / {} / C{id:03}", self.doc.cable_address(end))
+                            })
+                        })
+                        .unwrap_or_else(|| error.into()),
                 };
                 (column, result.is_ok())
             });
@@ -317,9 +413,9 @@ impl App {
                     .saturating_add_signed(delta)
                     .min(total.saturating_sub(count))
             };
-            state.row_offset = scroll(state.row_offset, rows, grid.rows, y, Grid::CELL_H);
+            state.row_offset = scroll(state.row_offset, rows, grid.rows, y, grid.cell_h);
             state.column_offset =
-                scroll(state.column_offset, columns, grid.columns, x, Grid::CELL_W);
+                scroll(state.column_offset, columns, grid.columns, x, grid.cell_w);
             let last_row = grid
                 .rows
                 .min(rows.saturating_sub(state.row_offset))
@@ -329,8 +425,8 @@ impl App {
                 .min(columns.saturating_sub(state.column_offset))
                 .saturating_sub(1);
             let next = (
-                state.row_offset + ((y.max(0) / Grid::CELL_H) as usize).min(last_row),
-                state.column_offset + ((x.max(0) / Grid::CELL_W) as usize).min(last_col),
+                state.row_offset + ((y.max(0) / grid.cell_h) as usize).min(last_row),
+                state.column_offset + ((x.max(0) / grid.cell_w) as usize).min(last_col),
             );
             if next != *end {
                 state.last_click = None;
@@ -341,8 +437,8 @@ impl App {
         }
         let current = if grid.area.contains(at) && x >= 0 && y >= 0 {
             Some((
-                state.row_offset + (y / Grid::CELL_H) as usize,
-                state.column_offset + (x / Grid::CELL_W) as usize,
+                state.row_offset + (y / grid.cell_h) as usize,
+                state.column_offset + (x / grid.cell_w) as usize,
             ))
         } else {
             None
@@ -413,7 +509,7 @@ impl App {
                     let id = self.doc.attached(a)?;
                     let cable = &self.doc.cables[&id];
                     (self.doc.attached(b) == Some(id)
-                        && cable.insert_y.is_none()
+                        && cable.third_end().is_none()
                         && self.doc.multipair_for(id).is_none())
                     .then_some(id)
                 })
@@ -446,7 +542,7 @@ impl App {
         let Some(state) = &mut self.matrix else {
             return;
         };
-        let targets = state.destinations(&self.doc, column, sources.len());
+        let targets = state.patch_targets(&self.doc, column, sources.len(), self.skip_busy);
         match self.doc.connect_ordered(&sources, &targets) {
             Ok(ids) => {
                 state.column = column;
@@ -458,7 +554,7 @@ impl App {
     }
 
     pub(super) fn matrix_press(&mut self, button: u8, at: P, extend: bool, toggle: bool) {
-        let grid = Grid::new(self.canvas_area());
+        let grid = self.matrix_grid();
         let state = self.matrix.as_mut().unwrap();
         if matches!(button, 1 | 3) {
             state.conflict = None;
@@ -477,15 +573,30 @@ impl App {
                     self.sel = Selection::None;
                 }
             } else if (sides..sides + 132).contains(&x) {
-                state.bottom = x >= sides + 66;
+                state.bottom = x >= sides + 66
+                    && state
+                        .bay(&self.doc)
+                        .is_some_and(|id| self.doc.has_normalisation(id));
                 state.first_row = None;
                 state.last_click = None;
                 state.picking_cables = false;
                 self.sel = Selection::None;
             } else if grid.area.width > search + 102 && x >= grid.area.width - 96 {
                 state.toggle_devices(&self.doc);
-            } else if x >= search {
+            } else if state.search_area(&grid, &self.doc).contains(at) {
                 state.filtering = true;
+                let area = state.search_area(&grid, &self.doc);
+                self.begin_text_selection(
+                    TextField::Matrix,
+                    Viewport {
+                        x: area.x + 6,
+                        y: area.y + 7,
+                        width: area.width - 12,
+                        height: 14,
+                    },
+                    at,
+                    extend,
+                );
             }
         } else if matches!(button, 4 | 5) && (0..24).contains(&y) && (0..tab_width).contains(&x) {
             let n = self.doc.units().filter(|&id| self.doc.is_bay(id)).count();
@@ -503,15 +614,15 @@ impl App {
                 .saturating_add_signed(if extend { delta } else { 0 });
             state.highlight(row, column, false, &grid, &self.doc);
         } else if grid.area.contains(at) && y >= Grid::TOP && matches!(button, 1 | 3) {
-            let row = state.row_offset + ((y - Grid::TOP) / Grid::CELL_H) as usize;
+            let row = state.row_offset + ((y - Grid::TOP) / grid.cell_h) as usize;
             let rows = state.rows(&self.doc);
             if let Some(MatrixRow::Device(id, _)) = rows.get(row) {
-                if button == 1 && x < Grid::LABEL && state.filter.is_empty() {
+                if button == 1 && x < grid.label && state.filter.value.is_empty() {
                     state.toggle_device(*id, &self.doc);
                 }
                 return;
             }
-            if x < Grid::LABEL {
+            if x < grid.label {
                 if button == 1 {
                     if let Some(port) = rows.get(row).and_then(MatrixRow::port) {
                         let keep = !extend
@@ -551,7 +662,7 @@ impl App {
                 }
                 return;
             }
-            let col = state.column_offset + ((x - Grid::LABEL) / Grid::CELL_W) as usize;
+            let col = state.column_offset + ((x - grid.label) / grid.cell_w) as usize;
             if let Some(port) = rows
                 .get(row)
                 .and_then(MatrixRow::port)
@@ -639,7 +750,7 @@ impl App {
             .and_then(|end| self.doc.attached(end))
             .and_then(|id| self.doc.cables.get(&id).map(|cable| (id, cable)))
         {
-            if self.doc.multipair_for(id).is_some() || cable.insert_y.is_some() {
+            if self.doc.multipair_for(id).is_some() || cable.third_end().is_some() {
                 self.sel = Selection::Cable(id);
                 self.open_cable_props();
                 return;
@@ -692,8 +803,8 @@ impl App {
         let mut moves = Vec::with_capacity(ids.len());
         for id in &ids {
             let cable = &self.doc.cables[id];
-            if cable.insert_y.is_some() {
-                return Err("Utiliser Connecter à… pour déplacer une fiche d’insert".into());
+            if cable.third_end().is_some() {
+                return Err("Déplacer une fiche de ce Y depuis le canvas".into());
             }
             let (on_bay, device, suffix) = [&cable.a, &cable.b]
                 .into_iter()
@@ -754,7 +865,7 @@ impl App {
     }
 
     pub(super) fn matrix_key(&mut self, chord: Chord, sym: u32) -> bool {
-        let grid = Grid::new(self.canvas_area());
+        let grid = self.matrix_grid();
         let state = self.matrix.as_mut().unwrap();
         let key = chord.key();
         let modifiers = chord.modifiers();
@@ -797,25 +908,16 @@ impl App {
             self.set_cables(ids, false);
             return true;
         }
-        if modifiers & !SHIFT != 0 {
-            return false;
-        }
         if state.filtering {
             match key {
                 ENTER | ESC => state.filtering = false,
-                0xff08 => {
-                    state.filter.pop();
-                }
-                _ => {
-                    if let Some(ch) = character(sym).filter(|_| state.filter.len() < 96) {
-                        state.filter.push(ch);
-                    } else {
-                        return false;
-                    }
-                }
+                _ if state.filter.key(chord, sym) => state.reset_rows(&self.doc),
+                _ => {}
             }
-            state.reset_rows(&self.doc);
             return true;
+        }
+        if modifiers & !SHIFT != 0 {
+            return false;
         }
         let (row, col) = (state.row, state.column);
         match key {
@@ -871,18 +973,18 @@ mod tests {
         let synth = doc.install("synth", "Synth".into(), def).unwrap();
         let mut app = App::with_document(1024, 600, doc);
         app.toggle_matrix();
-        let grid = Grid::new(app.canvas_area());
+        let grid = app.matrix_grid();
         let at = |row: i32, offset: i32| {
             crate::layout::p(
                 f64::from(grid.area.x + offset),
-                f64::from(grid.area.y + Grid::TOP + row * Grid::CELL_H + 4),
+                f64::from(grid.area.y + Grid::TOP + row * grid.cell_h + 4),
             )
         };
         for row in [3, 1] {
             app.matrix_press(1, at(row, 10), false, true);
         }
         app.matrix_press(1, at(3, 10), false, false);
-        app.motion(at(2, Grid::LABEL + Grid::CELL_W + 4));
+        app.motion(at(2, grid.label + grid.cell_w + 4));
         app.release();
         let doc = &app.doc;
         assert_eq!(
@@ -895,8 +997,8 @@ mod tests {
         );
         assert_eq!(doc.cables.len(), 2);
 
-        app.matrix_press(1, at(1, Grid::LABEL + Grid::CELL_W + 4), false, false);
-        app.motion(at(3, Grid::LABEL + 2 * Grid::CELL_W + 4));
+        app.matrix_press(1, at(1, grid.label + grid.cell_w + 4), false, false);
+        app.motion(at(3, grid.label + 2 * grid.cell_w + 4));
         app.release();
         assert_eq!(app.selected_ids().len(), 2);
         app.matrix_key(Chord::new(0xffff, 0), 0);
@@ -928,11 +1030,11 @@ mod tests {
         let original = doc.cables.clone();
         let mut app = App::with_document(1024, 600, doc);
         app.toggle_matrix();
-        let grid = Grid::new(app.canvas_area());
+        let grid = app.matrix_grid();
         for index in 0..2 {
             let at = crate::layout::p(
-                f64::from(grid.area.x + Grid::LABEL + index * Grid::CELL_W + 4),
-                f64::from(grid.area.y + Grid::TOP + (index + 1) * Grid::CELL_H + 4),
+                f64::from(grid.area.x + grid.label + index * grid.cell_w + 4),
+                f64::from(grid.area.y + Grid::TOP + (index + 1) * grid.cell_h + 4),
             );
             app.matrix_press(1, at, false, true);
         }
@@ -964,12 +1066,12 @@ mod tests {
         let device = doc.install("synth", "Synth".into(), def).unwrap();
         let mut app = App::with_document(1024, 600, doc);
         app.toggle_matrix();
-        let g = Grid::new(app.canvas_area());
+        let grid = app.matrix_grid();
         app.matrix_press(
             1,
             crate::layout::p(
-                f64::from(g.area.x + Grid::LABEL + 4),
-                f64::from(g.area.y + Grid::TOP + Grid::CELL_H + 4),
+                f64::from(grid.area.x + grid.label + 4),
+                f64::from(grid.area.y + Grid::TOP + grid.cell_h + 4),
             ),
             false,
             false,
@@ -991,4 +1093,39 @@ mod tests {
         app.undo(false);
         assert!(app.doc.cables.is_empty());
     }
+}
+
+#[test]
+fn matrix_fit_preserves_ids_and_skip_targets_in_physical_order() {
+    use crate::{
+        commands::Command,
+        document::{Definition, Role},
+    };
+    let mut doc = Document::empty();
+    let b = doc.install_patchbay(24).unwrap();
+    let other = doc.install_patchbay(2).unwrap();
+    let i = End::new(b, "rear-top-3");
+    let blocking = doc
+        .connect(i.clone(), End::new(other, "rear-top-1"))
+        .unwrap();
+    let mut model = Definition::new("Test");
+    model.add_series("OUT", 8, Role::Output, "TRS").unwrap();
+    let u = doc.install("test", "Source".into(), model).unwrap();
+    let ports: Vec<_> = (1..=8)
+        .map(|id| End::new(u, format!("user-{id}")))
+        .collect();
+    let mut app = App::with_document(1024, 600, doc);
+    app.dock.open = true;
+    app.execute(Command::Matrix);
+    app.execute(Command::MatrixFit);
+    assert!(app.matrix_grid().columns >= 24);
+    app.connect_matrix_ports(ports.clone(), 1);
+    assert_eq!(app.doc.cables.len(), 1);
+    app.execute(Command::RangePolicy);
+    app.connect_matrix_ports(ports, 1);
+    assert_eq!(app.doc.cables.len(), 9);
+    assert_eq!(app.doc.attached(&i), Some(blocking));
+    assert!(app.doc.occupied(&End::new(b, "rear-top-10")));
+    app.undo(false);
+    assert_eq!(app.doc.cables.len(), 1);
 }

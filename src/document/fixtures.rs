@@ -69,6 +69,7 @@ impl Document {
                     name: alias.into(),
                     kind: UnitKind::Patchbay {
                         pairs: SAMSON_PAIRS,
+                        wiring: crate::instance::BayWiring::SwitchedTrs,
                     },
                     definition,
                     library_key: String::new(),

@@ -1,15 +1,14 @@
 use super::{App, Hit, Selection, View};
 use crate::{
-    commands::{character, Chord, CTRL, ENTER, ESC, SHIFT},
+    commands::{Chord, ENTER, ESC},
     document::End,
     layout::{Viewport, P},
+    text_input::{TextField, TextInput},
 };
 
 pub struct ConnectTo {
     pub sources: Vec<End>,
-    pub input: String,
-    pub replace_text: bool,
-    pub cursor: usize,
+    pub(crate) input: TextInput,
 }
 
 impl ConnectTo {
@@ -25,7 +24,7 @@ impl ConnectTo {
 
     pub fn destinations(&self, a: &App) -> Result<Vec<End>, &'static str> {
         a.doc
-            .resolve_patch_range(&self.input, self.sources[0].is_front())
+            .resolve_patch_range(&self.input.value, self.sources[0].is_front())
     }
 
     pub fn validate(&self, a: &App, dest: &[End]) -> Result<(), &'static str> {
@@ -35,17 +34,6 @@ impl ConnectTo {
         }
     }
 
-    pub fn text_window(&self, cells: usize) -> (&str, usize) {
-        let cursor = self.input[..self.cursor].chars().count();
-        let hidden = cursor.saturating_sub(cells.saturating_sub(1));
-        let start = self
-            .input
-            .char_indices()
-            .nth(hidden)
-            .map_or(self.input.len(), |(i, _)| i);
-        (&self.input[start..], cursor - hidden)
-    }
-
     pub fn button(b: Viewport) -> Viewport {
         Viewport {
             x: b.right() - 112,
@@ -53,20 +41,6 @@ impl ConnectTo {
             width: 104,
             height: 21,
         }
-    }
-
-    fn clear_selection(&mut self) {
-        if std::mem::take(&mut self.replace_text) {
-            self.input.clear();
-            self.cursor = 0;
-        }
-    }
-
-    fn left_of_cursor(&self) -> usize {
-        self.input[..self.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(pos, _)| pos)
     }
 }
 
@@ -87,12 +61,9 @@ impl App {
         if sources.is_empty() {
             return;
         }
-        self.connect_to = Some(ConnectTo {
-            sources,
-            cursor: self.last_address.len(),
-            input: self.last_address.clone(),
-            replace_text: true,
-        });
+        let mut input = TextInput::new(self.last_address.clone(), 2048, false);
+        input.select_all();
+        self.connect_to = Some(ConnectTo { sources, input });
     }
 
     fn apply_address(&mut self) {
@@ -105,7 +76,7 @@ impl App {
         if dialog.validate(self, &dest).is_err() {
             return;
         }
-        let address = dialog.input.trim().to_owned();
+        let address = dialog.input.value.trim().to_owned();
         let first = dest.first().and_then(|end| self.doc.patch_address(end));
         let src = dialog.sources.clone();
         let result = if src.len() == 1 {
@@ -131,54 +102,13 @@ impl App {
         match chord.key() {
             ESC => self.connect_to = None,
             ENTER => self.apply_address(),
-            0xff08 => {
-                if dialog.replace_text {
-                    dialog.clear_selection();
-                } else {
-                    let before = dialog.left_of_cursor();
-                    dialog.input.replace_range(before..dialog.cursor, "");
-                    dialog.cursor = before;
-                }
+            _ => {
+                dialog.input.key(chord, sym);
             }
-            0xff51 | 0xff53 | 0xff50 | 0xff57 => {
-                let key = chord.key();
-                let next = match key {
-                    0xff51 => dialog.left_of_cursor(),
-                    0xff53 => {
-                        dialog.cursor
-                            + dialog.input[dialog.cursor..]
-                                .chars()
-                                .next()
-                                .map_or(0, char::len_utf8)
-                    }
-                    0xff50 => 0,
-                    _ => dialog.input.len(),
-                };
-                dialog.cursor = next;
-                dialog.replace_text = false;
-            }
-            0xffff => {
-                if dialog.replace_text {
-                    dialog.clear_selection();
-                } else if dialog.cursor < dialog.input.len() {
-                    dialog.input.remove(dialog.cursor);
-                }
-            }
-            0x61 if chord.modifiers() == CTRL => dialog.replace_text = true,
-            _ if chord.modifiers() & !SHIFT == 0 => {
-                if let Some(ch) =
-                    character(sym).filter(|_| dialog.replace_text || dialog.input.len() < 2048)
-                {
-                    dialog.clear_selection();
-                    dialog.input.insert(dialog.cursor, ch);
-                    dialog.cursor += ch.len_utf8();
-                }
-            }
-            _ => (),
         }
     }
 
-    pub(super) fn connect_press(&mut self, button: u8, screen: P) {
+    pub(super) fn connect_press(&mut self, button: u8, screen: P, extend: bool) {
         if button != 1 {
             return;
         }
@@ -190,16 +120,17 @@ impl App {
         } else if ConnectTo::button(bbox).contains(screen) {
             self.apply_address();
         } else if (bbox.y + 31..bbox.y + 54).contains(&(screen.y as i32)) {
-            let dialog = self.connect_to.as_mut().unwrap();
-            let (window, _) = dialog.text_window(((bbox.width - 26).max(6) / 6) as usize);
-            let start = dialog.input.len() - window.len();
-            let visible = ((screen.x as i32 - bbox.x - 13 + 3).max(0) / 6) as usize;
-            dialog.cursor = start
-                + window
-                    .char_indices()
-                    .nth(visible)
-                    .map_or(window.len(), |(i, _)| i);
-            dialog.replace_text = false;
+            self.begin_text_selection(
+                TextField::Address,
+                Viewport {
+                    x: bbox.x + 13,
+                    y: bbox.y + 38,
+                    width: bbox.width - 26,
+                    height: 14,
+                },
+                screen,
+                extend,
+            );
         }
     }
 }

@@ -6,11 +6,40 @@ use serde::{Deserialize, Serialize};
 #[serde(transparent)]
 pub struct UnitId(pub u32);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BayWiring {
+    #[default]
+    SwitchedTrs,
+    NormalHalfTrs,
+    HalfThruTrs,
+    NeutrikTrs,
+    Px2000,
+    XlrFeedthrough,
+}
+
+impl BayWiring {
+    pub fn switched(&self) -> bool {
+        *self != Self::XlrFeedthrough
+    }
+
+    pub fn legacy(&self) -> bool {
+        *self == Self::SwitchedTrs
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum UnitKind {
     Hardware,
-    Patchbay { pairs: usize },
-    Source { front: bool, instrument: Instrument },
+    Patchbay {
+        pairs: usize,
+        #[serde(default, skip_serializing_if = "BayWiring::legacy")]
+        wiring: BayWiring,
+    },
+    Source {
+        front: bool,
+        instrument: Instrument,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

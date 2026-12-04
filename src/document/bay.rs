@@ -1,6 +1,6 @@
 //! A patchbay edit preserves physical socket addresses on both faces.
 use super::{Cable, Definition, Document, End, NormalMode, PatchLabelOverride};
-use crate::instance::{UnitId, UnitKind};
+use crate::instance::{BayWiring, UnitId, UnitKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -12,6 +12,10 @@ pub struct BayConfig {
     pub manufacturer: String,
     pub model: String,
     pub modes: Vec<Option<NormalMode>>,
+    #[serde(default, skip_serializing_if = "BayWiring::legacy")]
+    pub wiring: BayWiring,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_id: String,
     pub labels: BTreeMap<String, PatchLabelOverride>,
 }
 
@@ -34,12 +38,84 @@ impl BayConfig {
             manufacturer: String::new(),
             model: "Patchbay TRS".into(),
             modes: vec![None; pairs],
+            wiring: BayWiring::SwitchedTrs,
+            model_id: String::new(),
             labels: BTreeMap::new(),
         }
     }
 
+    pub fn reference_models() -> impl Iterator<Item = Self> {
+        use BayWiring::*;
+        use NormalMode::*;
+        [
+            ("art_p16", "ART", "P16", XlrFeedthrough, 16, None),
+            ("art_p48", "ART", "P48", NormalHalfTrs, 24, None),
+            ("behringer_px2000", "Behringer", "PX2000", Px2000, 24, None),
+            (
+                "behringer_px3000",
+                "Behringer",
+                "PX3000",
+                SwitchedTrs,
+                24,
+                None,
+            ),
+            (
+                "signex_cpj48",
+                "Signex",
+                "Isopatch CPJ48J",
+                SwitchedTrs,
+                24,
+                Some(Thru),
+            ),
+            (
+                "neutrik_spp_l1_1",
+                "Neutrik",
+                "NYS-SPP-L1-1",
+                NeutrikTrs,
+                24,
+                Some(HalfNormal),
+            ),
+            (
+                "samson_s_patch_plus",
+                "Samson",
+                "S-Patch Plus",
+                SwitchedTrs,
+                24,
+                None,
+            ),
+            ("dbx_pb48", "dbx", "PB48", HalfThruTrs, 24, Some(HalfNormal)),
+            (
+                "black_lion_pbr_trs3",
+                "Black Lion Audio",
+                "PBR TRS3",
+                SwitchedTrs,
+                24,
+                None,
+            ),
+            (
+                "black_lion_pbr_trs",
+                "Black Lion Audio",
+                "PBR TRS",
+                NormalHalfTrs,
+                24,
+                None,
+            ),
+        ]
+        .into_iter()
+        .map(|(key, make, model, wiring, points, default)| {
+            let mut config = Self::new(format!("{make} {model}"), points);
+            config.alias = "PB01".into();
+            config.model_id = key.into();
+            config.manufacturer = make.into();
+            config.model = model.into();
+            config.wiring = wiring;
+            config.modes.fill(default);
+            config
+        })
+    }
+
     pub fn definition(&self) -> Definition {
-        let mut def = Definition::trs_patchbay(&self.model, self.modes.len());
+        let mut def = Definition::patchbay(&self.model, self.modes.len(), self.wiring);
         def.manufacturer = self.manufacturer.clone();
         def
     }
@@ -64,6 +140,20 @@ impl BayConfig {
             || !text(&self.name)
         {
             return Err("Nom, fabricant ou modèle invalide".into());
+        }
+        if self
+            .modes
+            .iter()
+            .flatten()
+            .any(|mode| !self.wiring.normal_modes().contains(mode))
+        {
+            return Err("Mode de normalisation indisponible sur ce modèle".into());
+        }
+        if !self.wiring.switched()
+            && (self.modes.iter().any(Option::is_some)
+                || self.labels.keys().any(|id| id.starts_with("rear-bottom-")))
+        {
+            return Err("Traversée XLR : une seule rangée et aucune normalisation".into());
         }
         if self.labels.iter().any(|(id, label)| {
             !id.starts_with("rear-")
@@ -95,6 +185,8 @@ impl Document {
             manufacturer: device.manufacturer.clone(),
             model: device.name.clone(),
             modes: (1..=pairs).map(|pair| self.normal_mode(id, pair)).collect(),
+            wiring: self.bay_wiring(id)?,
+            model_id: self.instance(id)?.library_key.clone(),
             labels: self
                 .patch_label_overrides
                 .iter()
@@ -138,9 +230,10 @@ impl Document {
             name: config.name.trim().into(),
             kind: UnitKind::Patchbay {
                 pairs: config.modes.len(),
+                wiring: config.wiring,
             },
             definition: config.definition(),
-            library_key: String::new(),
+            library_key: config.model_id.clone(),
         })?;
         self.next_bay = number;
         self.write_bay_labels(id, config);
@@ -151,6 +244,9 @@ impl Document {
         config.validate()?;
         self.validate_name(config.name.trim(), Some(id))?;
         self.validate_bay_alias(Some(id), &config.alias)?;
+        if self.bay_wiring(id) != Some(config.wiring) {
+            return Err("Le type de traversée d’une patchbay installée est fixe".into());
+        }
         let pairs = config.modes.len();
         let previous = self.patch_pairs(id);
         if pairs >= previous {
@@ -200,9 +296,11 @@ impl Document {
         }
         device.definition = definition;
         device.name = config.name.trim().into();
+        device.library_key.clone_from(&config.model_id);
         device.alias = config.alias.trim().to_ascii_uppercase();
         device.kind = UnitKind::Patchbay {
             pairs: config.modes.len(),
+            wiring: config.wiring,
         };
         self.write_bay_labels(id, config);
         Ok(previous)
@@ -297,4 +395,123 @@ mod tests {
         saved.swap_bay_config(bay, previous.clone()).unwrap();
         assert_eq!(saved.bay_config(bay).unwrap(), previous);
     }
+}
+
+#[test]
+fn the_ten_reference_models_roundtrip_with_distinct_wiring_profiles() {
+    use crate::{
+        document::{project::Project, ConnectorKind},
+        simulation::{simulate, Contact, Terminal},
+    };
+    let mut doc = Document::empty();
+    let mut expected = Vec::new();
+    for model in BayConfig::reference_models() {
+        let key = model.model_id.clone();
+        let wiring = model.wiring;
+        let points = model.modes.len();
+        let id = doc
+            .install_bay_config(model_with_alias(model, expected.len() + 1))
+            .unwrap();
+        assert_eq!(doc.patch_pairs(id), points);
+        assert_eq!(doc.bay_wiring(id), Some(wiring));
+        assert_eq!(
+            doc.device(id).unwrap().sockets.len(),
+            points * if wiring.switched() { 4 } else { 2 }
+        );
+        for mode in [
+            NormalMode::Thru,
+            NormalMode::HalfNormal,
+            NormalMode::Normal,
+            NormalMode::Parallel,
+            NormalMode::RearSplit,
+        ] {
+            assert_eq!(
+                doc.set_normal_mode(id, 1, Some(mode)),
+                wiring.normal_modes().contains(&mode),
+                "{key} {mode:?}"
+            );
+        }
+        let output: serde_json::Value =
+            serde_json::from_str(&doc.stikbay_json(id, |_| None).unwrap()).unwrap();
+        assert_eq!(output["patchbay_model"], key);
+        expected.push((id, wiring, points));
+    }
+    assert_eq!(expected.len(), 10);
+    let p16 = expected[0].0;
+    let front = End::new(p16, "front-top-1");
+    let rear = End::new(p16, "rear-top-1");
+    assert_eq!(
+        doc.socket(&front).unwrap().connector_kind(),
+        ConnectorKind::XlrFemale
+    );
+    assert_eq!(
+        doc.socket(&rear).unwrap().connector_kind(),
+        ConnectorKind::XlrMale
+    );
+    assert!(doc.socket(&End::new(p16, "front-bottom-1")).is_none());
+    let mic = doc
+        .install_source(crate::instance::Instrument::Mic, "Mic".into(), true)
+        .unwrap();
+    let output = End::new(mic, "front-user-1");
+    doc.connect(output.clone(), front).unwrap();
+    let sources = vec![Terminal::jack(output)];
+    let project = Project {
+        document: doc,
+        sources,
+        tests: Vec::new(),
+        layout: Default::default(),
+    };
+    let path = std::env::temp_dir().join(format!("wirebay-bay-models-{}.json", std::process::id()));
+    project.save(&path, true).unwrap();
+    let restored = Project::load(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for (id, wiring, points) in expected {
+        assert_eq!(restored.document.bay_wiring(id), Some(wiring));
+        assert_eq!(restored.document.patch_pairs(id), points);
+    }
+    let signal = simulate(&restored.document, &restored.sources);
+    assert!(signal
+        .contact(&rear, Contact::Jack)
+        .unwrap()
+        .confirmed
+        .contains(&0));
+    assert!(signal
+        .contact(&End::new(p16, "rear-top-2"), Contact::Jack)
+        .unwrap()
+        .confirmed
+        .is_empty());
+}
+
+#[cfg(test)]
+fn model_with_alias(mut model: BayConfig, number: usize) -> BayConfig {
+    model.alias = format!("PB{number:02}");
+    model
+}
+
+#[test]
+fn parallel_and_rear_split_use_their_own_contacts() {
+    use NormalMode::*;
+    let px = BayWiring::Px2000;
+    assert_eq!(
+        px.rear_contact(Some(Parallel), true, true, true),
+        Some(true)
+    );
+    assert_eq!(
+        px.rear_contact(Some(Normal), true, false, false),
+        Some(false)
+    );
+    assert_eq!(px.rear_contact(None, true, true, false), None);
+    let neutrik = BayWiring::NeutrikTrs;
+    assert_eq!(
+        neutrik.rear_contact(Some(RearSplit), true, true, false),
+        Some(true)
+    );
+    assert_eq!(
+        neutrik.rear_contact(Some(RearSplit), false, false, true),
+        Some(false)
+    );
+    assert_eq!(
+        neutrik.rear_contact(Some(HalfNormal), false, false, true),
+        Some(true)
+    );
 }

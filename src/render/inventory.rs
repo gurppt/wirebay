@@ -182,9 +182,12 @@ impl Surface<'_> {
                     .filter(|form| !form.new && row + state.offset == state.selected);
                 self.rect(area.x, area.y, area.width, area.height, DARK)?;
                 self.rim(area, if edit.is_some() { super::ACTIVE } else { RIM })?;
-                let count =
-                    edit.map_or_else(|| q.owned.to_string(), |form| format!("{}_", form.quantity));
                 for (i, value) in values.iter().enumerate() {
+                    if let Some(form) = edit.filter(|_| i == 5) {
+                        let at = form.editor_area(&panel, state);
+                        self.text_input(at.x, at.y + 9, at.width, 1, &form.quantity)?;
+                        continue;
+                    }
                     let color = if i == 6 && need > 0 {
                         AMBER
                     } else if i == 1 && spec.length_mm.is_none() {
@@ -192,13 +195,7 @@ impl Surface<'_> {
                     } else {
                         WHITE
                     };
-                    cell(
-                        y,
-                        columns[i],
-                        columns[i + 1],
-                        color,
-                        if i == 5 { &count } else { value },
-                    )?;
+                    cell(y, columns[i], columns[i + 1], color, value)?;
                 }
             }
         }
@@ -220,13 +217,10 @@ impl Surface<'_> {
                             wirebay::document::inventory::metres
                         ),
                         a.cable_label(id),
-                        cable
-                            .insert_y
-                            .as_ref()
-                            .map_or_else(String::new, |y| format!(
-                                " / Return {}",
-                                a.doc.cable_address(&y.return_end)
-                            )),
+                        cable.third_end().map_or_else(String::new, |end| format!(
+                            " / {}",
+                            a.doc.cable_address(end)
+                        )),
                     )
                 },
             )
@@ -252,34 +246,22 @@ impl Surface<'_> {
         )?;
         if let Some(form) = stock.filter(|form| form.new) {
             let fields = form.fields(&panel);
-            for (i, text) in [
-                format!("Longueur mm  {}", form.length),
-                format!("Possédé  {}", form.quantity),
-                format!("Voies  {}", form.lanes),
+            for (i, (label, input)) in [
+                ("Longueur m", &form.length),
+                ("Possédé", &form.quantity),
+                ("Voies", &form.lanes),
             ]
             .into_iter()
             .enumerate()
             {
-                if (i == 0 && !form.new) || (i == 2 && !form.has_capacity()) {
-                    continue;
+                if i == 2 && !form.has_capacity() {
+                    break;
                 }
                 let area = fields[i];
-                let enabled = form.field == i;
-                self.rect(
-                    area.x,
-                    area.y,
-                    area.width,
-                    area.height,
-                    if enabled { SELECTED } else { PANEL },
-                )?;
-                let cursor = if enabled { "_" } else { "" };
-                self.text_fit(
-                    area.x + 5,
-                    area.y + 15,
-                    area.width - 10,
-                    WHITE,
-                    &format!("{text}{cursor}"),
-                )?;
+                let fill = if form.field == i { SELECTED } else { PANEL };
+                self.rect(area.x, area.y, area.width, area.height, fill)?;
+                self.text_fit(area.x + 5, area.y + 15, 74, MUTED, label)?;
+                self.text_input(area.x + 82, area.y + 15, area.width - 90, 1, input)?;
             }
         }
         let form_labels = stock.map(|form| form.actions());

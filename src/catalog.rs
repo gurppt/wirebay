@@ -1,9 +1,12 @@
 //! Native hardware library. Embedded models and explicit local copies share one picker.
 use crate::{
     app::App,
+    commands::Chord,
     document::{Definition, Document},
     editor::{Editor, Field},
+    layout::{p, Viewport},
     library,
+    text_input::{TextField, TextInput},
 };
 use std::collections::BTreeSet;
 
@@ -20,6 +23,33 @@ pub struct CatalogEntry {
     pub definition: Definition,
     pub local: bool,
     pub bay: Option<library::BayTemplate>,
+}
+
+pub const ANALOG_DESTINATIONS: [(&str, &str, usize, &str); 6] = [
+    ("generic-sink-monitor", "Moniteur actif", 1, "XLRF"),
+    ("generic-sink-headphones", "Entrée ampli casque", 2, "TRS"),
+    ("generic-sink-recorder", "Enregistreur analogique", 2, "TRS"),
+    ("generic-sink-amp", "Entrée ampli", 2, "TRS"),
+    (
+        "generic-sink-controller",
+        "Contrôleur de monitoring",
+        2,
+        "TRS",
+    ),
+    (
+        "generic-sink-computer",
+        "Entrée interface ordinateur",
+        2,
+        "TRS",
+    ),
+];
+
+pub fn analog_input(name: &'static str, channels: usize, connector: &str) -> Definition {
+    let mut definition = Definition::new(name);
+    definition
+        .add_series("IN", channels, crate::document::Role::Input, connector)
+        .expect("fixed analog template");
+    definition
 }
 
 const CATEGORIES: &[&str] = &[
@@ -56,7 +86,7 @@ impl CatalogEntry {
 }
 
 pub struct Catalog {
-    pub query: String,
+    pub(crate) query: TextInput,
     pub searching: bool,
     category: usize,
     pub visible: Vec<usize>,
@@ -70,7 +100,7 @@ impl Catalog {
     fn new(entries: Vec<CatalogEntry>, notice: String) -> Self {
         let visible = (0..entries.len()).collect();
         Self {
-            query: String::new(),
+            query: TextInput::new(String::new(), 64, false),
             searching: false,
             category: 0,
             selected: (!entries.is_empty()).then_some(0),
@@ -88,8 +118,8 @@ impl Catalog {
             .and_then(|i| self.visible.get(i))
             .map(|&i| &self.entries[i])
     }
-    fn filter(&mut self) {
-        let query = self.query.trim().to_lowercase();
+    pub(crate) fn filter(&mut self) {
+        let query = self.query.value.trim().to_lowercase();
         self.visible = self
             .entries
             .iter()
@@ -143,20 +173,27 @@ impl App {
                 });
             }
         }
+        for config in crate::document::bay::BayConfig::reference_models() {
+            let key = config.model_id.clone();
+            if seen.insert(key.clone()) {
+                entries.push(CatalogEntry {
+                    key,
+                    definition: config.definition(),
+                    local: false,
+                    bay: Some(crate::library::BayTemplate {
+                        config,
+                        horizontal: true,
+                        color: None,
+                    }),
+                });
+            }
+        }
         // User-editable analogue templates. No implicit computer or digital connection.
-        for (key, name, channels, connector) in [
-            ("generic-sink-monitor", "Moniteur actif", 1, "XLRF"),
-            ("generic-sink-recorder", "Enregistreur analogique", 2, "TRS"),
-            ("generic-sink-amp", "Entrée ampli", 2, "TRS"),
-        ] {
+        for (key, name, channels, connector) in ANALOG_DESTINATIONS {
             if seen.insert(key.into()) {
-                let mut definition = Definition::new(name);
-                definition
-                    .add_series("IN", channels, crate::document::Role::Input, connector)
-                    .expect("fixed analog template");
                 entries.push(CatalogEntry {
                     key: key.into(),
-                    definition,
+                    definition: analog_input(name, channels, connector),
                     local: false,
                     bay: None,
                 });
@@ -203,31 +240,25 @@ impl App {
         }
         let mut editor = Editor::new(None, entry.key.clone(), entry.definition.clone());
         editor.start(Field::InstanceName);
-        editor.input = format!("{} {}", editor.draft.name, self.doc.count() + 1);
+        editor.input = TextInput::new(
+            format!("{} {}", editor.draft.name, self.doc.count() + 1),
+            120,
+            false,
+        );
         editor.notice = "Nom de l'exemplaire, puis Entree pour le placer.".into();
         self.editor = Some(editor);
         self.catalog = None;
     }
 
-    pub fn catalog_key(&mut self, sym: u32) {
+    pub fn catalog_key(&mut self, chord: Chord, sym: u32) {
         let Some(cat) = self.catalog.as_mut() else {
             return;
         };
         if cat.searching {
-            match sym {
-                0xff1b | 0xff0d | 0xff8d => cat.searching = false,
-                0xff08 => {
-                    cat.query.pop();
-                    cat.filter();
-                }
-                _ => {
-                    if let Some(c) =
-                        crate::commands::character(sym).filter(|_| cat.query.chars().count() < 64)
-                    {
-                        cat.query.push(c);
-                        cat.filter();
-                    }
-                }
+            match chord.key() {
+                0xff1b | 0xff0d => cat.searching = false,
+                _ if cat.query.key(chord, sym) => cat.filter(),
+                _ => {}
             }
             return;
         }
@@ -255,7 +286,7 @@ impl App {
         }
     }
 
-    pub fn catalog_press(&mut self, button: u8, x: i32, y: i32) {
+    pub fn catalog_press(&mut self, button: u8, x: i32, y: i32, extend: bool) {
         let Some(cat) = self.catalog.as_mut() else {
             return;
         };
@@ -278,7 +309,19 @@ impl App {
         let split = catalog_split(self.width);
         if (52..80).contains(&y) && (12..split - 12).contains(&x) {
             cat.searching = x < split - 140;
-            if !cat.searching {
+            if cat.searching {
+                self.begin_text_selection(
+                    TextField::Catalog,
+                    Viewport {
+                        x: 22,
+                        y: 62,
+                        width: split - 170,
+                        height: 14,
+                    },
+                    p(f64::from(x), f64::from(y)),
+                    extend,
+                );
+            } else {
                 cat.category = (cat.category + 1) % CATEGORIES.len();
                 cat.filter();
             }
@@ -320,9 +363,9 @@ impl App {
 fn search_uses_filtered_indices_and_generic_sinks_have_typed_analog_inputs() {
     let mut app = App::with_document(1024, 600, Document::empty());
     app.open_catalog();
-    app.catalog_key('/' as u32);
+    app.catalog_key(Chord::new('/' as u32, 0), '/' as u32);
     for c in "moniteur".chars() {
-        app.catalog_key(c as u32);
+        app.catalog_key(Chord::new(c as u32, 0), c as u32);
     }
     let cat = app.catalog.as_ref().unwrap();
     let d = &cat.entry().unwrap().definition;
@@ -331,7 +374,7 @@ fn search_uses_filtered_indices_and_generic_sinks_have_typed_analog_inputs() {
         d.sockets[0].connector_kind(),
         crate::document::ConnectorKind::XlrFemale
     );
-    app.catalog_key(0xff0d);
-    app.catalog_key(0xff0d);
+    app.catalog_key(Chord::new(0xff0d, 0), 0xff0d);
+    app.catalog_key(Chord::new(0xff0d, 0), 0xff0d);
     assert_eq!(app.editor.unwrap().draft.name, "Moniteur actif");
 }

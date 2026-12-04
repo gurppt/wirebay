@@ -118,12 +118,16 @@ impl App {
                         _ => false,
                     }))
             }
-            EditRouting | Duplicate => device,
+            EditRouting => device,
+            Duplicate => self.view == View::Rear && matches!(self.sel, Selection::Unit(_)),
             SaveModel => {
                 device || matches!(self.sel, Selection::Unit(unit) if self.doc.is_bay(unit))
             }
             EditPatchLabel => self.label_port().is_some(),
-            ExportStikbay => matches!(self.sel, Selection::Unit(unit) if self.doc.is_bay(unit)),
+            ExportStikbay => self.doc.units().any(|unit| self.doc.is_bay(unit)),
+            ExportSingleStikbay => {
+                matches!(self.sel, Selection::Unit(unit) if self.doc.is_bay(unit))
+            }
             RenameModule => {
                 matches!(self.sel, Selection::Unit(unit) if self.doc.instrument(unit).is_none())
             }
@@ -134,17 +138,20 @@ impl App {
                 self.view == View::Rear
                     && matches!(self.sel, Selection::Unit(_) | Selection::Units(_))
             }
+            MatrixDenser | MatrixLarger | MatrixFit => self.matrix.is_some(),
             Rotate => self.view == View::Rear && matches!(self.sel, Selection::Unit(_)),
-            InsertY => self.view == View::Rear,
+            InsertY | DistributionY | UnknownDistributionY => {
+                self.view == View::Rear && self.matrix.is_none()
+            }
             ToggleLinks => self.view == View::Rear,
             ConnectTo => {
                 (self.matrix.is_some()
                     || matches!(self.sel, Selection::Ports(_))
                     || self.connection_source().is_some())
-                    && self.insert_y.is_none()
+                    && self.y_draft.is_none()
             }
             CommitRange => self.range_start.is_some() && !self.range_targets.is_empty(),
-            RangePolicy => matches!(self.sel, Selection::Ports(_)),
+            RangePolicy => self.matrix.is_some() || matches!(self.sel, Selection::Ports(_)),
             ToggleSignalSource => self.signal_candidate().is_some(),
             ToggleSignal => self.signal.is_some() || !self.signal_sources.is_empty(),
             AnimateSignal => cfg!(unix),
@@ -154,6 +161,10 @@ impl App {
     }
 
     pub(super) fn menu_action(&mut self, menu: Menu, index: usize) {
+        if menu == Menu::Simulation && index == 0 {
+            self.execute(Command::AddSignalSource);
+            return;
+        }
         self.menu = None;
         if let Some(command) = menu_entries(menu).get(index) {
             self.execute(*command);
@@ -167,6 +178,7 @@ impl App {
         }
         match command {
             Catalog => self.open_catalog(),
+            Updates => self.open_updates(),
             About => {
                 self.hover = None;
                 self.about = Some(super::About::load());
@@ -268,6 +280,12 @@ impl App {
             CableProps if self.selected_multipair().is_some() => self.open_multipair(),
             CableProps => self.open_cable_props(),
             InsertY => self.toggle_insert_y(),
+            DistributionY => self.start_y(super::YKind::Distribution(
+                wirebay::document::DistributionPinout::BalancedMono,
+            )),
+            UnknownDistributionY => self.start_y(super::YKind::Distribution(
+                wirebay::document::DistributionPinout::Unknown,
+            )),
             ConnectTo if self.matrix.is_some() => self.matrix_address(),
             ConnectTo => self.open_connect_to(),
             RangePolicy => self.range_policy(),
@@ -280,6 +298,9 @@ impl App {
             }
             Overview => self.overview(),
             Matrix => self.toggle_matrix(),
+            MatrixDenser => self.change_matrix_density(-1, false, false),
+            MatrixLarger => self.change_matrix_density(1, false, false),
+            MatrixFit => self.change_matrix_density(0, true, false),
             ToggleParc => {
                 self.dock.left = !self.dock.left;
                 self.update_viewports();
@@ -335,7 +356,8 @@ impl App {
             ExportCsv => self.export_csv(),
             ExportPurchases => self.export_purchases(false),
             EditPatchLabel => self.open_label_editor(),
-            ExportStikbay => {
+            ExportStikbay => self.export_stikbay_batch(),
+            ExportSingleStikbay => {
                 if let Selection::Unit(unit) = self.sel {
                     self.export_stikbay(unit);
                 }
@@ -349,9 +371,9 @@ impl App {
     }
 
     pub fn dispatch_key(&mut self, chord: Chord, sym: u32) {
-        use crate::commands::CTRL;
-        let ctrl = chord.modifiers() & CTRL != 0;
-        if self.relation_picker.is_some() {
+        if self.updates.open {
+            self.update_key(chord);
+        } else if self.relation_picker.is_some() {
             self.relation_picker_key(chord);
         } else if self.preferences_dialog.is_some() {
             self.preferences_key(chord, sym);
@@ -380,49 +402,29 @@ impl App {
         } else if self.connect_to.is_some() {
             self.connect_key(chord, sym);
         } else if self.cable_props.is_some() {
-            self.cable_props_key(sym, ctrl);
+            self.cable_props_key(chord, sym);
         } else if self.catalog.is_some() {
-            self.catalog_key(sym);
+            self.catalog_key(chord, sym);
         } else if self.editor.is_some() {
-            self.editor_key(sym, ctrl);
+            self.editor_key(chord, sym);
         } else if self.parc_search && self.menu.is_none() {
             match chord.key() {
                 ESC => {
-                    self.parc_filter.clear();
+                    self.parc_filter = "".into();
                     self.parc_search = false;
                 }
                 ENTER => self.parc_search = false,
-                0xff08 => {
-                    self.parc_filter.pop();
-                }
                 _ => {
-                    if let Some(c) = crate::commands::character(sym)
-                        .filter(|_| self.parc_filter.chars().count() < 48)
-                    {
-                        self.parc_filter.push(c);
-                    }
+                    self.parc_filter.key(chord, sym);
                 }
             }
             self.sidebar_offset = 0;
         } else if self.frame_name.is_some() && self.menu.is_none() {
-            let (id, mut text) = self.frame_name.take().unwrap();
             match chord.key() {
-                ENTER if !text.trim().is_empty() => {
-                    if let Some(mut f) = self.frames.get(&id).cloned() {
-                        f.name = text.trim().into();
-                        self.edit_frame(id, Some(f));
-                    }
-                }
-                ESC => (),
+                ENTER => self.commit_frame_name(),
+                ESC => self.frame_name = None,
                 _ => {
-                    if chord.key() == 0xff08 {
-                        text.pop();
-                    } else if let Some(c) =
-                        crate::commands::character(sym).filter(|_| text.chars().count() < 48)
-                    {
-                        text.push(c);
-                    }
-                    self.frame_name = Some((id, text));
+                    self.frame_name.as_mut().unwrap().1.key(chord, sym);
                 }
             }
         } else if self.studio_edit.is_some() && self.menu.is_none() {
@@ -472,7 +474,7 @@ impl App {
                     _ => (),
                 }
             }
-            if let Some(command) = self.keymap.lookup(chord) {
+            if let Some(command) = self.keymap.lookup(chord, |command| self.available(command)) {
                 if command != Command::ModuleMenu {
                     self.menu = None;
                     self.context_menu = None;

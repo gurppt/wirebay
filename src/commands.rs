@@ -125,7 +125,10 @@ macro_rules! commands {
 
         impl Command {
             pub const ALL: &'static [Self] = &[$(Self::$name,)*];
-            pub fn label(self) -> &'static str { match self { $(Self::$name => $label,)* } }
+            pub(crate) fn message_id(self) -> &'static str { match self { $(Self::$name => concat!("command.", stringify!($name)),)* } }
+            pub fn label(self) -> std::borrow::Cow<'static, str> {
+                crate::locale::text(self.message_id(), match self { $(Self::$name => $label,)* })
+            }
             pub fn section(self) -> &'static str { match self { $(Self::$name => $section,)* } }
             pub fn default_chord(self) -> Option<Chord> { match self { $(Self::$name => $binding,)* } }
         }
@@ -135,6 +138,7 @@ commands! {
     Catalog => ("Fichier", "Bibliotheque", Some(Chord::new(0xff63, 0)));
     Preferences => ("Fichier", "Préférences", None);
     Shortcuts => ("Fichier", "Raccourcis clavier", Some(Chord::new(b'k' as u32, CTRL)));
+    Updates => ("Fichier", "Mises à jour…", None);
     About => ("Fichier", "À propos de Wirebay", None);
     OpenProject => ("Fichier", "Ouvrir une installation…", Some(Chord::new(b'o' as u32, CTRL)));
     SaveProject => ("Fichier", "Enregistrer", Some(Chord::new(b's' as u32, CTRL)));
@@ -175,7 +179,8 @@ commands! {
     CableProps => ("Cablage", "Proprietes des cordons", Some(Chord::new(0xffc0, 0)));
     Inventory => ("Inventaire", "Inventaire et stock", None);
     EditPatchLabel => ("Inventaire", "Éditer l’étiquette visée", None);
-    ExportStikbay => ("Inventaire", "Exporter les étiquettes Stikbay", None);
+    ExportStikbay => ("Inventaire", "Exporter les patchbays vers Stikbay…", None);
+    ExportSingleStikbay => ("Module", "Exporter cette patchbay vers Stikbay…", None);
     ExportPurchases => ("Inventaire","Exporter la liste d’achats CSV",None);
     ExportCsv => ("Inventaire", "Exporter le câblage CSV", None);
     AssembleMultipair => ("Cablage", "Assembler un multipaire", Some(Chord::new(b'm' as u32, CTRL)));
@@ -184,6 +189,8 @@ commands! {
     ListMultipairs => ("Inventaire", "Multipaires physiques", None);
     PatchPresets => ("Cablage", "Presets de façade", None);
     InsertY => ("Cablage", "Creer un insert en Y", Some(Chord::new(b'y' as u32, 0)));
+    DistributionY => ("Cablage", "Y de distribution symétrique mono", None);
+    UnknownDistributionY => ("Cablage", "Y de distribution à brochage inconnu", None);
     ConnectTo => ("Cablage", "Connecter a une adresse", Some(Chord::new(b'j' as u32, 0)));
     RangePolicy => ("Cablage", "Plage libre / contigue", Some(Chord::new(b'g' as u32, 0)));
     CommitRange => ("Cablage", "Valider la plage", Some(Chord::new(ENTER, 0)));
@@ -201,6 +208,9 @@ commands! {
     ToggleIds => ("Vue","Identifiants virtuels",None);
     ToggleConnectorIcons => ("Vue", "Icônes de connectique", None);
     Matrix => ("Vue", "Matrice de câblage", None);
+    MatrixDenser => ("Vue", "Matrice plus compacte", Some(Chord::new(0xffad, 0)));
+    MatrixLarger => ("Vue", "Matrice plus espacée", Some(Chord::new(0xffab, 0)));
+    MatrixFit => ("Vue", "Ajuster la matrice à la largeur", None);
     Rear => ("Vue", "Arriere", None);
     Front => ("Vue", "Facades de patchbay", None);
     Rotate => ("Vue", "Pivoter le module", Some(Chord::new(b'r' as u32, 0)));
@@ -230,6 +240,7 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             SaveProject,
             SaveProjectAs,
             About,
+            Updates,
             Quit,
         ],
         Menu::Edit => &[
@@ -263,6 +274,8 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
         Menu::Cable => &[
             CableProps,
             InsertY,
+            DistributionY,
+            UnknownDistributionY,
             ConnectTo,
             RangePolicy,
             CommitRange,
@@ -274,6 +287,9 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
         Menu::View => &[
             Overview,
             Matrix,
+            MatrixDenser,
+            MatrixLarger,
+            MatrixFit,
             Rear,
             Front,
             Rotate,
@@ -329,6 +345,18 @@ impl Command {
                 | Self::CableColor4
         )
     }
+
+    fn overlaps(self, other: Self) -> bool {
+        fn scope(command: Command) -> u8 {
+            use Command::*;
+            match command {
+                MatrixDenser | MatrixLarger | MatrixFit => 1,
+                InsertY | DistributionY | UnknownDistributionY => 2,
+                _ => 3,
+            }
+        }
+        scope(self) & scope(other) != 0
+    }
 }
 
 impl Keymap {
@@ -339,11 +367,11 @@ impl Keymap {
             .unwrap_or_else(|| command.default_chord())
     }
 
-    pub fn lookup(&self, chord: Chord) -> Option<Command> {
+    pub fn lookup(&self, chord: Chord, accepts: impl Fn(Command) -> bool) -> Option<Command> {
         Command::ALL
             .iter()
             .copied()
-            .find(|&command| self.chord(command) == Some(chord))
+            .find(|&command| accepts(command) && self.chord(command) == Some(chord))
     }
 
     pub fn set(&mut self, command: Command, chord: Option<Chord>) {
@@ -358,7 +386,14 @@ impl Keymap {
         if !chord.assignable() {
             return Err("Touche reservee ou non prise en charge");
         }
-        Ok(self.lookup(chord).filter(|&other| other != command))
+        let mut conflicts = Command::ALL.iter().copied().filter(|&other| {
+            other != command && self.chord(other) == Some(chord) && command.overlaps(other)
+        });
+        let first = conflicts.next();
+        if conflicts.next().is_some() {
+            return Err("Raccourci utilisé dans plusieurs vues. Libérer les affectations d’abord.");
+        }
+        Ok(first)
     }
 
     pub fn config_path() -> Option<PathBuf> {
@@ -389,19 +424,27 @@ impl Keymap {
         map.0.retain(|command, _| !command.retired());
         let mut seen = Vec::new();
         // Keep explicit assignments when a release introduces a new default.
-        for chord in map.0.values().flatten().copied() {
-            if !chord.assignable() || seen.contains(&chord) {
+        for (&command, &chord) in &map.0 {
+            let Some(chord) = chord else { continue };
+            if !chord.assignable()
+                || seen
+                    .iter()
+                    .any(|&(other, key)| key == chord && command.overlaps(other))
+            {
                 return Err("Raccourci réservé ou conflit dans les préférences".into());
             }
-            seen.push(chord);
+            seen.push((command, chord));
         }
         for &command in Command::ALL {
             if let std::collections::btree_map::Entry::Vacant(entry) = map.0.entry(command) {
                 if let Some(chord) = command.default_chord() {
-                    if seen.contains(&chord) {
+                    if seen
+                        .iter()
+                        .any(|&(other, key)| key == chord && command.overlaps(other))
+                    {
                         entry.insert(None);
                     } else {
-                        seen.push(chord);
+                        seen.push((command, chord));
                     }
                 }
             }
@@ -431,4 +474,21 @@ impl Keymap {
         }
         result.map_err(|e| e.to_string())
     }
+}
+
+#[test]
+fn shortcut_conflicts_only_when_contexts_overlap() {
+    let mut map = Keymap::default();
+    let chord = Command::InsertY.default_chord().unwrap();
+    assert_eq!(map.stage(Command::MatrixFit, chord), Ok(None));
+    map.set(Command::MatrixFit, Some(chord));
+    assert_eq!(
+        map.lookup(chord, |command| command == Command::MatrixFit),
+        Some(Command::MatrixFit)
+    );
+    assert_eq!(
+        map.lookup(chord, |command| command == Command::InsertY),
+        Some(Command::InsertY)
+    );
+    assert!(map.stage(Command::Catalog, chord).is_err());
 }

@@ -267,13 +267,15 @@ impl App {
 
     pub(crate) fn cycle_normal_mode(&mut self, unit: UnitId, pair: usize) {
         let current = self.doc.normal_mode(unit, pair);
-        let next = match current {
-            None => Some(NormalMode::Thru),
-            Some(NormalMode::Thru) => Some(NormalMode::HalfNormal),
-            Some(NormalMode::HalfNormal) => Some(NormalMode::Normal),
-            Some(NormalMode::Normal) => None,
+        let Some(wiring) = self.doc.bay_wiring(unit) else {
+            return;
         };
-        self.doc.set_normal_mode(unit, pair, next);
+        let modes = wiring.normal_modes();
+        let pos = current.and_then(|mode| modes.iter().position(|&it| it == mode));
+        let next = modes.get(pos.map_or(0, |i| i + 1)).copied();
+        if !self.doc.set_normal_mode(unit, pair, next) {
+            return;
+        }
         self.refresh_signal();
         self.history.push_change(Change::Mode(unit, pair, current));
         self.reset_edit();
@@ -283,8 +285,13 @@ impl App {
     pub(crate) fn normal_mode_status(&self, unit: UnitId, pair: usize) -> String {
         match self.doc.normal_mode(unit, pair) {
             None => format!(
-                "{} / {pair:02} / Mode non renseigne / Clic : changer",
-                self.doc.alias(unit)
+                "{} / {pair:02} / Mode non renseigné / {} / Clic : changer",
+                self.doc.alias(unit),
+                match self.doc.normal_continuity(unit, pair) {
+                    Some(true) => "Top ↔ Bottom",
+                    Some(false) => "Contact ouvert",
+                    None => "Contact indéterminé",
+                }
             ),
             Some(mode) => format!(
                 "{} / {pair:02} / {} / {} / Saisi / Clic : changer",
@@ -655,7 +662,18 @@ impl App {
         Some(Change::Restore(Box::new(value), Box::new(placement)))
     }
     pub fn range_policy(&mut self) {
-        if matches!(self.sel, Selection::Ports(_)) {
+        if self.matrix.is_some() {
+            self.skip_busy = !self.skip_busy;
+            self.status = if self.skip_busy {
+                "Matrice / Sauter les prises occupées"
+            } else {
+                "Matrice / Plage contiguë"
+            }
+            .into();
+            if let Some(crate::app::Drag::MatrixPatch { target, .. }) = &mut self.drag {
+                *target = None;
+            }
+        } else if matches!(self.sel, Selection::Ports(_)) {
             self.skip_busy = !self.skip_busy;
             self.range_preview();
         }
@@ -979,6 +997,7 @@ mod tests {
             assert_eq!(a.doc.plan_range(&src, &start, true).unwrap().0, dst);
             let before = a.doc.cables.clone();
             a.range_start = Some(start);
+            a.range_policy();
             a.commit_range();
             assert_eq!(a.selected_ids().len(), n);
             for (e, t) in src.iter().zip(dst) {

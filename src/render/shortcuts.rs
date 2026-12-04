@@ -3,14 +3,20 @@ use crate::app::{ShortcutEditor, ShortcutLayout};
 
 impl Surface<'_> {
     pub(super) fn shortcut_editor(&self, a: &App, editor: &ShortcutEditor) -> Result<()> {
+        use crate::locale::text as tr;
         let geometry = ShortcutLayout::new(a.width, a.height);
         let b = geometry.bounds;
         self.clip(b)?;
         self.rect(b.x, b.y, b.width, b.height, RIM)?;
         self.rect(b.x + 1, b.y + 1, b.width - 2, b.height - 2, DARK)?;
         self.rect(b.x + 1, b.y + 1, b.width - 2, 24, PANEL)?;
-        self.text(b.x + 8, b.y + 17, TEAL, "RACCOURCIS CLAVIER")?;
-        self.text(b.right() - 54, b.y + 17, WHITE, "Fermer")?;
+        self.text(
+            b.x + 8,
+            b.y + 17,
+            TEAL,
+            &tr("ui.keyboard", "RACCOURCIS CLAVIER"),
+        )?;
+        self.text(b.right() - 54, b.y + 17, WHITE, &tr("ui.close", "Fermer"))?;
 
         let search = geometry.search;
         self.rect(
@@ -20,19 +26,35 @@ impl Surface<'_> {
             search.height,
             if editor.searching() { SELECTED } else { PANEL },
         )?;
-        let query = if editor.filter.is_empty() {
-            "Rechercher  /  Ctrl+F"
+        if editor.filter.value.is_empty() && !editor.searching() {
+            self.text_fit(
+                search.x + 6,
+                search.y + 16,
+                search.width - 12,
+                MUTED,
+                &format!("{}  /  Ctrl+F", tr("ui.search", "Rechercher")),
+            )?;
         } else {
-            editor.filter.as_str()
-        };
-        self.text_fit(search.x + 6, search.y + 16, search.width - 12, MUTED, query)?;
+            self.text_input(
+                search.x + 6,
+                search.y + 16,
+                search.width - 12,
+                1,
+                &editor.filter,
+            )?;
+        }
         let list = geometry.list;
         let action = list.x + 82;
         let shortcut = list.right() - 122;
         let headings = list.y - 7;
-        self.text(list.x + 6, headings, MUTED, "DOMAINE")?;
-        self.text(action, headings, MUTED, "COMMANDE")?;
-        self.text(shortcut, headings, MUTED, "RACCOURCI")?;
+        self.text(
+            list.x + 6,
+            headings,
+            MUTED,
+            &tr("shortcut.section", "DOMAINE"),
+        )?;
+        self.text(action, headings, MUTED, &tr("shortcut.command", "COMMANDE"))?;
+        self.text(shortcut, headings, MUTED, &tr("shortcut.key", "RACCOURCI"))?;
         self.rect(list.x, list.y, list.width, list.height, BG)?;
 
         for (row, command) in editor
@@ -42,8 +64,17 @@ impl Surface<'_> {
             .enumerate()
         {
             let y = list.y + row as i32 * ShortcutLayout::ROW;
+            let conflict = editor
+                .conflict()
+                .is_some_and(|other| other == command || editor.selected == command);
+            if conflict {
+                self.rect(list.x, y, 3, ShortcutLayout::ROW, super::ERROR)?;
+            }
             if command == editor.selected {
-                self.rect(list.x, y, list.width, ShortcutLayout::ROW, SELECTED)?;
+                self.rect(list.x + 3, y, list.width - 3, ShortcutLayout::ROW, SELECTED)?;
+                if editor.capturing() {
+                    self.rect(shortcut - 6, y + 3, 5, 12, super::ACTIVE)?;
+                }
             }
             self.text(list.x + 6, y + 13, MUTED, command.section())?;
             self.text_fit(
@@ -51,24 +82,59 @@ impl Surface<'_> {
                 y + 13,
                 (shortcut - action - 8).max(0),
                 WHITE,
-                command.label(),
+                &command.label(),
             )?;
             if let Some(chord) = editor.draft.chord(command) {
                 self.text_fit(shortcut, y + 13, 114, TEAL, &chord.label())?;
             } else {
                 self.text(shortcut, y + 13, RIM, "-")?;
             }
+            if let Some((success, _)) = editor.feedback {
+                if conflict || command == editor.selected {
+                    self.rect(
+                        shortcut - 6,
+                        y + ShortcutLayout::ROW - 2,
+                        114,
+                        2,
+                        if success { super::ACTIVE } else { super::ERROR },
+                    )?;
+                }
+            }
         }
-        for (region, name) in
-            geometry
-                .buttons
-                .into_iter()
-                .zip(["Changer", "Effacer", "Defaut", "Tout", "Appliquer"])
-        {
+        for (region, name) in geometry.buttons.into_iter().zip([
+            tr("shortcut.change", "Changer"),
+            tr("shortcut.clear", "Effacer"),
+            tr("shortcut.default", "Défaut"),
+            tr("ui.all", "Tout"),
+            tr("ui.apply", "Appliquer"),
+        ]) {
             self.rect(region.x, region.y, region.width, region.height, PANEL)?;
-            self.text_fit(region.x + 3, region.y + 15, region.width - 6, WHITE, name)?;
+            self.text_fit(region.x + 3, region.y + 15, region.width - 6, WHITE, &name)?;
         }
-        self.text_fit(list.x, b.bottom() - 40, list.width, AMBER, &editor.notice)?;
+        if let Some(command) = editor.conflict() {
+            self.text_fit(
+                list.x,
+                b.bottom() - 53,
+                list.width,
+                super::ERROR,
+                &format!(
+                    "Affecté à « {} » et demandé pour « {} »",
+                    command.label(),
+                    editor.selected.label()
+                ),
+            )?;
+        }
+        self.text_fit(
+            list.x,
+            b.bottom() - 40,
+            list.width,
+            if editor.conflict().is_some() {
+                super::ERROR
+            } else {
+                AMBER
+            },
+            &editor.notice,
+        )?;
         self.clear_clip()
     }
 }

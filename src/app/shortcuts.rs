@@ -1,8 +1,10 @@
 use super::App;
 use crate::{
-    commands::{character, Chord, Command, Keymap, CTRL, ENTER, ESC},
+    commands::{Chord, Command, Keymap, CTRL, ENTER, ESC},
     layout::{Viewport, P},
+    text_input::{TextField, TextInput},
 };
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub(super) struct Candidate {
@@ -16,15 +18,18 @@ enum Focus {
     List,
     Search,
     Capture(Option<Candidate>),
+    ResetAll,
 }
 
 pub struct ShortcutEditor {
     pub draft: Keymap,
-    pub filter: String,
+    pub(crate) filter: TextInput,
     pub offset: usize,
     pub selected: Command,
     pub notice: String,
+    pub(crate) feedback: Option<(bool, Instant)>,
     focus: Focus,
+    last_click: Option<(Command, std::time::Instant)>,
 }
 
 pub struct ShortcutLayout {
@@ -79,13 +84,24 @@ impl ShortcutLayout {
 
 impl ShortcutEditor {
     pub fn matches(&self) -> impl Iterator<Item = Command> + '_ {
-        let filter = self.filter.to_lowercase();
+        let filter = self.filter.value.to_lowercase();
         Command::ALL.iter().copied().filter(move |c| {
             !c.retired()
                 && (filter.is_empty()
                     || c.label().to_lowercase().contains(&filter)
                     || c.section().to_lowercase().contains(&filter))
         })
+    }
+
+    pub fn capturing(&self) -> bool {
+        matches!(self.focus, Focus::Capture(None))
+    }
+
+    pub fn conflict(&self) -> Option<Command> {
+        match self.focus {
+            Focus::Capture(Some(candidate)) => candidate.displaced,
+            _ => None,
+        }
     }
 
     pub fn searching(&self) -> bool {
@@ -100,16 +116,23 @@ impl ShortcutEditor {
         match self.draft.stage(self.selected, chord) {
             Ok(displaced) => {
                 self.focus = Focus::Capture(Some(Candidate { chord, displaced }));
+                if displaced.is_some() {
+                    self.feedback = Some((false, Instant::now() + Duration::from_millis(330)));
+                }
                 let name = chord.label();
                 self.notice(match displaced {
                     Some(other) => format!(
-                        "{name} remplace « {} ». Entree valide, Echap annule",
+                        "{name} / {} ↔ {} / Entrée : réassigner · Échap : annuler",
+                        self.selected.label(),
                         other.label()
                     ),
                     None => format!("{name} / Entree valide, Echap annule"),
                 });
             }
-            Err(error) => self.notice(error),
+            Err(error) => {
+                self.feedback = Some((false, Instant::now() + Duration::from_millis(330)));
+                self.notice(error);
+            }
         }
     }
 
@@ -157,10 +180,12 @@ impl App {
     pub(super) fn open_shortcuts(&mut self) {
         self.shortcuts = Some(ShortcutEditor {
             draft: self.keymap.clone(),
-            filter: String::new(),
+            filter: TextInput::new(String::new(), 64, false),
             offset: 0,
             selected: Command::ALL[0],
             focus: Focus::List,
+            last_click: None,
+            feedback: None,
             notice: self.keymap_error.as_ref().map_or_else(
                 || "Entrée sur une commande pour changer son raccourci".into(),
                 |error| format!("Preferences protegees / {error}"),
@@ -173,7 +198,7 @@ impl App {
             return;
         };
         if editor.draft == self.keymap {
-            self.shortcuts = None;
+            editor.notice("Raccourcis à jour");
             return;
         }
         if self.keymap_error.is_some() {
@@ -185,8 +210,10 @@ impl App {
             .and_then(|path| editor.draft.save(&path));
         match result {
             Ok(()) => {
-                self.keymap = self.shortcuts.take().unwrap().draft;
-                self.status = "Raccourcis enregistres".into();
+                self.keymap = editor.draft.clone();
+                editor.focus = Focus::List;
+                editor.notice("Raccourcis enregistrés");
+                editor.feedback = Some((true, Instant::now() + Duration::from_millis(330)));
             }
             Err(error) => editor.notice(format!("Ecriture impossible / {error}")),
         }
@@ -198,9 +225,20 @@ impl App {
             return;
         };
         match editor.focus {
+            Focus::ResetAll => {
+                if chord.key() == ENTER {
+                    editor.draft = Keymap::default();
+                    editor.focus = Focus::List;
+                    editor.notice("Raccourcis par défaut restaurés dans le brouillon");
+                } else if chord.key() == ESC {
+                    editor.focus = Focus::List;
+                    editor.notice("Restauration annulée");
+                }
+            }
             Focus::Capture(candidate) => {
                 if chord.key() == ESC {
                     editor.focus = Focus::List;
+                    editor.feedback = None;
                     editor.notice("Capture annulee");
                 } else if chord == Chord::new(ENTER, 0) && candidate.is_some() {
                     let c = candidate.unwrap();
@@ -216,21 +254,7 @@ impl App {
             }
             Focus::Search => match chord.key() {
                 ESC | ENTER => editor.focus = Focus::List,
-                0xff08 => {
-                    editor.filter.pop();
-                    editor.offset = 0;
-                }
-                key if key == b'a' as u32 && chord.modifiers() == CTRL => {
-                    editor.filter.clear();
-                    editor.offset = 0;
-                }
-                _ if chord.modifiers() & !crate::commands::SHIFT == 0 => {
-                    if let Some(ch) = character(sym).filter(|_| editor.filter.chars().count() < 48)
-                    {
-                        editor.filter.push(ch);
-                        editor.offset = 0;
-                    }
-                }
+                _ if editor.filter.key(chord, sym) => editor.offset = 0,
                 _ => (),
             },
             Focus::List => match chord.key() {
@@ -264,6 +288,18 @@ impl App {
         } else if button == 1 {
             if geometry.search.contains(at) {
                 editor.focus = Focus::Search;
+                let area = geometry.search;
+                self.begin_text_selection(
+                    TextField::Shortcut,
+                    Viewport {
+                        x: area.x + 6,
+                        y: area.y + 7,
+                        width: area.width - 12,
+                        height: 14,
+                    },
+                    at,
+                    false,
+                );
             } else if let Some(i) = geometry.buttons.iter().position(|bbox| bbox.contains(at)) {
                 match i {
                     0 => editor.change(),
@@ -274,9 +310,10 @@ impl App {
                     }
                     2 => editor.reset_one(),
                     3 => {
-                        editor.draft = Keymap::default();
-                        editor.focus = Focus::List;
-                        editor.notice("Tous les raccourcis par defaut dans le brouillon");
+                        editor.focus = Focus::ResetAll;
+                        editor.notice(
+                            "Restaurer tous les raccourcis ? Entrée : confirmer · Échap : annuler",
+                        );
                     }
                     4 => self.apply_shortcuts(),
                     _ => (),
@@ -288,8 +325,17 @@ impl App {
                     if let Some(selected) = selected {
                         editor.selected = selected;
                         editor.focus = Focus::List;
-                        if at.x >= f64::from(geometry.list.right() - 122) {
+                        let now = std::time::Instant::now();
+                        let is_cell = at.x >= f64::from(geometry.list.right() - 122);
+                        if is_cell
+                            && editor.last_click.is_some_and(|(previous, time)| {
+                                previous == selected && now.duration_since(time).as_millis() <= 350
+                            })
+                        {
                             editor.change();
+                            editor.last_click = None;
+                        } else {
+                            editor.last_click = is_cell.then_some((selected, now));
                         }
                     }
                 }
