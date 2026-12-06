@@ -756,7 +756,7 @@ impl<'a> Surface<'a> {
             _ => None,
         };
         let unit_is_active = |unit| active_unit == Some(unit) || (input && a.unit_selected(unit));
-        let group_selected = input && matches!(a.sel, Selection::Units(_));
+        let group_selected = input && matches!(a.sel, Selection::Units(_) | Selection::Frame(_));
         let mut marker_budget = 32usize;
         let mut pulse_budget = 12usize;
         if face == View::Rear {

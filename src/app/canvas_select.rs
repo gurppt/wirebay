@@ -2,6 +2,33 @@ use super::{rear::segment_distance, App, Selection, View};
 use crate::{document::End, instance::UnitId, layout::P, selection::Rect};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy)]
+pub(crate) enum BoxSelection {
+    Replace,
+    Extend,
+    Toggle,
+}
+
+impl BoxSelection {
+    fn combine<T: Ord>(self, mut previous: BTreeSet<T>, hits: BTreeSet<T>) -> BTreeSet<T> {
+        match self {
+            Self::Replace => hits,
+            Self::Extend => {
+                previous.extend(hits);
+                previous
+            }
+            Self::Toggle => {
+                for hit in hits {
+                    if !previous.remove(&hit) {
+                        previous.insert(hit);
+                    }
+                }
+                previous
+            }
+        }
+    }
+}
+
 impl App {
     pub(super) fn set_units(&mut self, units: BTreeSet<UnitId>) {
         self.reset_edit();
@@ -123,39 +150,33 @@ impl App {
             .map_or(closest, |path| path.id)
     }
 
-    pub(crate) fn finish_canvas_box(&mut self, screen: Rect, toggle: bool) {
+    pub(crate) fn finish_canvas_box(&mut self, screen: Rect, mode: BoxSelection) {
         let camera = *self.active_camera();
         let world = Rect {
             a: camera.world(screen.a),
             b: camera.world(screen.b),
         };
         let layout = self.active_layout();
-        if self.view == View::Rear {
-            let hits: BTreeSet<_> = layout
-                .blocks
-                .iter()
-                .filter(|(unit, block)| {
-                    self.folded_owner(**unit).is_none()
-                        && world.contains(block.pos)
-                        && world.contains(block.pos + block.size)
-                })
-                .map(|(&id, _)| id)
-                .collect();
-            if !hits.is_empty() {
-                let previous = match &self.sel {
-                    Selection::Unit(unit) => BTreeSet::from([*unit]),
-                    Selection::Units(units) => units.clone(),
-                    _ => BTreeSet::new(),
-                };
-                self.set_units(if toggle {
-                    previous.symmetric_difference(&hits).copied().collect()
-                } else {
-                    hits
-                });
-                return;
-            }
+        let hits: BTreeSet<_> = layout
+            .blocks
+            .iter()
+            .filter(|(unit, block)| {
+                (self.view == View::Front || self.folded_owner(**unit).is_none())
+                    && world.contains(block.pos)
+                    && world.contains(block.pos + block.size)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        if !hits.is_empty() {
+            let previous = match &self.sel {
+                Selection::Unit(unit) => BTreeSet::from([*unit]),
+                Selection::Units(units) => units.clone(),
+                _ => BTreeSet::new(),
+            };
+            self.set_units(mode.combine(previous, hits));
+            return;
         }
-        let mut pins: BTreeSet<_> = layout
+        let pins: BTreeSet<_> = layout
             .blocks
             .iter()
             .filter(|(u, _)| self.view == View::Front || self.folded_owner(**u).is_none())
@@ -170,23 +191,18 @@ impl App {
             .map(|pin| pin.end.clone())
             .collect();
         if !pins.is_empty() {
-            if let Selection::Ports(ends) = &self.sel {
-                if toggle {
-                    for end in ends {
-                        if !pins.remove(end) {
-                            pins.insert(end.clone());
-                        }
-                    }
-                }
-            }
-            self.set_ports(pins.into_iter().collect());
+            let previous = match &self.sel {
+                Selection::Ports(ends) => ends.iter().cloned().collect(),
+                _ => BTreeSet::new(),
+            };
+            self.set_ports(mode.combine(previous, pins).into_iter().collect());
             return;
         }
         let crosses = |path: &[P]| {
             path.windows(2)
                 .any(|line| screen.intersects_segment(line[0], line[1]))
         };
-        let cables = if self.view == View::Rear {
+        let cables: BTreeSet<_> = if self.view == View::Rear {
             self.rear_geometry()
                 .paths
                 .iter()
@@ -199,6 +215,8 @@ impl App {
                 .map(|path| path.id)
                 .collect()
         };
-        self.set_cables(cables, toggle);
+        if !cables.is_empty() || matches!(mode, BoxSelection::Replace) {
+            self.set_cables(mode.combine(self.selected_ids(), cables), false);
+        }
     }
 }

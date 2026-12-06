@@ -51,7 +51,7 @@ impl App {
             ],
             DockTab::Colors => &[CycleColor, Preferences],
             DockTab::Item => match self.sel {
-                Selection::Units(_)
+                Selection::Frame(_) | Selection::Units(_)
                     if self
                         .frame_target
                         .is_some_and(|id| self.frames.contains_key(&id)) =>
@@ -71,7 +71,7 @@ impl App {
                         DistributeY,
                     ]
                 }
-                Selection::Units(_) => &[
+                Selection::Frame(_) | Selection::Units(_) => &[
                     CreateFrame,
                     AlignLeft,
                     AlignRight,

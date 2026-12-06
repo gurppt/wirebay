@@ -65,8 +65,18 @@ impl App {
                     && matches!(&self.sel,Selection::Units(ids) if ids.iter().all(|&u|self.frame_for(u).is_none()))
             }
             AlignLeft | AlignRight | AlignCenter | DistributeX | DistributeY => {
-                self.view == View::Rear
-                    && matches!(&self.sel,Selection::Units(ids) if ids.iter().all(|&u|!self.move_locked(u)))
+                if self.view != View::Rear {
+                    return false;
+                }
+                let ids = match &self.sel {
+                    Selection::Units(ids) => ids,
+                    Selection::Frame(id) => match self.frames.get(id) {
+                        Some(frame) => &frame.members,
+                        None => return false,
+                    },
+                    _ => return false,
+                };
+                ids.len() >= 2 && ids.iter().all(|&u| !self.move_locked(u))
             }
             FoldFrame | RenameFrame | LockFrame | ColorFrame | DissolveFrame | AddFrameMembers
             | RemoveFrameMembers => {
@@ -94,7 +104,11 @@ impl App {
             Redo => self.history.can_step(true),
             Delete => matches!(
                 self.sel,
-                Selection::Unit(_) | Selection::Cable(_) | Selection::Group(_)
+                Selection::Unit(_)
+                    | Selection::Units(_)
+                    | Selection::Frame(_)
+                    | Selection::Cable(_)
+                    | Selection::Group(_)
             ),
             AssembleMultipair => {
                 self.view == View::Rear

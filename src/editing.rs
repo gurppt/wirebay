@@ -16,6 +16,7 @@ use wirebay::document::project::{RouteDrawing, RouteKey};
 
 type Drawings = std::collections::BTreeMap<RouteKey, RouteDrawing>;
 type Saved = Vec<(u32, Option<Cable>)>;
+type Restoration = (RemovedUnit, Placement);
 
 enum Change {
     Definition(UnitId, Box<crate::document::Definition>, Option<usize>),
@@ -30,12 +31,14 @@ enum Change {
     Presets(Vec<(String, Option<PatchState>)>),
     Stock(CableSpec, u32),
     Label(End, Option<PatchLabelOverride>),
-    Restore(Box<RemovedUnit>, Box<Placement>),
-    Remove(UnitId),
+    Restore(Vec<Restoration>),
+    Remove(Vec<UnitId>),
     Bay(UnitId, Box<BayConfig>, bool, Option<usize>),
 }
 struct Placement {
     drawings: Drawings,
+    open_relations: Vec<(UnitId, UnitId)>,
+    suspended_relations: Vec<(UnitId, UnitId)>,
     frame: Option<(u32, wirebay::document::project::StudioFrame)>,
     rear: Option<Block>,
     front: Option<Block>,
@@ -75,7 +78,10 @@ impl History {
                 .iter()
                 .filter_map(|(_, c)| c.as_ref())
                 .all(compatible),
-            Change::Restore(unit, _) => unit.cables().all(compatible),
+            Change::Restore(units) => units
+                .iter()
+                .flat_map(|(unit, _)| unit.cables())
+                .all(compatible),
             Change::Patch(state) => state.compatible_routes(u, def),
             _ => true,
         })
@@ -173,13 +179,14 @@ impl App {
         self.rear_geometry_cache.get_mut().take();
         self.history.push_change(Change::Frame(id, old));
     }
-    pub(crate) fn record_positions(&mut self, origins: Vec<(UnitId, P)>) {
-        if origins
+    pub(crate) fn record_positions(&mut self, origins: Vec<(UnitId, P)>) -> bool {
+        let changed = origins
             .iter()
-            .any(|&(unit, origin)| self.layout.blocks[&unit].pos != origin)
-        {
+            .any(|&(unit, origin)| self.layout.blocks[&unit].pos != origin);
+        if changed {
             self.history.push_change(Change::Positions(origins));
         }
+        changed
     }
 
     pub(crate) fn edit_multipair(
@@ -334,7 +341,7 @@ impl App {
         self.flash_connections(ids);
     }
     pub(crate) fn record_placement(&mut self, unit: UnitId) {
-        self.history.push_change(Change::Remove(unit));
+        self.history.push_change(Change::Remove(vec![unit]));
     }
     pub(crate) fn edit_bay(
         &mut self,
@@ -495,46 +502,21 @@ impl App {
                 let current = self.swap_label(end.clone(), previous);
                 Change::Label(end, current)
             }
-            Change::Remove(unit) => {
-                let Some(change) = self.remove_unit(unit) else {
-                    return;
-                };
-                change
+            change @ (Change::Remove(_) | Change::Restore(_)) => {
+                match self.swap_removed_units(change) {
+                    Ok(inverse) => inverse,
+                    Err(change) => {
+                        if redo {
+                            self.history.redo.push(change);
+                        } else {
+                            self.history.undo.push_back(change);
+                        }
+                        self.status =
+                            "Opération impossible : appareils absents ou prises en conflit".into();
+                        return;
+                    }
+                }
             }
-            Change::Restore(value, placement) => match self.doc.restore_unit(*value) {
-                Ok(unit) => {
-                    self.routes.extend(placement.drawings);
-                    if let Some((id, f)) = placement.frame {
-                        self.frames.insert(id, f);
-                    }
-                    if let Some(rear) = placement.rear {
-                        self.layout.blocks.insert(unit, rear);
-                    }
-                    if let Some(front) = placement.front {
-                        self.front_layout.blocks.insert(unit, front);
-                    }
-                    if let Some(color) = placement.color {
-                        self.module_colors.insert(unit, color);
-                    }
-                    for (index, source) in placement.sources {
-                        self.signal_sources
-                            .insert(index.min(self.signal_sources.len()), source);
-                    }
-                    self.update_rear_links();
-                    self.update_viewports();
-                    Change::Remove(unit)
-                }
-                Err(value) => {
-                    let change = Change::Restore(value, placement);
-                    if redo {
-                        self.history.redo.push(change);
-                    } else {
-                        self.history.undo.push_back(change);
-                    }
-                    self.status = "Restauration impossible : appareil ou prises en conflit".into();
-                    return;
-                }
-            },
         };
         if redo {
             self.history.undo.push_back(inverse)
@@ -602,12 +584,22 @@ impl App {
         self.status = format!("Couleur appliquee a {} cables", ids.len());
     }
     pub fn delete(&mut self) {
-        if let Selection::Unit(unit) = self.sel {
-            let alias = self.doc.alias(unit).to_owned();
-            if let Some(change) = self.remove_unit(unit) {
+        if let Selection::Frame(id) = self.sel {
+            if self.frames.contains_key(&id) {
+                self.edit_frame(id, None);
+                self.reset_edit();
+                self.status = "Conteneur dissocié / Ctrl+Z : annuler".into();
+            }
+            return;
+        }
+        if matches!(self.sel, Selection::Unit(_) | Selection::Units(_)) {
+            let units: Vec<_> = self.selected_units().into_iter().collect();
+            let count = units.len();
+            if let Ok(change) = self.swap_removed_units(Change::Remove(units)) {
                 self.history.push_change(change);
                 self.reset_edit();
-                self.status = format!("{alias} et ses cordons ont ete retires / Ctrl+Z : annuler");
+                self.status =
+                    format!("{count} module(s) et leurs cordons retirés / Ctrl+Z : annuler");
             }
             return;
         }
@@ -624,8 +616,46 @@ impl App {
         self.status = format!("{} cables retires   /   Ctrl+Z : annuler", ids.len());
     }
 
-    fn remove_unit(&mut self, unit: UnitId) -> Option<Change> {
-        let value = self.doc.remove_unit(unit)?;
+    fn swap_removed_units(&mut self, change: Change) -> Result<Change, Change> {
+        let inverse = match change {
+            Change::Remove(units) => {
+                if units.is_empty() || units.iter().any(|&unit| self.doc.instance(unit).is_none()) {
+                    return Err(Change::Remove(units));
+                }
+                Change::Restore(units.into_iter().map(|unit| self.take_unit(unit)).collect())
+            }
+            Change::Restore(restorations) => {
+                // Later removals must be restored before earlier ones that own their shared cables.
+                let (removed, placements): (Vec<_>, Vec<_>) =
+                    restorations.into_iter().rev().unzip();
+                let units = match self.doc.restore_units(removed) {
+                    Ok(units) => units,
+                    Err(removed) => {
+                        return Err(Change::Restore(
+                            removed.into_iter().zip(placements).rev().collect(),
+                        ));
+                    }
+                };
+                for (&unit, placement) in units.iter().zip(placements) {
+                    self.restore_unit_placement(unit, placement);
+                }
+                Change::Remove(units.into_iter().rev().collect())
+            }
+            _ => unreachable!("a unit removal or restoration"),
+        };
+        self.update_rear_links();
+        self.update_viewports();
+        self.sidebar_offset = self
+            .sidebar_offset
+            .min(self.parc_rows().len().saturating_sub(self.sidebar_rows()));
+        Ok(inverse)
+    }
+
+    fn take_unit(&mut self, unit: UnitId) -> Restoration {
+        let value = self
+            .doc
+            .remove_unit(unit)
+            .expect("validated module selection");
         let mut sources = Vec::new();
         let mut index = 0;
         self.signal_sources.retain(|source| {
@@ -644,22 +674,58 @@ impl App {
             }
             (id, old)
         });
+        let take_relations = |relations: &mut BTreeSet<(UnitId, UnitId)>| {
+            let mut removed = Vec::new();
+            relations.retain(|&(a, b)| {
+                if a == unit || b == unit {
+                    removed.push((a, b));
+                    false
+                } else {
+                    true
+                }
+            });
+            removed
+        };
         let placement = Placement {
             drawings: self.take_removed_drawings(),
+            open_relations: take_relations(&mut self.open_relations),
+            suspended_relations: self
+                .suspended_relations
+                .as_mut()
+                .map_or_else(Vec::new, take_relations),
             frame,
             sources,
             rear: self.layout.blocks.remove(&unit),
             front: self.front_layout.blocks.remove(&unit),
             color: self.module_colors.remove(&unit),
         };
-        self.update_rear_links();
-        self.update_viewports();
-        self.sidebar_offset = self.sidebar_offset.min(
-            self.visible_units()
-                .count()
-                .saturating_sub(self.sidebar_rows()),
-        );
-        Some(Change::Restore(Box::new(value), Box::new(placement)))
+        (value, placement)
+    }
+
+    fn restore_unit_placement(&mut self, unit: UnitId, placement: Placement) {
+        self.routes.extend(placement.drawings);
+        self.open_relations.extend(placement.open_relations);
+        if !placement.suspended_relations.is_empty() {
+            self.suspended_relations
+                .get_or_insert_with(BTreeSet::new)
+                .extend(placement.suspended_relations);
+        }
+        if let Some((id, frame)) = placement.frame {
+            self.frames.insert(id, frame);
+        }
+        if let Some(rear) = placement.rear {
+            self.layout.blocks.insert(unit, rear);
+        }
+        if let Some(front) = placement.front {
+            self.front_layout.blocks.insert(unit, front);
+        }
+        if let Some(color) = placement.color {
+            self.module_colors.insert(unit, color);
+        }
+        for (index, source) in placement.sources {
+            self.signal_sources
+                .insert(index.min(self.signal_sources.len()), source);
+        }
     }
     pub fn range_policy(&mut self) {
         if self.matrix.is_some() {
@@ -799,11 +865,140 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{BoxSelection, Menu};
+    use crate::commands::{Chord, Command};
     use crate::selection::Rect;
-    use crate::{document::Origin, layout::p};
+    use crate::{
+        document::{Document, Origin},
+        layout::p,
+    };
     fn app() -> App {
         App::new(1000, 532)
     }
+
+    #[test]
+    fn deleting_two_units_restores_their_shared_cable_and_dependents_in_one_step() {
+        let mut doc = Document::empty();
+        let [a, b, c, d] = std::array::from_fn(|_| doc.install_patchbay(4).unwrap());
+        let ab = doc
+            .connect(End::new(a, "rear-top-1"), End::new(b, "rear-bottom-1"))
+            .unwrap();
+        let ac = doc
+            .connect(End::new(a, "rear-top-2"), End::new(c, "rear-bottom-2"))
+            .unwrap();
+        let cd = doc
+            .connect(End::new(c, "rear-top-1"), End::new(d, "rear-bottom-1"))
+            .unwrap();
+        doc.connect(End::new(a, "front-top-3"), End::new(b, "front-bottom-3"))
+            .unwrap();
+        doc.set_normal_mode(a, 2, Some(NormalMode::Thru));
+        let preset = doc.capture_patch();
+        doc.swap_preset("Test".into(), Some(preset.clone()));
+        let mut pair = doc.propose_multipair(&BTreeSet::from([ab, ac])).unwrap();
+        pair.name = "Multipaire test".into();
+        let pair_id = doc.next_multipair().unwrap();
+        doc.swap_multipair(pair_id, Some(pair.clone())).unwrap();
+        let cables = doc.cables.clone();
+        let mut app = App::with_document(1024, 600, doc);
+        app.execute(Command::Rear);
+        let bounds = |app: &App, unit| {
+            let block = &app.layout.blocks[&unit];
+            Rect {
+                a: app.camera.screen(block.pos) - p(1., 1.),
+                b: app.camera.screen(block.pos + block.size) + p(1., 1.),
+            }
+        };
+        let frame = wirebay::document::project::StudioFrame {
+            members: BTreeSet::from([a, b, c]),
+            name: "Régie".into(),
+            color: 2,
+            locked: false,
+            folded: false,
+        };
+        app.frames.insert(1, frame.clone());
+        app.open_relations.insert((a, b));
+        app.module_colors.insert(b, 5);
+        let drawing = RouteDrawing {
+            label: Some(0.6),
+            guides: Vec::new(),
+        };
+        app.routes.insert((ab, false), drawing.clone());
+        let rear_pos = app.layout.blocks[&b].pos;
+        let front_pos = app.front_layout.blocks[&b].pos;
+        app.finish_canvas_box(bounds(&app, a), BoxSelection::Replace);
+        app.finish_canvas_box(bounds(&app, a), BoxSelection::Extend);
+        assert!(app.sel == Selection::Unit(a));
+        app.finish_canvas_box(bounds(&app, b), BoxSelection::Extend);
+        assert!(matches!(&app.sel, Selection::Units(units) if *units == BTreeSet::from([a, b])));
+
+        app.toggle_menu(Menu::Edit);
+        app.dispatch_key(Chord::new(0xff1b, 0), 0xff1b);
+        app.dispatch_key(Chord::new(0xffff, 0), 0xffff);
+        assert_eq!(app.doc.units().collect::<Vec<_>>(), vec![c, d]);
+        assert_eq!(app.doc.cables.keys().copied().collect::<Vec<_>>(), vec![cd]);
+        assert_eq!(app.frames[&1].members, BTreeSet::from([c]));
+        assert_eq!(app.doc.multipairs()[&pair_id], pair);
+        assert_eq!(app.doc.multipairs()[&pair_id].connected(&app.doc), 0);
+        assert!(app.doc.apply_patch(preset.clone()).is_err());
+        assert_eq!(app.history.undo.len(), 1);
+        app.undo(false);
+        assert_eq!(app.doc.cables, cables);
+        assert_eq!(app.doc.capture_patch(), preset);
+        assert_eq!(app.doc.multipairs()[&pair_id].connected(&app.doc), 2);
+        assert_eq!(app.frames[&1], frame);
+        assert_eq!(app.routes[&(ab, false)], drawing);
+        assert!(app.open_relations.contains(&(a, b)));
+        assert_eq!(app.module_colors[&b], 5);
+        assert_eq!(app.layout.blocks[&b].pos, rear_pos);
+        assert_eq!(app.front_layout.blocks[&b].pos, front_pos);
+        app.undo(true);
+        assert_eq!(app.doc.units().collect::<Vec<_>>(), vec![c, d]);
+        assert_eq!(app.doc.cables.keys().copied().collect::<Vec<_>>(), vec![cd]);
+    }
+
+    #[test]
+    fn a_click_on_an_unsnapped_unit_only_selects_it() {
+        let mut doc = Document::empty();
+        let unit = doc.install_patchbay(4).unwrap();
+        let mut app = App::with_document(1024, 600, doc);
+        app.execute(Command::Rear);
+        let block = app.layout.blocks.get_mut(&unit).unwrap();
+        block.pos = block.pos + p(1., 3.);
+        let before = block.pos;
+        let target = app.camera.screen(block.pos + block.size * 0.5);
+        app.press(1, target, false, false);
+        app.motion(target + p(1., 0.));
+        app.release();
+        assert!(app.sel == Selection::Unit(unit));
+        assert_eq!(app.layout.blocks[&unit].pos, before);
+        assert!(!app.history.can_step(false));
+    }
+    #[test]
+    fn one_pixel_at_low_zoom_does_not_move_selected_units() {
+        let mut doc = Document::empty();
+        let a = doc.install_patchbay(4).unwrap();
+        let b = doc.install_patchbay(4).unwrap();
+        let mut app = App::with_document(1024, 600, doc);
+        app.execute(Command::Rear);
+        app.camera.zoom = 0.2;
+        let start = p(100., 100.);
+        let at = app.camera.screen(start);
+        let origins = vec![
+            (a, app.layout.blocks[&a].pos),
+            (b, app.layout.blocks[&b].pos),
+        ];
+        app.begin_block_move(crate::app::Drag::Blocks {
+            start,
+            origins: origins.clone(),
+        });
+        app.motion(at + p(1., 0.));
+        app.release();
+        for (id, origin) in origins {
+            assert_eq!(app.layout.blocks[&id].pos, origin);
+        }
+        assert!(!app.history.can_step(false));
+    }
+
     #[test]
     fn demo_covers_each_unit_and_leaves_reference_intact() {
         let a = app();
@@ -905,7 +1100,7 @@ mod tests {
             a: anchor(2) - p(2., 2.),
             b: anchor(1) + p(2., 2.),
         };
-        a.finish_canvas_box(rect, false);
+        a.finish_canvas_box(rect, crate::app::BoxSelection::Replace);
         assert!(matches!(&a.sel, Selection::Ports(ends) if ends.len() == 2));
         let pair = a
             .rear_links
@@ -945,7 +1140,7 @@ mod tests {
             a: center - p(0.5, 0.5),
             b: center + p(0.5, 0.5),
         };
-        a.finish_canvas_box(rect(anchor), false);
+        a.finish_canvas_box(rect(anchor), crate::app::BoxSelection::Replace);
         assert!(a.selected_ids().is_empty());
         let center = a
             .rear_badges()
@@ -953,7 +1148,7 @@ mod tests {
             .find(|(id, _)| *id == pair)
             .unwrap()
             .1;
-        a.finish_canvas_box(rect(center), false);
+        a.finish_canvas_box(rect(center), crate::app::BoxSelection::Replace);
         assert!(a.selected_ids().is_empty());
     }
     #[test]

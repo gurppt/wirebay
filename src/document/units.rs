@@ -321,12 +321,73 @@ impl Document {
         self.patch_label_overrides.extend(value.labels);
         Ok(value.id)
     }
+
+    /// Restore a batch in dependency order. A conflict hands the original batch back for retry.
+    pub fn restore_units(
+        &mut self,
+        values: Vec<RemovedUnit>,
+    ) -> Result<Vec<UnitId>, Vec<RemovedUnit>> {
+        let counters = (self.next_unit, self.next);
+        let mut values = values.into_iter();
+        let mut restored = Vec::with_capacity(values.len());
+        while let Some(value) = values.next() {
+            match self.restore_unit(value) {
+                Ok(unit) => restored.push(unit),
+                Err(value) => {
+                    // Remove in reverse, so each shared cable returns to its original record.
+                    let mut retry: Vec<_> = restored
+                        .into_iter()
+                        .rev()
+                        .map(|unit| self.remove_unit(unit).expect("unit just restored"))
+                        .collect();
+                    retry.reverse();
+                    retry.push(*value);
+                    retry.extend(values);
+                    (self.next_unit, self.next) = counters;
+                    return Err(retry);
+                }
+            }
+        }
+        Ok(restored)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::document::PatchColor;
+
+    #[test]
+    fn restoration_conflict_rolls_back_an_already_restored_unit() {
+        let mut doc = Document::empty();
+        let [a, b, c, d] = std::array::from_fn(|_| doc.install_patchbay(4).unwrap());
+        let a_out = End::new(a, "rear-top-1");
+        let b_in = End::new(b, "rear-bottom-1");
+        let c_in = End::new(c, "rear-bottom-1");
+        let shared = doc.connect(a_out.clone(), b_in).unwrap();
+        let outer = doc
+            .connect(End::new(a, "rear-top-2"), c_in.clone())
+            .unwrap();
+        let first = doc.remove_unit(a).unwrap();
+        let second = doc.remove_unit(b).unwrap();
+        let conflict = doc.connect(End::new(d, "rear-top-1"), c_in).unwrap();
+        let Err(retry) = doc.restore_units(vec![second, first]) else {
+            panic!("a conflicting cable must prevent restoration");
+        };
+        assert_eq!(doc.units().collect::<Vec<_>>(), vec![c, d]);
+        assert_eq!(
+            doc.cables.keys().copied().collect::<Vec<_>>(),
+            vec![conflict]
+        );
+        doc.cables.remove(&conflict);
+        assert_eq!(doc.restore_units(retry).ok(), Some(vec![b, a]));
+        assert_eq!(doc.units().collect::<Vec<_>>(), vec![a, b, c, d]);
+        assert_eq!(
+            doc.cables.keys().copied().collect::<Vec<_>>(),
+            vec![shared, outer]
+        );
+        assert_eq!(doc.attached(&a_out), Some(shared));
+    }
 
     #[test]
     fn empty_document_accepts_independent_hardware_and_variable_bays() {

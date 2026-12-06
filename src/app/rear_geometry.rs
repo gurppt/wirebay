@@ -876,7 +876,7 @@ fn camera_edits_and_a_cancelled_obstacle_drag_keep_valid_paths() {
     app.begin_block_move(crate::app::Drag::Block {
         unit: obstacle,
         origin: old,
-        offset: p(40., 40.),
+        start: old + p(40., 40.),
     });
     app.layout.blocks.get_mut(&obstacle).unwrap().pos = p(238., 32.);
     app.rear_geometry();

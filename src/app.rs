@@ -2,6 +2,7 @@ mod about;
 mod command_dispatch;
 pub use about::About;
 mod canvas_select;
+pub(crate) use canvas_select::BoxSelection;
 mod connect_to;
 mod cords;
 pub(crate) mod dock;
@@ -78,6 +79,7 @@ pub const LIST_START: i32 = HEADER + 33;
 pub enum Selection {
     Unit(UnitId),
     Units(BTreeSet<UnitId>),
+    Frame(u32),
     Cable(u32),
     Group(BTreeSet<u32>),
     Ports(Vec<End>),
@@ -158,7 +160,7 @@ pub enum Drag {
     },
     Box {
         rect: Rect,
-        toggle: bool,
+        mode: BoxSelection,
     },
     Text {
         area: Viewport,
@@ -193,7 +195,7 @@ pub enum Drag {
     },
     Block {
         unit: UnitId,
-        offset: P,
+        start: P,
         origin: P,
     },
     Blocks {
@@ -640,6 +642,10 @@ impl App {
         match &self.sel {
             Selection::Unit(selected) => *selected == unit,
             Selection::Units(units) => units.contains(&unit),
+            Selection::Frame(id) => self
+                .frames
+                .get(id)
+                .is_some_and(|f| f.members.contains(&unit)),
             _ => false,
         }
     }
@@ -829,6 +835,15 @@ impl App {
     pub(crate) fn in_canvas(&self, s: P) -> bool {
         self.active_camera().viewport.contains(s)
     }
+    fn block_move_delta(&self, start: P, at: P) -> P {
+        let delta = at - start;
+        if delta.x.hypot(delta.y) * self.active_camera().zoom >= 4. {
+            delta
+        } else {
+            p(0., 0.)
+        }
+    }
+
     pub(crate) fn begin_block_move(&mut self, drag: Drag) {
         if self.view == View::Rear && !self.open_relations.is_empty() {
             self.rear_geometry();
@@ -1361,14 +1376,9 @@ impl App {
             if button == 1 && (0..self.sidebar_rows() as i32 * self.step()).contains(&y) {
                 let at = self.sidebar_offset + (y / self.step()) as usize;
                 match self.parc_rows().get(at).copied() {
-                    Some(ParcRow::Unit(u)) if (ctrl || shift) && self.view == View::Rear => {
-                        self.toggle_unit(u)
-                    }
+                    Some(ParcRow::Unit(u)) if ctrl || shift => self.toggle_unit(u),
                     Some(ParcRow::Unit(u)) => self.focus(u),
-                    Some(ParcRow::Frame(id)) => {
-                        self.frame_target = Some(id);
-                        self.set_units(self.frames[&id].members.clone());
-                    }
+                    Some(ParcRow::Frame(id)) => self.select_frame_membership(id),
                     _ => (),
                 }
             }
@@ -1488,14 +1498,18 @@ impl App {
         }
         if shift || ctrl {
             match hit {
-                Some(Hit::Unit(unit)) if self.view == View::Rear => self.toggle_unit(unit),
+                Some(Hit::Unit(unit)) => self.toggle_unit(unit),
                 Some(Hit::Pin(end)) => self.toggle_port(end),
                 Some(Hit::Cable(id)) => self.set_cables(BTreeSet::from([id]), true),
                 Some(Hit::Relation(pair)) => self.set_cables(self.rear_links[&pair].clone(), true),
                 _ => {
                     self.drag = Some(Drag::Box {
                         rect: Rect { a: s, b: s },
-                        toggle: true,
+                        mode: if ctrl {
+                            BoxSelection::Toggle
+                        } else {
+                            BoxSelection::Extend
+                        },
                     })
                 }
             }
@@ -1540,27 +1554,28 @@ impl App {
                 }
             }
             Some(Hit::Unit(unit)) => {
-                if let Selection::Units(units) = &self.sel {
-                    if self.view == View::Rear && units.contains(&unit) {
-                        if units.iter().any(|&u| self.move_locked(u)) {
-                            return;
-                        }
-                        let origins = units
-                            .iter()
-                            .map(|&u| (u, self.layout.blocks[&u].pos))
-                            .collect();
-                        self.begin_block_move(Drag::Blocks { start: w, origins });
+                if self.view == View::Rear
+                    && matches!(self.sel, Selection::Units(_) | Selection::Frame(_))
+                    && self.unit_selected(unit)
+                {
+                    let units = self.selected_units();
+                    if units.iter().any(|&u| self.move_locked(u)) {
                         return;
                     }
+                    let origins = units
+                        .iter()
+                        .map(|&u| (u, self.layout.blocks[&u].pos))
+                        .collect();
+                    self.begin_block_move(Drag::Blocks { start: w, origins });
+                    return;
                 }
                 self.select_unit(unit);
                 if (self.view == View::Rear && !self.move_locked(unit))
                     || self.doc.front_source(unit)
                 {
-                    let offset = w - self.active_layout().blocks[&unit].pos;
                     self.begin_block_move(Drag::Block {
                         unit,
-                        offset,
+                        start: w,
                         origin: self.active_layout().blocks[&unit].pos,
                     });
                 }
@@ -1579,7 +1594,7 @@ impl App {
             None => {
                 self.drag = Some(Drag::Box {
                     rect: Rect { a: s, b: s },
-                    toggle: false,
+                    mode: BoxSelection::Replace,
                 })
             }
         }
@@ -1803,8 +1818,17 @@ impl App {
                 camera.origin =
                     origin + p((start.x - s.x) / camera.zoom, (start.y - s.y) / camera.zoom);
             }
-            Some(Drag::Block { unit, offset, .. }) => {
-                let pos = (w - offset).snap();
+            Some(Drag::Block {
+                unit,
+                start,
+                origin,
+            }) => {
+                let delta = self.block_move_delta(start, w);
+                let pos = if delta != p(0., 0.) {
+                    (origin + delta).snap()
+                } else {
+                    origin
+                };
                 let (layout, camera) = match self.view {
                     View::Rear => (&mut self.layout, &mut self.camera),
                     View::Front => (&mut self.front_layout, &mut self.front_camera),
@@ -1816,7 +1840,7 @@ impl App {
                 }
             }
             Some(Drag::Blocks { start, ref origins }) => {
-                let delta = (w - start).snap();
+                let delta = self.block_move_delta(start, w).snap();
                 for &(unit, origin) in origins {
                     let block = self.layout.blocks.get_mut(&unit).unwrap();
                     if block.pos != origin + delta {
@@ -1885,19 +1909,20 @@ impl App {
                 self.status = "Tracé graphique modifié / Ctrl+Z : annuler".into();
             }
             Some(Drag::Block { unit, origin, .. }) => {
-                if self.view == View::Rear {
-                    self.record_positions(vec![(unit, origin)]);
+                if self.active_layout().blocks[&unit].pos != origin {
+                    if self.view == View::Rear {
+                        self.record_positions(vec![(unit, origin)]);
+                    }
+                    self.status = "Module placé".into();
                 }
-                self.status = "Module placé".into();
             }
             Some(Drag::Blocks { origins, .. }) => {
-                self.status = format!(
-                    "{} modules / Ctrl+Z : annuler le déplacement",
-                    origins.len()
-                );
-                self.record_positions(origins);
+                let count = origins.len();
+                if self.record_positions(origins) {
+                    self.status = format!("{count} modules / Ctrl+Z : annuler le déplacement");
+                }
             }
-            Some(Drag::Box { rect, toggle }) => self.finish_canvas_box(rect, toggle),
+            Some(Drag::Box { rect, mode }) => self.finish_canvas_box(rect, mode),
             Some(Drag::MatrixBox { start, end, .. }) if start != end => {
                 self.finish_matrix_box(start, end);
             }

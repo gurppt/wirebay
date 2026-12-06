@@ -13,6 +13,11 @@ impl App {
         match &self.sel {
             Selection::Unit(id) => BTreeSet::from([*id]),
             Selection::Units(ids) => ids.clone(),
+            Selection::Frame(id) => self
+                .frames
+                .get(id)
+                .map(|f| f.members.clone())
+                .unwrap_or_default(),
             _ => BTreeSet::new(),
         }
     }
@@ -72,8 +77,14 @@ impl App {
             .then_some(id)
         })
     }
-    pub(crate) fn select_frame(&mut self, id: u32, start: P) {
+    pub(crate) fn select_frame_membership(&mut self, id: u32) {
+        self.reset_edit();
         self.frame_target = Some(id);
+        self.sel = Selection::Frame(id);
+        self.status = format!("{} / Suppr : dissocier le conteneur", self.frames[&id].name);
+    }
+
+    pub(crate) fn select_frame(&mut self, id: u32, start: P) {
         let frame = &self.frames[&id];
         let origins = frame
             .members
@@ -81,7 +92,7 @@ impl App {
             .map(|&u| (u, self.layout.blocks[&u].pos))
             .collect();
         let movable = !frame.locked;
-        self.set_units(frame.members.clone());
+        self.select_frame_membership(id);
         if movable {
             self.begin_block_move(Drag::Blocks { start, origins });
         }
@@ -234,6 +245,34 @@ fn frame_membership_move_and_dissolve_leave_cables_and_front_intact() {
     assert_eq!(app.doc.cables, wiring);
     app.undo(false);
     assert!(app.frames[&id].locked);
+}
+
+#[test]
+fn delete_on_selected_container_keeps_members_and_cables() {
+    use crate::document::{Document, End};
+    let mut doc = Document::empty();
+    let a = doc.install_patchbay(4).unwrap();
+    let b = doc.install_patchbay(4).unwrap();
+    let id = doc
+        .connect(End::new(a, "rear-top-1"), End::new(b, "rear-bottom-1"))
+        .unwrap();
+    let mut app = App::with_document(1024, 600, doc);
+    app.execute(Command::Rear);
+    app.set_units(BTreeSet::from([a, b]));
+    app.execute(Command::CreateFrame);
+    let frame = app.frame_target.unwrap();
+    app.select_frame_membership(frame);
+    app.execute(Command::Delete);
+    assert!(app.frames.is_empty());
+    assert_eq!(app.doc.units().collect::<Vec<_>>(), vec![a, b]);
+    assert!(app.doc.cables.contains_key(&id));
+    app.execute(Command::Undo);
+    assert_eq!(app.frames[&frame].members, BTreeSet::from([a, b]));
+    app.set_units(BTreeSet::from([a, b]));
+    app.execute(Command::Delete);
+    assert!(app.frames.is_empty());
+    assert_eq!(app.doc.count(), 0);
+    assert!(app.doc.cables.is_empty());
 }
 
 #[derive(Clone, Copy)]
