@@ -1,14 +1,17 @@
 //! Native hardware library. Embedded models and explicit local copies share one picker.
 use crate::{
     app::App,
-    commands::Chord,
+    commands::{Chord, ENTER, ESC},
     document::{Definition, Document},
-    editor::{Editor, Field},
+    editor::Editor,
     layout::{p, Viewport},
     library,
     text_input::{TextField, TextInput},
 };
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 pub fn catalog_split(width: i32) -> i32 {
     if width >= 720 {
@@ -94,6 +97,7 @@ pub struct Catalog {
     pub offset: usize,
     pub selected: Option<usize>,
     pub notice: String,
+    last_click: Option<(usize, Instant)>,
 }
 
 impl Catalog {
@@ -108,6 +112,7 @@ impl Catalog {
             visible,
             notice,
             offset: 0,
+            last_click: None,
         }
     }
     pub fn category_name(&self) -> &str {
@@ -136,6 +141,7 @@ impl Catalog {
             .collect();
         self.selected = (!self.visible.is_empty()).then_some(0);
         self.offset = 0;
+        self.last_click = None;
     }
 }
 
@@ -228,7 +234,7 @@ impl App {
     }
 
     fn catalog_place_selected(&mut self) {
-        let Some(cat) = self.catalog.as_ref() else {
+        let Some(cat) = self.catalog.as_mut() else {
             return;
         };
         let Some(entry) = cat.entry() else {
@@ -238,25 +244,25 @@ impl App {
             self.catalog_open_selected();
             return;
         }
-        let mut editor = Editor::new(None, entry.key.clone(), entry.definition.clone());
-        editor.start(Field::InstanceName);
-        editor.input = TextInput::new(
-            format!("{} {}", editor.draft.name, self.doc.count() + 1),
-            120,
-            false,
-        );
-        editor.notice = "Nom de l'exemplaire, puis Entree pour le placer.".into();
-        self.editor = Some(editor);
-        self.catalog = None;
+
+        let name = next_instance_name(&self.doc, &entry.definition.name);
+        match self.doc.install(&entry.key, name, entry.definition.clone()) {
+            Ok(unit) => {
+                self.catalog = None;
+                self.place_unit(unit);
+            }
+            Err(error) => cat.notice = error,
+        }
     }
 
     pub fn catalog_key(&mut self, chord: Chord, sym: u32) {
         let Some(cat) = self.catalog.as_mut() else {
             return;
         };
+        cat.last_click = None;
         if cat.searching {
             match chord.key() {
-                0xff1b | 0xff0d => cat.searching = false,
+                ESC | ENTER => cat.searching = false,
                 _ if cat.query.key(chord, sym) => cat.filter(),
                 _ => {}
             }
@@ -281,7 +287,7 @@ impl App {
                     cat.offset = next + 1 - rows;
                 }
             }
-            0xff0d | 0xff8d => self.catalog_open_selected(),
+            _ if chord.key() == ENTER && chord.modifiers() == 0 => self.catalog_place_selected(),
             _ => (),
         }
     }
@@ -291,6 +297,7 @@ impl App {
             return;
         };
         let rows = Editor::rows(self.height);
+        let last_click = cat.last_click.take();
         if matches!(button, 4 | 5) {
             cat.offset = if button == 4 {
                 cat.offset.saturating_sub(3)
@@ -339,7 +346,7 @@ impl App {
                 self.catalog = None;
             } else if (136..254).contains(&x) {
                 self.catalog_open_selected();
-            } else if x >= self.width - 210 {
+            } else if (self.width - 210..self.width - 12).contains(&x) {
                 self.catalog_place_selected();
             }
             return;
@@ -353,10 +360,41 @@ impl App {
             let index = cat.offset + row;
             if index < cat.visible.len() {
                 cat.selected = Some(index);
-                cat.notice = "Modele selectionne. Entree pour editer.".into();
+                cat.notice = "Entrée pour placer le modèle dans le studio.".into();
+                let now = Instant::now();
+                if !extend {
+                    if last_click.is_some_and(|(previous, at)| {
+                        previous == index && now.duration_since(at) < Duration::from_millis(350)
+                    }) {
+                        self.catalog_place_selected();
+                    } else {
+                        cat.last_click = Some((index, now));
+                    }
+                }
             }
         }
     }
+}
+
+fn next_instance_name(doc: &Document, model: &str) -> String {
+    const MAX_NAME: usize = 120;
+    let base = model.trim();
+    for number in 1.. {
+        let suffix = if number == 1 {
+            String::new()
+        } else {
+            format!(" {number}")
+        };
+        let prefix: String = base.chars().take(MAX_NAME - suffix.len()).collect();
+        let name = format!("{}{suffix}", prefix.trim_end());
+        if !doc.units().any(|unit| {
+            doc.name(unit).eq_ignore_ascii_case(&name)
+                || doc.alias(unit).eq_ignore_ascii_case(&name)
+        }) {
+            return name;
+        }
+    }
+    unreachable!("unbounded instance names")
 }
 
 #[test]
@@ -376,5 +414,140 @@ fn search_uses_filtered_indices_and_generic_sinks_have_typed_analog_inputs() {
     );
     app.catalog_key(Chord::new(0xff0d, 0), 0xff0d);
     app.catalog_key(Chord::new(0xff0d, 0), 0xff0d);
-    assert_eq!(app.editor.unwrap().draft.name, "Moniteur actif");
+    assert!(app.editor.is_none());
+    assert!(app.catalog.is_none());
+    let unit = app.doc.units().next().unwrap();
+    assert_eq!(app.doc.name(unit), "Moniteur actif");
+    assert_eq!(
+        app.doc.device(unit).unwrap().sockets[0].connector_kind(),
+        crate::document::ConnectorKind::XlrFemale
+    );
+}
+
+#[test]
+fn placing_a_model_directly_names_selects_and_keeps_each_instance_visible() {
+    fn entry() -> CatalogEntry {
+        let mut definition = analog_input("Amplificateur", 2, "TRS");
+        definition.name = "Amplificateur analogue ".repeat(6);
+        CatalogEntry {
+            key: "ampli-local".into(),
+            definition,
+            local: true,
+            bay: None,
+        }
+    }
+
+    let mut app = App::with_document(1024, 600, Document::empty());
+    let before = app.camera;
+    app.catalog = Some(Catalog::new(vec![entry()], String::new()));
+    app.catalog_press(1, 900, 544, false);
+    let crate::app::Selection::Unit(first) = app.sel else {
+        panic!("le modèle placé doit être sélectionné");
+    };
+    assert!(app.catalog.is_none());
+    assert!(app.editor.is_none());
+
+    app.catalog = Some(Catalog::new(vec![entry()], String::new()));
+    let row = crate::editor::LIST_Y + 5;
+    app.catalog_press(1, 40, row, false);
+    assert_eq!(app.doc.count(), 1);
+    app.catalog_press(1, 40, row, false);
+    let crate::app::Selection::Unit(second) = app.sel else {
+        panic!("le second modèle doit être sélectionné");
+    };
+    assert_ne!(first, second);
+    assert_eq!(app.doc.count(), 2);
+    assert!(app.catalog.is_none());
+    assert!(app.editor.is_none());
+    assert_ne!(app.doc.name(first), app.doc.name(second));
+    for unit in [first, second] {
+        assert!(app.doc.name(unit).chars().count() <= 120);
+        assert_eq!(app.doc.instance(unit).unwrap().library_key, "ampli-local");
+        let block = &app.layout.blocks[&unit];
+        assert!(before.viewport.contains(before.screen(block.pos)));
+        assert!(before
+            .viewport
+            .contains(before.screen(block.pos + block.size)));
+    }
+    assert!(app.camera.viewport == before.viewport);
+    assert_eq!(app.camera.origin, before.origin);
+    assert_eq!(app.camera.zoom, before.zoom);
+    assert_ne!(
+        app.layout.blocks[&first].pos,
+        app.layout.blocks[&second].pos
+    );
+
+    app.undo(false);
+    assert_eq!(app.doc.count(), 1);
+    assert!(app.doc.instance(second).is_none());
+    app.undo(true);
+    assert_eq!(app.doc.count(), 2);
+
+    app.catalog = Some(Catalog::new(vec![entry()], String::new()));
+    app.catalog_press(1, 180, 544, false);
+    assert_eq!(app.doc.count(), 2);
+    assert!(app.editor.is_some());
+}
+
+#[test]
+fn placing_a_library_patchbay_still_opens_its_configuration() {
+    let mut app = App::with_document(1024, 600, Document::empty());
+    let config = crate::document::bay::BayConfig::reference_models()
+        .next()
+        .unwrap();
+    let model_id = config.model_id.clone();
+    app.catalog = Some(Catalog::new(
+        vec![CatalogEntry {
+            key: model_id.clone(),
+            definition: config.definition(),
+            local: true,
+            bay: Some(library::BayTemplate {
+                config,
+                horizontal: true,
+                color: None,
+            }),
+        }],
+        String::new(),
+    ));
+    app.catalog_key(Chord::new(ENTER, 0), ENTER);
+    assert_eq!(app.doc.count(), 0);
+    assert!(app.editor.is_none());
+    assert!(app.catalog.is_none());
+    let panel = app.bay_dialog.unwrap();
+    assert_eq!(panel.config.model_id, model_id);
+    assert_eq!(panel.config.alias, "PB01");
+}
+
+#[test]
+fn direct_installation_preserves_a_valid_project_with_a_custom_technical_alias() {
+    let mut app = App::with_document(1024, 600, Document::empty());
+    let mut config = crate::document::bay::BayConfig::new("Patchbay".into(), 4);
+    config.alias = "M-02".into();
+    let bay = app.doc.install_bay_config(config).unwrap();
+    app.place_unit(bay);
+    app.catalog = Some(Catalog::new(
+        vec![CatalogEntry {
+            key: "moniteur".into(),
+            definition: analog_input("Moniteur actif", 1, "XLRF"),
+            local: false,
+            bay: None,
+        }],
+        String::new(),
+    ));
+    app.catalog_key(Chord::new(ENTER, 0), ENTER);
+    let crate::app::Selection::Unit(device) = app.sel else {
+        panic!("le modèle placé doit être sélectionné");
+    };
+    assert_eq!(app.doc.alias(bay), "M-02");
+    assert_ne!(app.doc.alias(device), app.doc.alias(bay));
+
+    let path = std::env::temp_dir().join(format!(
+        "wirebay-catalog-alias-{}.wirebay.json",
+        std::process::id()
+    ));
+    app.project().save(&path, false).unwrap();
+    let saved = wirebay::document::project::Project::load(&path).unwrap();
+    assert_eq!(saved.document.count(), 2);
+    assert_eq!(saved.document.alias(device), app.doc.alias(device));
+    std::fs::remove_file(path).unwrap();
 }

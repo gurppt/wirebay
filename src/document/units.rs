@@ -83,7 +83,7 @@ impl Document {
         front: bool,
     ) -> Result<UnitId, String> {
         self.validate_name(&name, None)?;
-        let serial = self.next_unit.checked_add(1).ok_or("Trop d’appareils")?;
+        let alias = self.next_hardware_alias()?;
         let mut definition = Definition::new(instrument.label());
         definition.add_series(
             "OUT",
@@ -97,7 +97,7 @@ impl Document {
             }
         }
         self.add_instance(Instance {
-            alias: format!("M-{serial:02}"),
+            alias,
             name,
             kind: UnitKind::Source { front, instrument },
             definition,
@@ -189,6 +189,19 @@ impl Document {
         Ok(id)
     }
 
+    fn next_hardware_alias(&self) -> Result<String, String> {
+        let mut number = self.next_unit;
+        loop {
+            number = number.checked_add(1).ok_or("Trop d'appareils")?;
+            let alias = format!("M-{number:02}");
+            if self.validate_bay_alias(None, &alias).is_ok()
+                && self.validate_name(&alias, None).is_ok()
+            {
+                return Ok(alias);
+            }
+        }
+    }
+
     pub fn install(
         &mut self,
         library_key: &str,
@@ -198,9 +211,9 @@ impl Document {
         let name = name.trim();
         self.validate_name(name, None)?;
         definition.validate()?;
-        let number = self.next_unit.checked_add(1).ok_or("Trop d'appareils")?;
+        let alias = self.next_hardware_alias()?;
         self.add_instance(Instance {
-            alias: format!("M-{number:02}"),
+            alias,
             name: name.into(),
             kind: UnitKind::Hardware,
             definition,

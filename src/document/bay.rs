@@ -209,7 +209,7 @@ impl Document {
         }
     }
 
-    fn validate_bay_alias(&self, id: Option<UnitId>, alias: &str) -> Result<(), String> {
+    pub(super) fn validate_bay_alias(&self, id: Option<UnitId>, alias: &str) -> Result<(), String> {
         let key = super::address::compact(alias);
         if self
             .units()
