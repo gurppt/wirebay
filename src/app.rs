@@ -16,7 +16,7 @@ pub(crate) use frames::ParcRow;
 mod inventory;
 mod matrix;
 mod multipairs;
-pub use files::{Browser as FileBrowser, FileDialog};
+pub use files::{Browser as FileBrowser, FileDialog, LeaveChoice};
 pub use inventory::{inventory_table, stock_cell, InventoryPanel, ACTIONS as INVENTORY_ACTIONS};
 pub use matrix::{Grid as MatrixGrid, Matrix, MatrixRow};
 pub(crate) use multipairs::Ribbon;
@@ -165,6 +165,7 @@ pub enum Drag {
         field: TextField,
     },
     PreferenceColor(usize),
+    FileChoice(LeaveChoice),
     MatrixBox {
         start: (usize, usize),
         end: (usize, usize),
@@ -1628,7 +1629,7 @@ impl App {
             .or_else(|| self.cable_hit(s).map(Hit::Cable))
     }
     pub fn clear_hover(&mut self) -> bool {
-        self.hover.take().is_some()
+        self.hover.take().is_some() | self.file_motion(None)
     }
     pub fn motion(&mut self, s: P) -> bool {
         if let Some(Drag::Text { area, field }) = self.drag {
@@ -1644,8 +1645,10 @@ impl App {
             }
             return false;
         }
+        if self.files.dialog.is_some() {
+            return self.file_motion(Some(s));
+        }
         if self.updates.open
-            || self.files.dialog.is_some()
             || self.relation_picker.is_some()
             || self.paths.open
             || self.presets.is_some()
@@ -1710,7 +1713,12 @@ impl App {
         }
         let viewport = self.active_camera().viewport;
         match self.drag {
-            Some(Drag::Plug { .. } | Drag::Text { .. } | Drag::PreferenceColor(_)) => {
+            Some(
+                Drag::Plug { .. }
+                | Drag::Text { .. }
+                | Drag::PreferenceColor(_)
+                | Drag::FileChoice(_),
+            ) => {
                 unreachable!()
             }
             Some(Drag::MatrixBox { .. } | Drag::MatrixPatch { .. }) => unreachable!(),
@@ -1870,6 +1878,7 @@ impl App {
         }
         self.world_before_move = None;
         match self.drag.take() {
+            Some(Drag::FileChoice(choice)) => self.release_file_choice(choice),
             Some(Drag::Guide { key, draft, .. } | Drag::CableLabel { key, draft }) => {
                 let value = (draft != Default::default()).then_some(draft);
                 self.edit_drawing(key, value);

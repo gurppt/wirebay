@@ -183,6 +183,7 @@ impl App {
                 self.hover = None;
                 self.about = Some(super::About::load());
             }
+            NewProject => self.new_project(),
             OpenProject => self.open_file_dialog(),
             SaveProject => self.save_file(),
             SaveProjectAs => self.save_file_as(),

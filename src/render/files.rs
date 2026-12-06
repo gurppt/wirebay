@@ -1,14 +1,12 @@
 use super::{
     App, Result, Surface, AMBER, DARK, MUTED, PANEL, RIM, SELECTED, TEAL, TEAL_DARK, WHITE,
 };
-use crate::app::{FileBrowser, FileDialog};
+use crate::app::{Drag, FileBrowser, FileDialog, LeaveChoice};
 
 impl Surface<'_> {
     pub(super) fn file_dialog(&self, a: &App, dialog: &FileDialog) -> Result<()> {
         use crate::locale::text as tr;
         let bounds = dialog.bounds(a.width, a.height);
-        let close = FileDialog::close(bounds);
-        let button = FileDialog::button(bounds);
         self.rect(bounds.x, bounds.y, bounds.width, bounds.height, RIM)?;
         self.rect(
             bounds.x + 1,
@@ -25,6 +23,11 @@ impl Surface<'_> {
             TEAL,
             &dialog.title(),
         )?;
+        if dialog.confirms_leave() {
+            return self.leave_file_dialog(a, dialog, bounds);
+        }
+        let close = FileDialog::close(bounds);
+        let button = FileDialog::button(bounds);
         self.rect(close.x, close.y, close.width, close.height, DARK)?;
         self.text(
             close.x + 9,
@@ -195,5 +198,45 @@ impl Surface<'_> {
             TEAL,
             &dialog.action_label(),
         )
+    }
+
+    fn leave_file_dialog(
+        &self,
+        app: &App,
+        dialog: &FileDialog,
+        bounds: crate::layout::Viewport,
+    ) -> Result<()> {
+        self.text_fit(
+            bounds.x + 9,
+            bounds.y + 53,
+            bounds.width - 18,
+            AMBER,
+            &dialog.notice,
+        )?;
+        for choice in LeaveChoice::ALL {
+            let rect = choice.bounds(bounds);
+            let hovered = dialog.leave_hover == Some(choice);
+            let focused = dialog.leave_focus == choice;
+            let pressed = matches!(app.drag, Some(Drag::FileChoice(active)) if active == choice);
+            let fill = if pressed && hovered {
+                SELECTED
+            } else if hovered {
+                TEAL_DARK
+            } else {
+                PANEL
+            };
+            self.rect(rect.x, rect.y, rect.width, rect.height, fill)?;
+            if focused {
+                self.rect(rect.x, rect.bottom() - 1, rect.width, 1, TEAL)?;
+            }
+            self.text_fit(
+                rect.x + 8,
+                rect.y + 16,
+                rect.width - 16,
+                WHITE,
+                &choice.label(),
+            )?;
+        }
+        Ok(())
     }
 }

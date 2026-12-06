@@ -1,4 +1,4 @@
-use super::{App, SplitAxis, View};
+use super::{App, Drag, SplitAxis, View};
 use crate::{
     commands::{config_directory, Chord, ENTER, ESC, SHIFT},
     instance::UnitId,
@@ -24,10 +24,58 @@ enum Action {
     StikbayBatch,
 }
 
-enum Confirmation {
-    Open(PathBuf, Box<Project>),
-    Replace(PathBuf),
+enum Transition {
+    New,
+    Open(PathBuf, Box<Project>, Option<Stamp>),
     Quit,
+}
+
+enum Confirmation {
+    Leave(Transition),
+    Replace(PathBuf),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LeaveChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+impl LeaveChoice {
+    pub(crate) const ALL: [Self; 3] = [Self::Save, Self::Discard, Self::Cancel];
+
+    fn next(self, reverse: bool) -> Self {
+        match (self, reverse) {
+            (Self::Save, false) | (Self::Cancel, true) => Self::Discard,
+            (Self::Discard, false) | (Self::Save, true) => Self::Cancel,
+            (Self::Cancel, false) | (Self::Discard, true) => Self::Save,
+        }
+    }
+
+    pub(crate) fn label(self) -> std::borrow::Cow<'static, str> {
+        use crate::locale::text as tr;
+        match self {
+            Self::Save => tr("ui.save", "Enregistrer"),
+            Self::Discard => tr("file.discard", "Ne pas enregistrer"),
+            Self::Cancel => tr("ui.cancel", "Annuler"),
+        }
+    }
+
+    pub(crate) fn bounds(self, dialog: Viewport) -> Viewport {
+        let index = match self {
+            Self::Save => 0,
+            Self::Discard => 1,
+            Self::Cancel => 2,
+        };
+        let width = (dialog.width - 34) / 3;
+        Viewport {
+            x: dialog.x + 9 + index * (width + 8),
+            y: dialog.bottom() - 34,
+            width,
+            height: 24,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -112,6 +160,7 @@ pub struct Files {
     path: Option<PathBuf>,
     stamp: Option<Stamp>,
     baseline: Option<u64>,
+    after_save: Option<Transition>,
     pub dialog: Option<FileDialog>,
     pub quit: bool,
     last_directory: [Option<PathBuf>; 5],
@@ -120,6 +169,8 @@ pub struct Files {
 pub struct FileDialog {
     action: Action,
     confirmation: Option<Confirmation>,
+    pub(crate) leave_focus: LeaveChoice,
+    pub(crate) leave_hover: Option<LeaveChoice>,
     pub(crate) input: TextInput,
     pub(crate) filename: TextInput,
     pub(crate) editing_name: bool,
@@ -226,7 +277,8 @@ impl FileDialog {
     pub fn title(&self) -> std::borrow::Cow<'static, str> {
         use crate::locale::text as tr;
         match self.confirmation {
-            Some(Confirmation::Quit) => tr("file.quit", "QUITTER WIREBAY"),
+            Some(Confirmation::Leave(Transition::New)) => tr("file.new", "NOUVELLE INSTALLATION"),
+            Some(Confirmation::Leave(Transition::Quit)) => tr("file.quit", "QUITTER WIREBAY"),
             _ if self.action == Action::Open => tr("file.open", "OUVRIR UNE INSTALLATION"),
             _ if matches!(self.action, Action::PurchasesCsv(_)) => {
                 tr("file.purchases", "EXPORTER LA LISTE D’ACHATS")
@@ -242,9 +294,8 @@ impl FileDialog {
     pub fn action_label(&self) -> std::borrow::Cow<'static, str> {
         use crate::locale::text as tr;
         match self.confirmation {
-            Some(Confirmation::Open(..)) => tr("file.discard_open", "Ouvrir sans enregistrer"),
+            Some(Confirmation::Leave(_)) => self.leave_focus.label(),
             Some(Confirmation::Replace(_)) => tr("file.replace", "Remplacer le fichier"),
-            Some(Confirmation::Quit) => tr("file.discard_quit", "Quitter sans enregistrer"),
             None if self.action == Action::Open => tr("ui.open", "Ouvrir"),
             None if matches!(
                 self.action,
@@ -258,6 +309,17 @@ impl FileDialog {
             }
             None => tr("ui.save", "Enregistrer"),
         }
+    }
+
+    pub(crate) fn confirms_leave(&self) -> bool {
+        matches!(self.confirmation, Some(Confirmation::Leave(_)))
+    }
+
+    fn leave_at(&self, width: i32, height: i32, at: P) -> Option<LeaveChoice> {
+        let dialog = self.bounds(width, height);
+        LeaveChoice::ALL
+            .into_iter()
+            .find(|choice| choice.bounds(dialog).contains(at))
     }
 
     pub fn captures_text(&self) -> bool {
@@ -509,6 +571,10 @@ impl App {
         app
     }
 
+    pub(super) fn new_project(&mut self) {
+        self.request_transition(Transition::New);
+    }
+
     pub(super) fn open_file_dialog(&mut self) {
         self.start_file_dialog(Action::Open);
     }
@@ -598,6 +664,8 @@ impl App {
             editing_name: !matches!(action, Action::Open | Action::StikbayBatch),
             notice: String::new(),
             confirmation: None,
+            leave_focus: LeaveChoice::Cancel,
+            leave_hover: None,
             browser: None,
             bays: Vec::new(),
             bay_offset: 0,
@@ -637,6 +705,19 @@ impl App {
         self.files.baseline = Some(revision);
         self.files.dialog = None;
         self.status = format!("Installation enregistrée / {}", path.display());
+        if let Some(transition) = self.files.after_save.take() {
+            // Le projet ouvert peut être celui que l'on vient de sauvegarder.
+            let transition = match transition {
+                Transition::Open(target, _, _)
+                    if fs::canonicalize(path).is_ok_and(|saved| saved == target) =>
+                {
+                    let stamp = Stamp::read(&target);
+                    Transition::Open(target, Box::new(project), stamp)
+                }
+                other => other,
+            };
+            self.finish_transition(transition);
+        }
         Ok(())
     }
 
@@ -698,16 +779,103 @@ impl App {
         if self.files.quit {
             return;
         }
+        if self.files.after_save.is_none() {
+            self.request_transition(Transition::Quit);
+        }
+    }
+
+    fn request_transition(&mut self, transition: Transition) {
         if self.project_changed() {
-            self.start_file_dialog(Action::Open);
-            self.files.dialog.as_mut().unwrap().input = String::new().into();
+            if self.files.dialog.is_none() {
+                self.start_file_dialog(Action::Open);
+            }
             self.confirm_file(
-                Confirmation::Quit,
-                "L’installation contient des modifications non enregistrées.",
+                Confirmation::Leave(transition),
+                &crate::locale::text(
+                    "file.dirty",
+                    "L’installation contient des modifications non enregistrées.",
+                ),
             );
         } else {
-            self.files.quit = true;
+            self.finish_transition(transition);
         }
+    }
+
+    fn finish_transition(&mut self, transition: Transition) {
+        match transition {
+            Transition::New => {
+                let mut next = Self::with_document(
+                    self.width,
+                    self.height,
+                    crate::document::Document::empty(),
+                );
+                next.set_split(Some(SplitAxis::SideBySide));
+                next.set_file_baseline();
+                next.status = crate::locale::text("file.created", "Nouvelle installation").into();
+                self.replace_project(next);
+            }
+            Transition::Open(path, project, stamp) => {
+                if stamp != Stamp::read(&path) {
+                    self.start_file_dialog(Action::Open);
+                    self.files.dialog.as_mut().unwrap().set_path(&path);
+                    self.file_error(
+                        crate::locale::text(
+                            "file.changed",
+                            "Le fichier a changé depuis sa lecture. Ouvrez-le à nouveau.",
+                        )
+                        .into(),
+                    );
+                } else {
+                    self.open_project(path, *project, stamp);
+                }
+            }
+            Transition::Quit => {
+                self.files.dialog = None;
+                self.files.quit = true;
+            }
+        }
+    }
+
+    fn leave_choice(&mut self, choice: LeaveChoice) {
+        let Some(Confirmation::Leave(transition)) = self
+            .files
+            .dialog
+            .as_mut()
+            .and_then(|dialog| dialog.confirmation.take())
+        else {
+            return;
+        };
+        self.close_file_dialog();
+        match choice {
+            LeaveChoice::Save => {
+                self.files.after_save = Some(transition);
+                self.save_file();
+            }
+            LeaveChoice::Discard => self.finish_transition(transition),
+            LeaveChoice::Cancel => (),
+        }
+    }
+
+    pub(super) fn release_file_choice(&mut self, choice: LeaveChoice) {
+        if self
+            .files
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.leave_hover == Some(choice))
+        {
+            self.leave_choice(choice);
+        }
+    }
+
+    pub(super) fn file_motion(&mut self, point: Option<P>) -> bool {
+        let Some(dialog) = &mut self.files.dialog else {
+            return false;
+        };
+        if !dialog.confirms_leave() {
+            return false;
+        }
+        let hover = point.and_then(|point| dialog.leave_at(self.width, self.height, point));
+        std::mem::replace(&mut dialog.leave_hover, hover) != hover
     }
 
     fn file_error(&mut self, error: String) {
@@ -719,13 +887,20 @@ impl App {
     fn confirm_file(&mut self, confirmation: Confirmation, message: &str) {
         let dialog = self.files.dialog.as_mut().unwrap();
         dialog.confirmation = Some(confirmation);
+        dialog.leave_focus = LeaveChoice::Cancel;
+        dialog.leave_hover = None;
         dialog.browser = None;
         dialog.notice = message.into();
     }
 
-    fn open_project(&mut self, path: PathBuf, project: Project) {
+    fn open_project(&mut self, path: PathBuf, project: Project, stamp: Option<Stamp>) {
         self.remember_file_directory(Action::Open, &path);
         let mut next = Self::from_project(self.width, self.height, path, project);
+        next.files.stamp = stamp;
+        self.replace_project(next);
+    }
+
+    fn replace_project(&mut self, mut next: Self) {
         next.animate_signal = self.animate_signal;
         next.updates = std::mem::take(&mut self.updates);
         next.keymap = std::mem::take(&mut self.keymap);
@@ -775,15 +950,14 @@ impl App {
         let Some(dialog) = &mut self.files.dialog else {
             return;
         };
-        if let Some(confirmation) = dialog.confirmation.take() {
-            match confirmation {
-                Confirmation::Open(path, project) => self.open_project(path, *project),
-                Confirmation::Replace(path) => {
-                    if let Err(error) = self.write_dialog_file(&path, true) {
-                        self.file_error(error);
-                    }
-                }
-                Confirmation::Quit => self.files.quit = true,
+        if dialog.confirms_leave() {
+            let choice = dialog.leave_focus;
+            self.leave_choice(choice);
+            return;
+        }
+        if let Some(Confirmation::Replace(path)) = dialog.confirmation.take() {
+            if let Err(error) = self.write_dialog_file(&path, true) {
+                self.file_error(error);
             }
             return;
         }
@@ -818,17 +992,11 @@ impl App {
             return;
         }
         if dialog.action == Action::Open {
+            let path = fs::canonicalize(&path).unwrap_or(path);
+            let stamp = Stamp::read(&path);
             match Project::load(&path) {
                 Ok(project) => {
-                    let path = fs::canonicalize(&path).unwrap_or(path);
-                    if self.project_changed() {
-                        self.confirm_file(
-                            Confirmation::Open(path, Box::new(project)),
-                            "L’installation courante contient des modifications non enregistrées.",
-                        );
-                    } else {
-                        self.open_project(path, project);
-                    }
+                    self.request_transition(Transition::Open(path, Box::new(project), stamp));
                 }
                 Err(error) => self.file_error(error),
             }
@@ -844,6 +1012,7 @@ impl App {
 
     fn close_file_dialog(&mut self) {
         self.files.dialog = None;
+        self.files.after_save = None;
     }
 
     pub(super) fn file_key(&mut self, chord: Chord, sym: u32) {
@@ -859,6 +1028,19 @@ impl App {
                 0xff56 => browser.select(Browser::ROWS as isize),
                 ENTER => dialog.choose_browser_entry(),
                 _ => (),
+            }
+            return;
+        }
+        if dialog.confirms_leave() {
+            match chord.key() {
+                ESC => self.close_file_dialog(),
+                ENTER | 0xff8d | 0x20 => self.apply_file_dialog(),
+                0xff09 | 0xfe20 | 0xff51 | 0xff53 => {
+                    let reverse =
+                        chord.modifiers() & SHIFT != 0 || matches!(chord.key(), 0xfe20 | 0xff51);
+                    dialog.leave_focus = dialog.leave_focus.next(reverse);
+                }
+                _ => {}
             }
             return;
         }
@@ -904,6 +1086,15 @@ impl App {
             return;
         };
         let bounds = dialog.bounds(self.width, self.height);
+        if dialog.confirms_leave() {
+            if button == 1 {
+                if let Some(choice) = dialog.leave_at(self.width, self.height, at) {
+                    dialog.leave_hover = Some(choice);
+                    self.drag = Some(Drag::FileChoice(choice));
+                }
+            }
+            return;
+        }
         let list = dialog.browse_rows(bounds);
         if button == 1 && FileDialog::button(bounds).contains(at) {
             self.apply_file_dialog();
@@ -1032,6 +1223,97 @@ mod tests {
     }
 
     #[test]
+    fn new_waits_for_a_successful_save_and_forgets_the_old_path() {
+        let directory = std::env::temp_dir().join(format!("wirebay-new-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let saved = directory.join("atelier.wirebay.json");
+        let mut app = App::with_document(1024, 600, Document::empty());
+        let bay = app.doc.install_patchbay(8).unwrap();
+        app.place_unit(bay);
+        app.preferences.effects = false;
+
+        app.new_project();
+        app.file_key(Chord::new(ENTER, 0), ENTER);
+        assert!(app.doc.is_bay(bay), "default action cancels");
+
+        app.new_project();
+        app.leave_choice(LeaveChoice::Save);
+        let invalid = directory.join("missing").join("studio.wirebay.json");
+        app.files.dialog.as_mut().unwrap().set_path(&invalid);
+        app.apply_file_dialog();
+        assert!(!app.files.dialog.as_ref().unwrap().notice.is_empty());
+        assert!(app.doc.is_bay(bay));
+        assert!(app.files.after_save.is_some());
+        app.file_key(Chord::new(ESC, 0), ESC);
+        assert!(app.files.after_save.is_none());
+        assert!(app.doc.is_bay(bay));
+
+        app.new_project();
+        app.leave_choice(LeaveChoice::Save);
+        app.files.dialog.as_mut().unwrap().set_path(&saved);
+        app.apply_file_dialog();
+        assert_eq!(Project::load(&saved).unwrap().document.count(), 1);
+        assert!(app.files.path.is_none());
+        assert_eq!(app.doc.count(), 0);
+        assert!(!app.project_changed());
+        assert!(!app.preferences.effects);
+        app.save_file();
+        assert!(app.files.dialog.as_ref().unwrap().captures_text());
+        assert_eq!(Project::load(&saved).unwrap().document.count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn open_leaves_current_document_in_place_if_the_destination_changes() {
+        let directory =
+            std::env::temp_dir().join(format!("wirebay-open-race-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("atelier.wirebay.json");
+        let mut app = App::with_document(1024, 600, Document::empty());
+        app.project().save(&destination, false).unwrap();
+        let bay = app.doc.install_patchbay(8).unwrap();
+        app.place_unit(bay);
+        app.open_file_dialog();
+        app.files.dialog.as_mut().unwrap().set_path(&destination);
+        app.apply_file_dialog();
+        fs::write(&destination, b"external revision").unwrap();
+        app.leave_choice(LeaveChoice::Discard);
+        assert!(app.doc.is_bay(bay));
+        assert!(app.files.path.is_none());
+        assert!(!app.files.dialog.as_ref().unwrap().notice.is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"external revision");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reopening_the_current_path_after_save_uses_the_new_revision() {
+        let directory = std::env::temp_dir().join(format!("wirebay-reopen-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let saved = directory.join("atelier.wirebay.json");
+        let mut app = App::with_document(1024, 600, Document::empty());
+        app.write_file(&saved, false).unwrap();
+        let bay = app.doc.install_patchbay(8).unwrap();
+        app.place_unit(bay);
+        app.open_file_dialog();
+        app.files.dialog.as_mut().unwrap().set_path(&saved);
+        app.apply_file_dialog();
+        app.leave_choice(LeaveChoice::Save);
+        assert!(app.doc.is_bay(bay));
+        assert_eq!(app.files.path.as_ref(), Some(&saved));
+        assert!(!app.project_changed());
+        assert!(app.files.dialog.is_none());
+        app.doc.install_patchbay(4).unwrap();
+        app.request_quit();
+        app.leave_choice(LeaveChoice::Cancel);
+        assert!(!app.files.quit);
+        app.request_quit();
+        app.leave_choice(LeaveChoice::Discard);
+        assert!(app.files.quit);
+        assert_eq!(Project::load(&saved).unwrap().document.count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn bad_open_and_cancel_preserve_edits_until_an_explicit_replacement() {
         let directory =
             std::env::temp_dir().join(format!("wirebay-files-ui-{}", std::process::id()));
@@ -1060,13 +1342,13 @@ mod tests {
         app.apply_file_dialog();
         assert!(matches!(
             app.files.dialog.as_ref().unwrap().confirmation,
-            Some(Confirmation::Open(..))
+            Some(Confirmation::Leave(Transition::Open(..)))
         ));
         app.file_key(Chord::new(ESC, 0), ESC);
         assert_eq!(app.layout.blocks[&bay].pos.x, initial + 16.);
         app.open_file_dialog();
         app.apply_file_dialog();
-        app.apply_file_dialog();
+        app.leave_choice(LeaveChoice::Discard);
         assert_eq!(app.layout.blocks[&bay].pos.x, initial);
         assert_eq!(app.split, None);
         assert_eq!(app.last_split, SplitAxis::Stacked);

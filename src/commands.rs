@@ -140,6 +140,7 @@ commands! {
     Shortcuts => ("Fichier", "Raccourcis clavier", Some(Chord::new(b'k' as u32, CTRL)));
     Updates => ("Fichier", "Mises à jour…", None);
     About => ("Fichier", "À propos de Wirebay", None);
+    NewProject => ("Fichier", "Nouveau", None);
     OpenProject => ("Fichier", "Ouvrir une installation…", Some(Chord::new(b'o' as u32, CTRL)));
     SaveProject => ("Fichier", "Enregistrer", Some(Chord::new(b's' as u32, CTRL)));
     SaveProjectAs => ("Fichier", "Enregistrer sous…", Some(Chord::new(b's' as u32, CTRL | SHIFT)));
@@ -233,6 +234,7 @@ use Command::*;
 pub fn menu_entries(menu: Menu) -> &'static [Command] {
     match menu {
         Menu::File => &[
+            NewProject,
             Catalog,
             Shortcuts,
             Preferences,
