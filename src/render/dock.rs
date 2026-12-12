@@ -90,9 +90,7 @@ impl Surface<'_> {
             for (row, &cmd) in a.dock_actions().iter().enumerate() {
                 let active = match cmd {
                     Command::ToggleFrontFocus => a.dock.front_focus,
-                    Command::FoldLinks => a.suspended_relations.is_some(),
                     Command::ToggleGrid => a.dock.grid,
-                    Command::ToggleLinks => a.show_rear_links,
                     Command::ToggleIds => a.dock.ids,
                     Command::ToggleConnectorIcons => a.show_connector_icons,
                     _ => false,
@@ -128,7 +126,7 @@ impl Surface<'_> {
 
 impl Surface<'_> {
     pub(super) fn folded_links(&self, a: &App) -> Result<()> {
-        if !a.show_rear_links || !a.frames.values().any(|f| f.folded) {
+        if !a.frames.values().any(|f| f.folded) {
             return Ok(());
         }
         #[derive(Ord, PartialOrd, Eq, PartialEq, Copy, Clone)]

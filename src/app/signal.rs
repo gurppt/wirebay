@@ -95,13 +95,10 @@ impl App {
                     && (self.rear_geometry().paths.iter().any(|path| {
                         simulation.rear_branch_from_a(path.id, path.ret).is_some()
                             && visible(View::Rear, &path.points)
-                    }) || self.show_rear_links
-                        && self.rear_badges().iter().any(|(pair, _)| {
-                            let (a, b, _) = self.rear_line(*pair);
-                            !self.open_relations.contains(pair)
-                                && visible(View::Rear, &[a, b])
-                                && self.aggregate_flow(*pair).is_some()
-                        }))
+                    }) || self.rear_badges().iter().any(|(pair, _)| {
+                        let (a, b, _) = self.rear_line(*pair);
+                        visible(View::Rear, &[a, b]) && self.aggregate_flow(*pair).is_some()
+                    }))
             })
     }
 

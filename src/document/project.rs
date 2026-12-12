@@ -18,7 +18,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
@@ -146,11 +146,15 @@ pub struct ProjectLayout {
     pub split_ratio: f64,
     pub rear_camera: Option<CameraState>,
     pub front_camera: Option<CameraState>,
+    /// Read legacy files that saved the retired global link visibility toggle.
+    #[serde(skip_serializing)]
     pub show_rear_links: bool,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(default, skip_serializing)]
     pub open_relations: BTreeSet<(UnitId, UnitId)>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub suspended_relations: Option<BTreeSet<(UnitId, UnitId)>>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub unfolded: BTreeSet<UnitId>,
     pub show_connector_icons: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", with = "rows")]
     pub routes: BTreeMap<RouteKey, RouteDrawing>,
@@ -174,6 +178,7 @@ impl Default for ProjectLayout {
             show_rear_links: true,
             open_relations: Default::default(),
             suspended_relations: None,
+            unfolded: Default::default(),
             show_connector_icons: true,
             routes: BTreeMap::new(),
         }
@@ -243,10 +248,11 @@ impl From<&Project> for Stored {
                 .keys()
                 .any(|spec| matches!(spec.ends, CableEnds::Distribution { .. }));
         Self {
-            schema_version: if doc
-                .instances
-                .values()
-                .any(|instance| instance.definition.panel_units.is_some())
+            schema_version: if !project.layout.unfolded.is_empty()
+                || doc
+                    .instances
+                    .values()
+                    .any(|instance| instance.definition.panel_units.is_some())
             {
                 VERSION
             } else if project
@@ -323,7 +329,7 @@ impl Project {
                 instance.definition.upgrade_original_inserts();
             }
         }
-        let project = Self {
+        let mut project = Self {
             document: Document {
                 instances: data.instances,
                 presets: data.presets,
@@ -342,6 +348,18 @@ impl Project {
             layout: data.layout,
         };
         project.validate()?;
+        // Legacy projects opened individual pairs. Carry their active endpoints
+        // forward; globally suspended relations were already folded.
+        let layout = &mut project.layout;
+        if data.schema_version < 12 {
+            layout.unfolded.extend(
+                std::mem::take(&mut layout.open_relations)
+                    .into_iter()
+                    .flat_map(|(a, b)| [a, b]),
+            );
+        }
+        layout.open_relations.clear();
+        layout.suspended_relations = None;
         Ok(project)
     }
 
@@ -591,6 +609,13 @@ impl ProjectLayout {
             .any(|pair| !valid_pairs.contains(pair))
         {
             return Err("Relation d’affichage sans câble associé".into());
+        }
+        if self
+            .unfolded
+            .iter()
+            .any(|unit| doc.instance(*unit).is_none())
+        {
+            return Err("Appareil déplié inconnu".into());
         }
         if self.routes.iter().any(|(&(id, ret), route)| {
             doc.cables

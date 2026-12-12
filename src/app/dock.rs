@@ -42,7 +42,6 @@ impl App {
         match self.dock.tab {
             DockTab::View => &[
                 ToggleGrid,
-                ToggleLinks,
                 ToggleIds,
                 ToggleConnectorIcons,
                 FoldLinks,

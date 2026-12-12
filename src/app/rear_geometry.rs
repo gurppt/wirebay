@@ -42,13 +42,13 @@ impl App {
     }
 
     pub(crate) fn rear_geometry(&self) -> Rc<RearGeometry> {
-        if self.open_relations.is_empty() {
+        if self.unfolded.is_empty() {
             return Rc::default();
         }
         let camera = *self.camera_for(View::Rear);
         let area = camera.viewport;
         let mut hash = DefaultHasher::new();
-        self.open_relations.hash(&mut hash);
+        self.unfolded.hash(&mut hash);
         for (&id, block) in &self.layout.blocks {
             id.hash(&mut hash);
             self.folded_owner(id).hash(&mut hash);
@@ -85,11 +85,14 @@ impl App {
             .flat_map(|ribbon| ribbon.branches.into_iter().map(|(id, _, _)| id))
             .collect();
         let mut paths = Vec::new();
-        for &(left, right) in &self.open_relations {
+        for (&(left, right), ids) in &self.rear_links {
+            if !self.unfolded.contains(&left) && !self.unfolded.contains(&right) {
+                continue;
+            }
             if self.folded_owner(left).is_some() || self.folded_owner(right).is_some() {
                 continue;
             }
-            for &id in self.rear_links.get(&(left, right)).into_iter().flatten() {
+            for &id in ids {
                 if covered.contains(&id) {
                     continue;
                 }

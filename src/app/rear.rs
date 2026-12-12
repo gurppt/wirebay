@@ -54,34 +54,57 @@ pub fn groups(doc: &Document) -> BTreeMap<DevicePair, BTreeSet<u32>> {
 }
 
 impl App {
+    /// Unfold both devices of a synthetic relation, or fold them back when
+    /// both are already unfolded.
     pub(crate) fn toggle_relation(&mut self, pair: DevicePair) {
-        let opened = self.open_relations.insert(pair);
-        if !opened {
-            self.open_relations.remove(&pair);
+        let units = [pair.0, pair.1];
+        let unfold = units.iter().any(|unit| !self.unfolded.contains(unit));
+        for &unit in &units {
+            if unfold {
+                self.unfolded.insert(unit);
+            } else {
+                self.unfolded.remove(&unit);
+            }
         }
         self.status = format!(
             "{} / {} / {} câbles / {}",
             self.doc.alias(pair.0),
             self.doc.alias(pair.1),
             self.rear_links[&pair].len(),
-            if opened { "Déployés" } else { "Repliés" }
+            if unfold { "Déployés" } else { "Repliés" }
+        );
+    }
+
+    /// Fold or unfold the connections of every selected device. If at least
+    /// one selected device is folded, the whole selection unfolds.
+    pub(crate) fn toggle_connection_fold(&mut self) {
+        let units = self.selected_units();
+        if units.is_empty() {
+            self.status = "Sélectionner un appareil pour déployer ses connexions".into();
+            return;
+        }
+        let unfold = units.iter().any(|unit| !self.unfolded.contains(unit));
+        for unit in &units {
+            if unfold {
+                self.unfolded.insert(*unit);
+            } else {
+                self.unfolded.remove(unit);
+            }
+        }
+        self.status = format!(
+            "{} appareil(s) / connexions {}",
+            units.len(),
+            if unfold { "déployées" } else { "repliées" }
         );
     }
 
     pub(crate) fn rear_badges(&self) -> Vec<(DevicePair, P)> {
         let area = self.camera_for(View::Rear).viewport;
-        let detail = (!self.open_relations.is_empty()).then(|| self.rear_geometry());
-        let mut expanded = BTreeMap::<_, Vec<_>>::new();
-        if let Some(geometry) = &detail {
-            for path in &geometry.paths {
-                expanded
-                    .entry(self.trace_pair(path.key()))
-                    .or_default()
-                    .push(path);
-            }
-        }
         let mut result = Vec::new();
         for &pair in self.rear_links.keys() {
+            if self.unfolded.contains(&pair.0) || self.unfolded.contains(&pair.1) {
+                continue;
+            }
             if self.folded_owner(pair.0).is_some() || self.folded_owner(pair.1).is_some() {
                 continue;
             }
@@ -95,19 +118,6 @@ impl App {
                             || (pos.y - candidate.y).abs() >= 19.
                     })
             };
-            if self.open_relations.contains(&pair) {
-                let center = expanded
-                    .get(&pair)
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|path| [12, 8, 16, 5, 19].map(|index| path.points[index]))
-                    .find(|&at| room(at))
-                    .or_else(|| room(self.rear_line(pair).2).then(|| self.rear_line(pair).2));
-                if let Some(at) = center {
-                    result.push((pair, at));
-                }
-                continue;
-            }
             let (_, _, center) = self.rear_line(pair);
             if !area.contains(center) {
                 continue;
@@ -129,23 +139,8 @@ impl App {
         result
     }
 
-    fn trace_pair(&self, (id, ret): wirebay::document::project::RouteKey) -> DevicePair {
-        let cable = &self.doc.cables[&id];
-        let a = cable.a.unit;
-        let b = if ret {
-            cable.third_end().unwrap().unit
-        } else {
-            cable.b.unit
-        };
-        (a.min(b), a.max(b))
-    }
-
     pub(crate) fn rear_badge_width(&self, pair: DevicePair) -> i32 {
-        if self.open_relations.contains(&pair) {
-            13
-        } else {
-            badge_width(self.rear_links[&pair].len())
-        }
+        badge_width(self.rear_links[&pair].len())
     }
 
     pub(crate) fn rear_cable_signal(&self, pair: DevicePair, cable: &Cable) -> Option<&Signal> {
@@ -202,7 +197,7 @@ impl App {
     }
 
     fn rear_badge_candidates(&self, screen: P, face: View) -> Vec<DevicePair> {
-        if face != View::Rear || !self.show_rear_links {
+        if face != View::Rear {
             return Vec::new();
         }
         let mut candidates: Vec<_> = self
@@ -291,7 +286,7 @@ mod tests {
     use crate::document::{Definition, End, Role};
 
     #[test]
-    fn expanded_relation_can_be_folded_from_its_drawn_route() {
+    fn a_relation_unfolds_per_device_and_folds_back() {
         let mut doc = Document::empty();
         let a = doc.install_patchbay(4).unwrap();
         let b = doc.install_patchbay(4).unwrap();
@@ -305,16 +300,12 @@ mod tests {
 
         assert_eq!(app.rear_badge_width((a, b)), badge_width(1));
         app.toggle_relation((a, b));
-        let badges = app.rear_badges();
-        assert_eq!(badges.len(), 1);
-        let (pair, at) = badges[0];
-        assert_eq!(pair, (a, b));
-        assert_eq!(app.rear_badge_width(pair), 13);
-        let routes = app.rear_geometry();
-        assert!(routes.paths[0].distance(at) < f64::EPSILON);
-        assert_eq!(app.rear_hit_in(at, View::Rear), Some(pair));
-        app.click_relation(at, pair);
-        assert!(app.open_relations.is_empty());
+        assert!(app.unfolded.contains(&a) && app.unfolded.contains(&b));
+        assert!(app.rear_badges().is_empty());
+        assert_eq!(app.rear_geometry().paths.len(), 1);
+        app.toggle_relation((a, b));
+        assert!(!app.unfolded.contains(&a) && !app.unfolded.contains(&b));
+        assert_eq!(app.rear_badges().len(), 1);
     }
 
     #[test]
@@ -374,9 +365,16 @@ fn contextual_geometry_does_not_change_module_selection_or_the_document() {
     assert!(a.rear_geometry().paths.is_empty());
     a.toggle_relation(first);
     a.toggle_relation(second);
-    for trace in &a.rear_geometry().paths {
+    let geometry = a.rear_geometry();
+    assert!(!geometry.paths.is_empty());
+    for trace in &geometry.paths {
+        let cable = &a.doc.cables[&trace.id];
         assert!(
-            a.rear_links[&first].contains(&trace.id) || a.rear_links[&second].contains(&trace.id)
+            a.unfolded.contains(&cable.a.unit)
+                || cable
+                    .ends()
+                    .skip(1)
+                    .any(|end| a.unfolded.contains(&end.unit))
         );
         assert!(trace
             .points
@@ -386,10 +384,7 @@ fn contextual_geometry_does_not_change_module_selection_or_the_document() {
     assert!(matches!(a.sel, Selection::Units(_)));
     assert!(selection == a.sel);
     a.toggle_relation(first);
-    assert!(a
-        .rear_geometry()
-        .paths
-        .iter()
-        .all(|trace| a.rear_links[&second].contains(&trace.id)));
+    assert_eq!(a.unfolded, BTreeSet::from([second.0, second.1]));
+    assert!(!a.rear_geometry().paths.is_empty());
     assert_eq!(a.doc.cables, counts);
 }

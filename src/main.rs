@@ -260,6 +260,7 @@ fn main() -> Result<()> {
             .find_alias("CR1604")
             .or_else(|| app.layout.blocks.keys().next().copied());
         app.press(1, p(175., 44.), false, false);
+        let rear_overview = app.camera;
         for mode in [
             "rear",
             "rear-focus",
@@ -276,15 +277,18 @@ fn main() -> Result<()> {
                     }
                 }
                 "rear-expanded" => {
+                    app.camera = rear_overview;
                     let largest = app
                         .rear_badges()
                         .into_iter()
                         .max_by_key(|(pair, _)| app.rear_links[pair].len());
                     if let Some((pair, _)) = largest {
-                        app.toggle_relation(pair);
+                        app.unfolded.insert(pair.0);
                     }
                 }
-                "rear-all" => app.open_relations = app.rear_links.keys().copied().collect(),
+                "rear-all" => {
+                    app.unfolded = app.rear_links.keys().flat_map(|&(a, b)| [a, b]).collect();
+                }
                 "matrix" => app.press(1, p(426., 44.), false, false),
                 "front" => app.press(1, p(265., 44.), false, false),
                 "split" => app.press(1, p(350., 44.), false, false),
@@ -309,7 +313,7 @@ fn main() -> Result<()> {
             }
             report_frames(mode, &mut timings);
         }
-        app.open_relations.clear();
+        app.unfolded.clear();
         let Some(unit) = focus else {
             return Ok(());
         };

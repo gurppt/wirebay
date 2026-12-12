@@ -41,7 +41,7 @@
     "command.ExportSingleStikbay": "Exporter cette patchbay vers Stikbay…",
     "command.ExportStikbay": "Exporter les patchbays vers Stikbay…",
     "command.FoldFrame": "Replier / déployer le cadre",
-    "command.FoldLinks": "Replier les relations",
+    "command.FoldLinks": "Déployer / replier les liens",
     "command.Front": "Facades de patchbay",
     "command.GoCableDestination": "Aller à l’arrivée",
     "command.GoCableSource": "Aller au départ",

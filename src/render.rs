@@ -16,7 +16,7 @@ mod presets;
 mod shortcuts;
 mod text;
 use crate::{
-    app::{App, Drag, Hit, Selection, View, LIST_START},
+    app::{App, Drag, Hit, ModuleMenu, Selection, View, LIST_START},
     document::ConnectorKind,
     instance::UnitId,
     layout::*,
@@ -886,11 +886,12 @@ impl<'a> Surface<'a> {
             }
             self.multipair_fanout(a)?;
         }
-        if face == View::Rear && a.show_rear_links {
-            for (pair, center) in a.rear_badges() {
+        if face == View::Rear {
+            let badges = a.rear_badges();
+            for &(pair, center) in &badges {
                 let ids = &a.rear_links[&pair];
-                let (start, end, _) = a.rear_line(pair);
-                let opened = a.open_relations.contains(&pair);
+                let (start, end, anchor) = a.rear_line(pair);
+                let hovered = input && a.hover == Some(Hit::Relation(pair));
                 let active = unit_is_active(pair.0)
                     || unit_is_active(pair.1)
                     || ids.iter().any(|id| selected.contains(id));
@@ -899,7 +900,6 @@ impl<'a> Surface<'a> {
                         .filter_map(|id| a.rear_cable_signal(pair, &a.doc.cables[id]))
                         .max_by_key(|s| (s.conflict, s.confirmed.len(), s.possible.len()))
                 });
-                let (_, _, anchor) = a.rear_line(pair);
                 let owner = ids.iter().find_map(|id| a.cable_owner(&a.doc.cables[id]));
                 let material =
                     owner.map_or_else(|| bay_color(a, pair.0), |unit| device_color(a, unit));
@@ -912,41 +912,48 @@ impl<'a> Surface<'a> {
                     READY
                 } else if let Some(signal) = signal {
                     signal_color(signal)
-                } else if focused && !active && !opened {
+                } else if hovered {
+                    ACTIVE
+                } else if focused && !active {
                     GRID
-                } else if !active && !opened {
+                } else if !active {
                     shade(material, 1, 2)
                 } else {
                     material
                 };
-                if !opened {
-                    self.line(
-                        &[point(start), point(end)],
-                        if signal.is_some() { material } else { color },
-                    )?;
-                    if a.animate_signal && marker_budget > 0 {
-                        if let Some((forward, sources)) = a.aggregate_flow(pair) {
-                            marker_budget -= 1;
-                            self.signal_marks(
-                                &[start, end],
-                                forward,
-                                sources.into_iter(),
-                                a.signal_frame,
-                                viewport,
-                            )?;
-                        }
+                self.line(
+                    &[point(start), point(end)],
+                    if signal.is_some() { material } else { color },
+                )?;
+                if a.animate_signal && marker_budget > 0 {
+                    if let Some((forward, sources)) = a.aggregate_flow(pair) {
+                        marker_budget -= 1;
+                        self.signal_marks(
+                            &[start, end],
+                            forward,
+                            sources.into_iter(),
+                            a.signal_frame,
+                            viewport,
+                        )?;
                     }
                 }
-                if center != anchor && !opened {
+                if center != anchor {
                     self.line(&[point(anchor), point(center)], color)?;
                 }
-                if !opened {
-                    let width = a.rear_badge_width(pair);
-                    let x = center.x.round() as i32 - width / 2;
-                    let y = center.y.round() as i32;
-                    self.rect(x, y - 6, width, 13, DARK)?;
-                    self.small_text(x + 3, y + 3, color, &format!("x{}", ids.len()))?;
-                }
+            }
+            for (pair, center) in badges {
+                let width = a.rear_badge_width(pair);
+                let x = center.x.round() as i32 - width / 2;
+                let y = center.y.round() as i32;
+                self.rect(x, y - 6, width, 13, DARK)?;
+                let hovered = input && a.hover == Some(Hit::Relation(pair));
+                let color = if hovered { ACTIVE } else { WHITE };
+                self.small_text(
+                    x + 3,
+                    y + 3,
+                    color,
+                    &format!("×{}", a.rear_links[&pair].len()),
+                )?;
             }
         }
         let mut front_icons = Vec::new();
@@ -980,6 +987,19 @@ impl<'a> Surface<'a> {
                     },
                     ink,
                 )?;
+            }
+            if let Some(Hit::Relation(pair)) = a.hover {
+                if input && face == View::Rear && (pair.0 == u || pair.1 == u) && !active {
+                    self.rim(
+                        Viewport {
+                            x: s.x.round() as i32 - 1,
+                            y: s.y.round() as i32 - 1,
+                            width: (end.x - s.x).round() as i32 + 3,
+                            height: bh + 3,
+                        },
+                        ACTIVE,
+                    )?;
+                }
             }
             if !b.ports_visible(camera) {
                 continue;
@@ -2207,10 +2227,16 @@ impl<'a> Surface<'a> {
             }
         }
         if let Some(context) = a.context_menu {
-            let is_bay = a.doc.is_bay(context.unit);
-            let height = if is_bay { 188 } else { 168 };
-            self.rect(context.x, context.y, 282, height, RIM)?;
-            self.rect(context.x + 2, context.y + 2, 278, height - 4, DARK)?;
+            let actions = a.module_actions(context.unit);
+            let height = ModuleMenu::height(actions);
+            self.rect(context.x, context.y, ModuleMenu::WIDTH, height, RIM)?;
+            self.rect(
+                context.x + 2,
+                context.y + 2,
+                ModuleMenu::WIDTH - 4,
+                height - 4,
+                DARK,
+            )?;
             for (index, color) in a.preferences.devices.iter().enumerate() {
                 let x = context.x + 8 + index as i32 * 22;
                 let selected = a.module_color_index(context.unit) == index;
@@ -2223,24 +2249,16 @@ impl<'a> Surface<'a> {
                 )?;
                 self.rect(x + 2, context.y + 10, 14, 14, *color)?;
             }
-            for (index, &command) in App::MODULE_ACTIONS
-                .iter()
-                .take(if is_bay { 7 } else { 6 })
-                .enumerate()
-            {
-                let y = context.y + 52 + index as i32 * 20;
-                if index == 5 {
-                    self.rect(context.x + 6, y - 14, 270, 1, RIM)?;
+            for (index, &command) in actions.iter().enumerate() {
+                let y = context.y + ModuleMenu::TOP + index as i32 * ModuleMenu::ROW;
+                if command == crate::commands::Command::Delete {
+                    self.rect(context.x + 6, y, ModuleMenu::WIDTH - 12, 1, RIM)?;
                 }
                 self.text_fit(
                     context.x + 10,
-                    y,
-                    262,
-                    if a.available(App::MODULE_ACTIONS[index]) {
-                        MUTED
-                    } else {
-                        RIM
-                    },
+                    y + 14,
+                    ModuleMenu::WIDTH - 20,
+                    if a.available(command) { MUTED } else { RIM },
                     &command.label(),
                 )?;
             }

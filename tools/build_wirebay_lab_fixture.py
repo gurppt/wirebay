@@ -186,14 +186,11 @@ def build():
     positions = [([unit, {"position": frame["rack"]["origin"], "horizontal": True,
                           "color": MODULE_COLORS.get(studio["modules"][unit - 1]["id"], frame["color"])}])
                  for _, frame in frames for unit in frame["members"]]
-    pairs = sorted({tuple(sorted((cable["a"]["unit"], cable["b"]["unit"]))) for _, cable in cables
-                    if not cable["a"]["socket"].startswith("front-")
-                    and not cable["b"]["socket"].startswith("front-")})
-    return dict(schema_version=11, instances=instances, cables=cables,
+    return dict(schema_version=12, instances=instances, cables=cables,
                 normal_modes=sorted(modes), labels=[], stock=[], last_instance=len(instances),
                 last_patchbay=3, last_cable=len(cables), sources=[], tests=[],
                 layout={"face": "Rear", "split": None, "frames": frames,
-                        "rear": sorted(positions), "open_relations": [list(pair) for pair in pairs]})
+                        "rear": sorted(positions)})
 
 
 def main():

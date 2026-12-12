@@ -176,7 +176,7 @@ commands! {
     CableAutoColor => ("Cablage", "Couleur de l’appareil", None);
     GoCableSource => ("Cablage", "Aller au départ", None);
     GoCableDestination => ("Cablage", "Aller à l’arrivée", None);
-    FoldLinks => ("Vue", "Replier les relations", None);
+    FoldLinks => ("Vue", "Déployer / replier les liens", Some(Chord::new(b'f' as u32, SHIFT)));
     CableProps => ("Cablage", "Proprietes des cordons", Some(Chord::new(0xffc0, 0)));
     Inventory => ("Inventaire", "Inventaire et stock", None);
     EditPatchLabel => ("Inventaire", "Éditer l’étiquette visée", None);
@@ -200,7 +200,7 @@ commands! {
     CableColor3 => ("Cablage", "Couleur bleue", None);
     CableColor4 => ("Cablage", "Couleur ambre", None);
     Overview => ("Vue", "Vue globale", Some(Chord::new(b'f' as u32, 0)));
-    ToggleLinks => ("Vue", "Liens agrégés", Some(Chord::new(b'l' as u32, 0)));
+    ToggleLinks => ("Vue", "Liens agrégés", None);
     ToggleDock => ("Vue", "Panneau latéral", Some(Chord::new(b'n' as u32,0)));
     ToggleParc => ("Vue","Parc du studio", Some(Chord::new(b't' as u32,0)));
     ToggleFrontFocus => ("Vue","Atténuer les cordons Front",None);
@@ -296,7 +296,6 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             Front,
             SplitSide,
             SplitStack,
-            ToggleLinks,
             FoldLinks,
             ToggleConnectorIcons,
             ToggleFrontFocus,
@@ -348,6 +347,7 @@ impl Command {
                 | Self::RemoveCableGuide
                 | Self::ResetCableDrawing
                 | Self::ToggleBridges
+                | Self::ToggleLinks
                 | Self::Rotate
         )
     }

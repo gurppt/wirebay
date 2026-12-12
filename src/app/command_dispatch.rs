@@ -128,7 +128,10 @@ impl App {
                 matches!(self.sel, Selection::Cable(_) | Selection::Group(_))
             }
             GoCableSource | GoCableDestination => self.selected_ids().len() == 1,
-            FoldLinks => true,
+            FoldLinks => matches!(
+                self.sel,
+                Selection::Unit(_) | Selection::Units(_) | Selection::Frame(_)
+            ),
             AddCableGuide | RemoveCableGuide | ResetCableDrawing | ToggleBridges => false,
             EditRouting => device,
             Duplicate => self.view == View::Rear && matches!(self.sel, Selection::Unit(_)),
@@ -155,7 +158,7 @@ impl App {
             InsertY | DistributionY | UnknownDistributionY => {
                 self.view == View::Rear && self.matrix.is_none()
             }
-            ToggleLinks => self.view == View::Rear,
+            ToggleLinks => false,
             ConnectTo => {
                 (self.matrix.is_some()
                     || matches!(self.sel, Selection::Ports(_))
@@ -251,17 +254,7 @@ impl App {
             ModuleMenu => self.toggle_menu(Menu::Module),
             CycleColor => self.cycle_module_color(),
             AddCableGuide | RemoveCableGuide | ResetCableDrawing | ToggleBridges => (),
-            FoldLinks => {
-                if let Some(mut all) = self.suspended_relations.take() {
-                    all.append(&mut self.open_relations);
-                    self.open_relations = all;
-                    self.status = "Relations dépliées restaurées".into();
-                } else {
-                    self.suspended_relations = Some(std::mem::take(&mut self.open_relations));
-                    self.status =
-                        "Relations repliées / Cliquer sur ×N pour déplier une relation".into();
-                }
-            }
+            FoldLinks => self.toggle_connection_fold(),
             GoCableSource | GoCableDestination => {
                 let id = *self.selected_ids().first().unwrap();
                 let cable = &self.doc.cables[&id];
@@ -325,7 +318,7 @@ impl App {
             ToggleFrontFocus => self.dock.front_focus = !self.dock.front_focus,
             ToggleGrid => self.dock.grid = !self.dock.grid,
             ToggleIds => self.dock.ids = !self.dock.ids,
-            ToggleLinks => self.show_rear_links = !self.show_rear_links,
+            ToggleLinks => (),
             ToggleConnectorIcons => {
                 self.show_connector_icons = !self.show_connector_icons;
                 self.status = if self.show_connector_icons {

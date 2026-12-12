@@ -41,7 +41,7 @@
     "command.ExportSingleStikbay": "Export this patchbay to Stikbay…",
     "command.ExportStikbay": "Export patchbays to Stikbay…",
     "command.FoldFrame": "Collapse / expand frame",
-    "command.FoldLinks": "Collapse connections",
+    "command.FoldLinks": "Fold / unfold connections",
     "command.Front": "Patchbay fronts",
     "command.GoCableDestination": "Go to end",
     "command.GoCableSource": "Go to start",

@@ -497,9 +497,10 @@ impl App {
                 split_ratio: self.split_ratio,
                 rear_camera: Some(camera(self.camera)),
                 front_camera: Some(camera(self.front_camera)),
-                show_rear_links: self.show_rear_links,
-                open_relations: self.open_relations.clone(),
-                suspended_relations: self.suspended_relations.clone(),
+                show_rear_links: true,
+                open_relations: Default::default(),
+                suspended_relations: None,
+                unfolded: self.unfolded.clone(),
                 show_connector_icons: self.show_connector_icons,
                 routes: self
                     .routes
@@ -531,8 +532,7 @@ impl App {
         let layout = project.layout;
         app.dock = layout.dock;
         app.frames = layout.frames;
-        app.open_relations = layout.open_relations;
-        app.suspended_relations = layout.suspended_relations;
+        app.unfolded = layout.unfolded;
         app.routes = layout.routes;
         for (id, placement) in layout.rear {
             if app.layout.blocks[&id].horizontal != placement.horizontal {
@@ -627,7 +627,6 @@ impl App {
             app.front_layout
                 .fit(&mut app.front_camera, &app.rack_bounds);
         }
-        app.show_rear_links = layout.show_rear_links;
         app.show_connector_icons = layout.show_connector_icons;
         app.signal_sources = project.sources;
         app.paths.cases = project

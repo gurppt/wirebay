@@ -129,6 +129,15 @@ pub struct ModuleMenu {
     pub x: i32,
     pub y: i32,
 }
+impl ModuleMenu {
+    pub(crate) const WIDTH: i32 = 282;
+    pub(crate) const TOP: i32 = 38;
+    pub(crate) const ROW: i32 = 20;
+
+    pub(crate) fn height(actions: &[Command]) -> i32 {
+        Self::TOP + actions.len() as i32 * Self::ROW + 10
+    }
+}
 pub const CABLE_ACTIONS: [Command; 7] = [
     Command::CableProps,
     Command::GoCableSource,
@@ -264,7 +273,6 @@ pub struct App {
     pub bay_dialog: Option<BayDialog>,
     port_context: Option<End>,
     last_address: String,
-    pub show_rear_links: bool,
     pub show_connector_icons: bool,
     pub about: Option<About>,
     pub flash: Option<ConnectionFlash>,
@@ -288,8 +296,8 @@ pub struct App {
         wirebay::document::project::RouteDrawing,
     >,
     pub(crate) rear_geometry_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<RearGeometry>)>>,
-    pub open_relations: BTreeSet<DevicePair>,
-    pub suspended_relations: Option<BTreeSet<DevicePair>>,
+    /// Devices whose individual rear connections are unfolded.
+    pub unfolded: BTreeSet<UnitId>,
     pub rear_links: std::collections::BTreeMap<DevicePair, BTreeSet<u32>>,
     pub context_menu: Option<ModuleMenu>,
     pub cable_context: Option<P>,
@@ -345,7 +353,6 @@ impl App {
             bay_dialog: None,
             port_context: None,
             last_address: String::new(),
-            show_rear_links: true,
             show_connector_icons: true,
             about: None,
             flash: None,
@@ -367,8 +374,7 @@ impl App {
             relation_picker: None,
             routes: Default::default(),
             rear_geometry_cache: Default::default(),
-            open_relations: BTreeSet::new(),
-            suspended_relations: None,
+            unfolded: BTreeSet::new(),
             context_menu: None,
             cable_context: None,
             module_colors: std::collections::BTreeMap::new(),
@@ -449,21 +455,27 @@ impl App {
         })
     }
 
-    pub const MODULE_ACTIONS: [Command; 7] = [
+    const MODULE_ACTIONS: [Command; 8] = [
         Command::EditModule,
         Command::EditRouting,
         Command::RenameModule,
         Command::Duplicate,
         Command::SaveModel,
+        Command::FoldLinks,
         Command::Delete,
         Command::ExportSingleStikbay,
     ];
-    fn context_action(&mut self, unit: UnitId, index: usize) {
+    pub(crate) fn module_actions(&self, unit: UnitId) -> &'static [Command] {
+        let count = Self::MODULE_ACTIONS.len() - usize::from(!self.doc.is_bay(unit));
+        &Self::MODULE_ACTIONS[..count]
+    }
+
+    fn context_action(&mut self, unit: UnitId, command: Command) {
         self.context_menu = None;
-        self.select_unit(unit);
-        if let Some(&command) = Self::MODULE_ACTIONS.get(index) {
-            self.execute(command);
+        if command != Command::FoldLinks {
+            self.select_unit(unit);
         }
+        self.execute(command);
     }
 
     fn duplicate_selected_unit(&mut self) {
@@ -1044,11 +1056,8 @@ impl App {
     pub(crate) fn update_rear_links(&mut self) {
         self.invalidate_rear_paths();
         self.rear_links = rear::groups(&self.doc);
-        self.open_relations
-            .retain(|pair| self.rear_links.contains_key(pair));
-        if let Some(restore) = &mut self.suspended_relations {
-            restore.retain(|pair| self.rear_links.contains_key(pair));
-        }
+        self.unfolded
+            .retain(|unit| self.doc.instance(*unit).is_some());
         self.refresh_signal();
         if matches!(self.hover, Some(Hit::Relation(pair)) if !self.rear_links.contains_key(&pair)) {
             self.hover = None;
@@ -1298,16 +1307,12 @@ impl App {
                     self.context_menu = None;
                     return;
                 }
-                if (38..if self.doc.is_bay(context.unit) {
-                    178
-                } else {
-                    158
-                })
-                    .contains(&y)
-                    && (0..282).contains(&x)
-                {
-                    self.context_action(context.unit, ((y - 38) / 20) as usize);
-                    return;
+                if y >= ModuleMenu::TOP && (0..ModuleMenu::WIDTH).contains(&x) {
+                    let row = ((y - ModuleMenu::TOP) / ModuleMenu::ROW) as usize;
+                    if let Some(&command) = self.module_actions(context.unit).get(row) {
+                        self.context_action(context.unit, command);
+                        return;
+                    }
                 }
             }
             self.context_menu = None;
@@ -1522,11 +1527,14 @@ impl App {
                     if !self.unit_selected(unit) {
                         self.select_unit(unit);
                     }
+                    let height = ModuleMenu::height(self.module_actions(unit));
                     self.context_menu = Some(ModuleMenu {
                         unit,
-                        x: (s.x as i32).min(self.width - 286).max(SIDEBAR + 4),
+                        x: (s.x as i32)
+                            .min(self.width - ModuleMenu::WIDTH - 4)
+                            .max(SIDEBAR + 4),
                         y: (s.y as i32)
-                            .min(self.height - FOOT - if self.doc.is_bay(unit) { 190 } else { 170 })
+                            .min(self.height - FOOT - height - 2)
                             .max(HEADER + 4),
                     });
                 } else {
@@ -2038,7 +2046,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::{Chord, Command, CTRL, ENTER, ESC};
+    use crate::commands::{Chord, Command, CTRL, ENTER, ESC, SHIFT};
 
     #[test]
     fn split_drag_patches_and_repatches_one_physical_cord_across_faces() {
@@ -2336,6 +2344,117 @@ mod tests {
     }
 
     #[test]
+    fn connection_fold_acts_on_the_selected_devices() {
+        let mut doc = Document::empty();
+        let a = doc.install_patchbay(4).unwrap();
+        let b = doc.install_patchbay(4).unwrap();
+        let c = doc.install_patchbay(4).unwrap();
+        doc.connect(End::new(a, "rear-top-1"), End::new(b, "rear-bottom-1"))
+            .unwrap();
+        doc.connect(End::new(b, "rear-top-1"), End::new(c, "rear-bottom-1"))
+            .unwrap();
+        let mut app = App::with_document(1024, 600, doc);
+        app.activate(View::Rear);
+        assert_eq!(app.rear_badges().len(), 2);
+        assert!(app.rear_geometry().paths.is_empty());
+
+        app.set_units(BTreeSet::from([a, c]));
+        app.toggle_connection_fold();
+        assert_eq!(app.unfolded, BTreeSet::from([a, c]));
+        let ids: BTreeSet<_> = app
+            .rear_geometry()
+            .paths
+            .iter()
+            .map(|path| path.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(app.rear_geometry().paths.len(), 2);
+        assert!(app.rear_badges().is_empty());
+
+        app.set_units(BTreeSet::from([a, c]));
+        app.toggle_connection_fold();
+        assert!(app.unfolded.is_empty());
+        assert_eq!(app.rear_badges().len(), 2);
+        assert!(app.rear_geometry().paths.is_empty());
+    }
+
+    #[test]
+    fn connection_fold_unfolds_a_partly_folded_selection() {
+        let mut doc = Document::empty();
+        let a = doc.install_patchbay(4).unwrap();
+        let b = doc.install_patchbay(4).unwrap();
+        doc.connect(End::new(a, "rear-top-1"), End::new(b, "rear-bottom-1"))
+            .unwrap();
+        let mut app = App::with_document(1024, 600, doc);
+        app.activate(View::Rear);
+        app.unfolded.insert(a);
+        app.set_units(BTreeSet::from([a, b]));
+        let context = ModuleMenu {
+            unit: b,
+            x: 200,
+            y: 200,
+        };
+        let row = app
+            .module_actions(b)
+            .iter()
+            .position(|&cmd| cmd == Command::FoldLinks)
+            .unwrap();
+        app.context_menu = Some(context);
+        app.press(
+            1,
+            p(
+                f64::from(context.x + 10),
+                f64::from(context.y + ModuleMenu::TOP + row as i32 * ModuleMenu::ROW + 10),
+            ),
+            false,
+            false,
+        );
+        assert_eq!(app.unfolded, BTreeSet::from([a, b]));
+        assert!(app.sel == Selection::Units(BTreeSet::from([a, b])));
+        app.set_units(BTreeSet::from([b]));
+        app.toggle_connection_fold();
+        assert_eq!(app.unfolded, BTreeSet::from([a]));
+    }
+
+    #[test]
+    fn connection_fold_shortcut_and_persistence_roundtrip() {
+        let mut doc = Document::empty();
+        let a = doc.install_patchbay(4).unwrap();
+        let b = doc.install_patchbay(4).unwrap();
+        doc.connect(End::new(a, "rear-top-1"), End::new(b, "rear-bottom-1"))
+            .unwrap();
+        let mut app = App::with_document(1024, 600, doc);
+        app.activate(View::Rear);
+        app.set_units(BTreeSet::from([a]));
+        app.dispatch_key(Chord::new(u32::from(b'f'), SHIFT), u32::from(b'f'));
+        assert_eq!(app.unfolded, BTreeSet::from([a]));
+        app.sel = Selection::None;
+        assert_eq!(app.rear_geometry().paths.len(), 1);
+        let directory = std::env::temp_dir().join(format!("wirebay-fold-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("fold.wirebay.json");
+        app.project().save(&path, false).unwrap();
+        let loaded = App::from_project(
+            1024,
+            600,
+            path.clone(),
+            crate::document::project::Project::load(&path).unwrap(),
+        );
+        assert_eq!(loaded.unfolded, BTreeSet::from([a]));
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        legacy["schema_version"] = 11.into();
+        let layout = legacy["layout"].as_object_mut().unwrap();
+        layout.remove("unfolded");
+        layout.insert("show_rear_links".into(), false.into());
+        layout.insert("open_relations".into(), serde_json::json!([[a, b]]));
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let migrated = crate::document::project::Project::load(&path).unwrap();
+        assert_eq!(migrated.layout.unfolded, BTreeSet::from([a, b]));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn hover_uses_the_face_of_the_pane_under_the_pointer() {
         let mut doc = Document::empty();
         let bay = doc.install_patchbay(4).unwrap();
@@ -2545,7 +2664,7 @@ mod tests {
         );
         assert_eq!(a.module_colors[&unit], 5);
         assert!(a.context_menu.is_none());
-        a.context_action(unit, 2);
+        a.context_action(unit, Command::RenameModule);
         a.editor.as_mut().unwrap().input = "Drawmer dynamique".into();
         a.editor_key(crate::commands::Chord::new(0xff0d, 0), 0xff0d);
         assert_eq!(a.doc.name(unit), "Drawmer dynamique");
@@ -2605,7 +2724,7 @@ mod tests {
         let pairs: Vec<_> = a.rear_links.keys().copied().collect();
         let mut found = false;
         for pair in pairs {
-            a.open_relations = BTreeSet::from([pair]);
+            a.unfolded = BTreeSet::from([pair.0, pair.1]);
             a.invalidate_rear_paths();
             let geometry = a.rear_geometry();
             found = geometry

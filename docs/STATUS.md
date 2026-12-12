@@ -1,5 +1,21 @@
 # État et passage de relais
 
+## Lot A — Repli des connexions Rear · 12 décembre 2026
+
+Sur base `449dab9`, Lab démarre avec 26 relations synthétiques pour
+125 cordons. **Maj+F** ou le menu contextuel bascule les appareils
+sélectionnés ; **F** conserve la vue globale. La désélection ne replie rien.
+Le JSON v12 enregistre les appareils déployés dans `layout.unfolded`.
+L’ancienne bascule globale **L** est retirée.
+
+[Exigences, captures X11 et mesures release](validation/lot-a/).
+Le formatage, la compilation, Clippy strict et 130 tests ont passé sur le
+contenu du lot isolé. Recette sur Ryzen 7 2700X à 1024 × 600 et 800 × 600.
+Prochaine tâche : **lot B**, évaluation bornée du rendu existant sur la grille
+logique et comparaison des coûts avant de décider s’il faut le remplacer.
+
+Les sections ci-dessous décrivent les livraisons précédentes.
+
 ## Split à faces indépendantes · 12 décembre 2026
 
 Sur base `88c0bff`, les deux panneaux du Split portent chacun leur face et
@@ -16,8 +32,6 @@ métier, 84 tests binaires, tests métier sans desktop et `cargo build
 --release --locked` réussis. `python3 tools/build_wirebay_lab_fixture.py
 --check` réussit dans l'arbre de travail (la copie isolée n'embarque pas
 `py_proto/`). Captures X11 dans `/tmp/opencode/wirebay-panels-v6/`.
-Prochaine action : le réglage du mou visuel et la lisibilité du regroupement
-×N, puis la recette visuelle complète.
 
 ## Studio physique · 12 décembre 2026
 

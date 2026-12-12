@@ -41,7 +41,7 @@
     "command.ExportSingleStikbay": "Exportar esta patchbay a Stikbay…",
     "command.ExportStikbay": "Exportar patchbays a Stikbay…",
     "command.FoldFrame": "Plegar / desplegar marco",
-    "command.FoldLinks": "Plegar conexiones",
+    "command.FoldLinks": "Plegar / desplegar conexiones",
     "command.Front": "Paneles frontales",
     "command.GoCableDestination": "Ir al destino",
     "command.GoCableSource": "Ir al origen",

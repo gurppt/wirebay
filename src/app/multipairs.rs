@@ -281,8 +281,8 @@ impl App {
             .collect();
         self.sel = Selection::Group(selected);
         for cable in pair.member_ids().filter_map(|id| self.doc.cables.get(&id)) {
-            let (a, b) = (cable.a.unit, cable.b.unit);
-            self.open_relations.insert((a.min(b), a.max(b)));
+            self.unfolded.insert(cable.a.unit);
+            self.unfolded.insert(cable.b.unit);
         }
         self.status = format!(
             "M{id:03} / {} / {} sur {} voies",
@@ -375,10 +375,8 @@ impl App {
                 let cable = self.doc.cables.get(&lane.cable)?;
                 if self.folded_owner(cable.a.unit).is_some()
                     || self.folded_owner(cable.b.unit).is_some()
-                    || !self.open_relations.contains(&(
-                        cable.a.unit.min(cable.b.unit),
-                        cable.a.unit.max(cable.b.unit),
-                    ))
+                    || !self.unfolded.contains(&cable.a.unit)
+                        && !self.unfolded.contains(&cable.b.unit)
                 {
                     return None;
                 }
@@ -558,7 +556,7 @@ fn direct_conversion_and_dissociation_keep_connections_and_stock() {
         app.doc.multipairs().values().next().unwrap().spec().ends,
         wirebay::document::inventory::CableEnds::MixedMultipair(_)
     ));
-    assert_eq!(app.open_relations.len(), 2);
+    assert_eq!(app.unfolded.len(), 3);
     assert!(app.multipair_panel.is_none());
     assert_eq!(
         app.doc
@@ -616,6 +614,9 @@ fn two_deployed_multipairs_keep_their_own_ribbons_after_selection_and_reopen() {
             ((i % 2) * 340) as f64,
         );
     }
+    app.unfolded.extend(units.iter().copied());
+    app.overview();
+    assert_eq!(app.rear_geometry().paths.len(), 4);
     for ids in groups {
         app.set_cables(ids, false);
         app.execute(Command::AssembleMultipair);
@@ -624,9 +625,14 @@ fn two_deployed_multipairs_keep_their_own_ribbons_after_selection_and_reopen() {
     app.ribbon_transition = None;
     assert_eq!(app.ribbons().count(), 2);
     assert!(app.rear_geometry().paths.is_empty());
+    app.undo(false);
+    assert_eq!(app.rear_geometry().paths.len(), 2);
+    app.undo(true);
+    assert!(app.rear_geometry().paths.is_empty());
     let mut reopened =
         App::from_project(1024, 600, "multipaires.wirebay.json".into(), app.project());
     assert_eq!(reopened.ribbons().count(), 2);
-    reopened.open_relations.remove(&(units[0], units[1]));
+    reopened.unfolded.remove(&units[0]);
+    reopened.unfolded.remove(&units[1]);
     assert_eq!(reopened.ribbons().count(), 1);
 }

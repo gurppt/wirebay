@@ -39,8 +39,7 @@ enum Change {
 }
 struct Placement {
     drawings: Drawings,
-    open_relations: Vec<(UnitId, UnitId)>,
-    suspended_relations: Vec<(UnitId, UnitId)>,
+    unfolded: bool,
     frame: Option<(u32, wirebay::document::project::StudioFrame)>,
     rear: Option<Block>,
     front: Option<Block>,
@@ -261,6 +260,7 @@ impl App {
     ) -> Result<(), String> {
         if self.doc.multipairs().get(&id) != pair.as_ref() {
             let before = self.doc.swap_multipair(id, pair)?;
+            self.invalidate_rear_paths();
             self.history.push_change(Change::Multipair(id, before));
         }
         Ok(())
@@ -487,7 +487,10 @@ impl App {
                     .collect(),
             ),
             Change::Multipair(id, pair) => match self.doc.swap_multipair(id, pair.clone()) {
-                Ok(previous) => Change::Multipair(id, previous),
+                Ok(previous) => {
+                    self.invalidate_rear_paths();
+                    Change::Multipair(id, previous)
+                }
                 Err(error) => {
                     if redo {
                         self.history.redo.push(Change::Multipair(id, pair));
@@ -741,25 +744,9 @@ impl App {
             }
             (id, old)
         });
-        let take_relations = |relations: &mut BTreeSet<(UnitId, UnitId)>| {
-            let mut removed = Vec::new();
-            relations.retain(|&(a, b)| {
-                if a == unit || b == unit {
-                    removed.push((a, b));
-                    false
-                } else {
-                    true
-                }
-            });
-            removed
-        };
         let placement = Placement {
             drawings: self.take_removed_drawings(),
-            open_relations: take_relations(&mut self.open_relations),
-            suspended_relations: self
-                .suspended_relations
-                .as_mut()
-                .map_or_else(Vec::new, take_relations),
+            unfolded: self.unfolded.remove(&unit),
             frame,
             sources,
             rear: self.layout.blocks.remove(&unit),
@@ -771,11 +758,8 @@ impl App {
 
     fn restore_unit_placement(&mut self, unit: UnitId, placement: Placement) {
         self.routes.extend(placement.drawings);
-        self.open_relations.extend(placement.open_relations);
-        if !placement.suspended_relations.is_empty() {
-            self.suspended_relations
-                .get_or_insert_with(BTreeSet::new)
-                .extend(placement.suspended_relations);
+        if placement.unfolded {
+            self.unfolded.insert(unit);
         }
         if let Some((id, frame)) = placement.frame {
             self.frames.insert(id, frame);
@@ -984,7 +968,7 @@ mod tests {
             folded: false,
         };
         app.frames.insert(1, frame.clone());
-        app.open_relations.insert((a, b));
+        app.unfolded.insert(a);
         app.module_colors.insert(b, 5);
         let drawing = RouteDrawing {
             label: Some(0.6),
@@ -1015,7 +999,7 @@ mod tests {
         assert_eq!(app.doc.multipairs()[&pair_id].connected(&app.doc), 2);
         assert_eq!(app.frames[&1], frame);
         assert_eq!(app.routes[&(ab, false)], drawing);
-        assert!(app.open_relations.contains(&(a, b)));
+        assert!(app.unfolded.contains(&a));
         assert_eq!(app.module_colors[&b], 5);
         assert_eq!(app.layout.blocks[&b].pos, rear_pos);
         assert_eq!(app.front_layout.blocks[&b].pos, front_pos);

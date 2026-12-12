@@ -41,7 +41,7 @@
     "command.ExportSingleStikbay": "Esporta questa patchbay in Stikbay…",
     "command.ExportStikbay": "Esporta patchbay in Stikbay…",
     "command.FoldFrame": "Comprimi / espandi riquadro",
-    "command.FoldLinks": "Comprimi collegamenti",
+    "command.FoldLinks": "Apri / chiudi collegamenti",
     "command.Front": "Pannelli anteriori",
     "command.GoCableDestination": "Vai a destinazione",
     "command.GoCableSource": "Vai all’origine",
