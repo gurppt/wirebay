@@ -797,8 +797,6 @@ fn route_guide_label_and_rack_roundtrip_without_changing_cables() {
         .connect(End::new(a, "rear-top-1"), End::new(b, "rear-bottom-1"))
         .unwrap();
     let mut app = App::with_document(1024, 600, doc);
-    app.set_units(BTreeSet::from([a, b]));
-    app.execute(Command::CreateFrame);
     app.toggle_relation((a, b));
     app.sel = Selection::Cable(id);
     app.execute(Command::AddCableGuide);
@@ -806,6 +804,8 @@ fn route_guide_label_and_rack_roundtrip_without_changing_cables() {
     assert_eq!(drawing.guides.len(), 1);
     drawing.label = Some(0.7);
     app.edit_drawing((id, false), Some(drawing.clone()));
+    app.set_units(BTreeSet::from([a, b]));
+    app.execute(Command::CreateFrame);
     let file = std::env::temp_dir().join(format!("wirebay-gui-route-{}.json", std::process::id()));
     app.project().save(&file, true).unwrap();
     let project = Project::load(&file).unwrap();
@@ -813,6 +813,7 @@ fn route_guide_label_and_rack_roundtrip_without_changing_cables() {
     assert_eq!(project.document.cables, app.doc.cables);
     assert_eq!(project.layout.frames, app.frames);
     assert_eq!(project.layout.routes, app.routes);
+    app.sel = Selection::Cable(id);
     app.delete();
     assert!(app.routes.is_empty());
     assert!(app.doc.cables.is_empty());

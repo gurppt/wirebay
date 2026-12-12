@@ -708,32 +708,32 @@ impl<'a> Surface<'a> {
         }
         if face == View::Rear {
             self.folded_links(a)?;
-            for (&id, frame) in &a.frames {
-                if let Some(bounds) = a.frame_bounds(frame) {
-                    let color = a.preferences.devices[frame.color];
-                    if frame.folded {
-                        self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
-                    }
-                    self.rim(bounds, color)?;
-                    self.rect(bounds.x, bounds.y, bounds.width, 16, DARK)?;
-                    self.text_fit(
-                        bounds.x + 5,
-                        bounds.y + 12,
-                        bounds.width - 10,
-                        if a.frame_target == Some(id) {
-                            WHITE
-                        } else {
-                            color
-                        },
-                        &format!(
-                            "{} {}  {}{}",
-                            if frame.folded { "+" } else { "-" },
-                            frame.name,
-                            frame.members.len(),
-                            if frame.locked { "  [fixe]" } else { "" }
-                        ),
-                    )?;
+        }
+        for (&id, frame) in &a.frames {
+            if let Some(bounds) = a.frame_bounds(id, face) {
+                let color = a.preferences.devices[frame.color];
+                if frame.folded {
+                    self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
                 }
+                self.rim(bounds, color)?;
+                self.rect(bounds.x, bounds.y, bounds.width, 16, DARK)?;
+                self.text_fit(
+                    bounds.x + 5,
+                    bounds.y + 12,
+                    bounds.width - 10,
+                    if a.frame_target == Some(id) {
+                        WHITE
+                    } else {
+                        color
+                    },
+                    &format!(
+                        "{} {}  {}{}",
+                        if frame.folded { "+" } else { "-" },
+                        frame.name,
+                        frame.members.len(),
+                        if frame.locked { "  [fixe]" } else { "" }
+                    ),
+                )?;
             }
         }
         let trace = a
@@ -755,7 +755,10 @@ impl<'a> Surface<'a> {
             (_, Selection::Unit(unit)) if input => Some(*unit),
             _ => None,
         };
-        let unit_is_active = |unit| active_unit == Some(unit) || (input && a.unit_selected(unit));
+        let unit_is_active = |unit| {
+            active_unit == Some(unit)
+                || (input || a.rack_for(unit).is_some()) && a.unit_selected(unit)
+        };
         let group_selected = input && matches!(a.sel, Selection::Units(_) | Selection::Frame(_));
         let mut marker_budget = 32usize;
         let mut pulse_budget = 12usize;
@@ -992,7 +995,7 @@ impl<'a> Surface<'a> {
         units.sort_by_key(|&unit| unit_is_active(unit));
         let mut front_icons = Vec::new();
         for u in units {
-            if face == View::Rear && a.folded_owner(u).is_some() {
+            if a.hidden_in(u, face) {
                 continue;
             }
             let b = &layout.blocks[&u];
@@ -1815,7 +1818,7 @@ impl<'a> Surface<'a> {
         } else {
             View::Rear
         };
-        if face == View::Rear && a.folded_owner(end.unit).is_some() {
+        if a.hidden_in(end.unit, face) {
             return Ok(());
         }
         let block = &a.layout_for(face).blocks[&end.unit];
@@ -1851,7 +1854,7 @@ impl<'a> Surface<'a> {
         } else {
             View::Rear
         };
-        if face == View::Rear && a.folded_owner(end.unit).is_some() {
+        if a.hidden_in(end.unit, face) {
             return Ok(());
         }
         let block = &a.layout_for(face).blocks[&end.unit];

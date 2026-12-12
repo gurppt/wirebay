@@ -202,6 +202,11 @@ pub enum Drag {
         start: P,
         origins: Vec<(UnitId, P)>,
     },
+    Rack {
+        id: u32,
+        start: P,
+        origin: [i32; 2],
+    },
 }
 pub struct ConnectionFlash {
     pub expires: std::time::Instant,
@@ -213,6 +218,7 @@ pub struct App {
     pub(crate) placement_flash: Option<(UnitId, std::time::Instant)>,
     last_canvas_pointer: Option<(View, P)>,
     pub frames: std::collections::BTreeMap<u32, wirebay::document::project::StudioFrame>,
+    rack_bounds: std::collections::BTreeMap<u32, (P, P)>,
     pub frame_target: Option<u32>,
     pub(crate) frame_name: Option<(u32, TextInput)>,
     pub dock: wirebay::document::project::DockState,
@@ -299,6 +305,7 @@ impl App {
         let rear_links = rear::groups(&doc);
         let mut a = Self {
             frames: Default::default(),
+            rack_bounds: Default::default(),
             frame_target: None,
             frame_name: None,
             dock: Default::default(),
@@ -607,7 +614,7 @@ impl App {
         }
     }
     pub fn focus(&mut self, u: UnitId) {
-        if self.view == View::Rear {
+        if self.view == View::Rear || self.rack_for(u).is_some() {
             if let Some(id) = self.folded_owner(u) {
                 let mut frame = self.frames[&id].clone();
                 frame.folded = false;
@@ -800,8 +807,10 @@ impl App {
     pub fn overview(&mut self) {
         self.reset_edit();
         match self.view {
-            View::Rear => self.layout.fit(&mut self.camera),
-            View::Front => self.front_layout.fit(&mut self.front_camera),
+            View::Rear => self.layout.fit(&mut self.camera, &self.rack_bounds),
+            View::Front => self
+                .front_layout
+                .fit(&mut self.front_camera, &self.rack_bounds),
         }
         self.status = if self.layout.blocks.is_empty() {
             "Ajouter un module ou une patchbay pour commencer"
@@ -817,6 +826,9 @@ impl App {
             return;
         }
         if let Selection::Unit(u) = self.sel {
+            if self.rack_for(u).is_some() {
+                return;
+            }
             self.layout.rotate(&self.doc, u);
             self.status = format!("{}  /  Orientation modifiee", self.doc.alias(u));
         }
@@ -874,6 +886,7 @@ impl App {
                     self.layout.blocks.get_mut(&unit).unwrap().pos = origin;
                 }
             }
+            Drag::Rack { id, origin, .. } => self.preview_rack_move(id, origin),
             Drag::Guide { .. } => {
                 self.invalidate_rear_paths();
             }
@@ -1518,7 +1531,7 @@ impl App {
         if matches!(hit, None | Some(Hit::Cable(_))) {
             if let Some(id) = self.frame_at(s) {
                 if self
-                    .frame_bounds(&self.frames[&id])
+                    .frame_bounds(id, self.view)
                     .is_some_and(|b| s.x < f64::from(b.x + 17))
                 {
                     self.frame_target = Some(id);
@@ -1557,9 +1570,13 @@ impl App {
                 if self.view == View::Rear
                     && matches!(self.sel, Selection::Units(_) | Selection::Frame(_))
                     && self.unit_selected(unit)
+                    && self.rack_for(unit).is_none()
                 {
                     let units = self.selected_units();
-                    if units.iter().any(|&u| self.move_locked(u)) {
+                    if units
+                        .iter()
+                        .any(|&u| self.move_locked(u) || self.rack_for(u).is_some())
+                    {
                         return;
                     }
                     let origins = units
@@ -1570,8 +1587,10 @@ impl App {
                     return;
                 }
                 self.select_unit(unit);
-                if (self.view == View::Rear && !self.move_locked(unit))
-                    || self.doc.front_source(unit)
+                if !self.move_locked(unit)
+                    && (self.view == View::Rear
+                        || self.doc.front_source(unit)
+                        || self.rack_for(unit).is_some())
                 {
                     self.begin_block_move(Drag::Block {
                         unit,
@@ -1630,7 +1649,7 @@ impl App {
         self.visible_units()
             .rev()
             .find(|unit| {
-                if self.view == View::Rear && self.folded_owner(*unit).is_some() {
+                if self.hidden_in(*unit, self.view) {
                     return false;
                 }
                 let b = &self.active_layout().blocks[unit];
@@ -1849,6 +1868,20 @@ impl App {
                     }
                 }
             }
+            Some(Drag::Rack { id, start, origin }) => {
+                let delta = self.block_move_delta(start, w).snap();
+                self.preview_rack_move(
+                    id,
+                    [
+                        origin[0]
+                            .saturating_add(delta.x as i32)
+                            .clamp(-500_000_000, 500_000_000),
+                        origin[1]
+                            .saturating_add(delta.y as i32)
+                            .clamp(-500_000_000, 500_000_000),
+                    ],
+                );
+            }
         }
         true
     }
@@ -1909,12 +1942,28 @@ impl App {
                 self.status = "Tracé graphique modifié / Ctrl+Z : annuler".into();
             }
             Some(Drag::Block { unit, origin, .. }) => {
-                if self.active_layout().blocks[&unit].pos != origin {
+                let block = &self.active_layout().blocks[&unit];
+                if block.pos != origin {
+                    let at = self
+                        .last_canvas_pointer
+                        .filter(|&(face, _)| face == self.view)
+                        .map_or_else(
+                            || block.pos + block.size * 0.5,
+                            |(_, screen)| self.active_camera().world(screen),
+                        );
+                    if self.drop_rack_module(unit, origin, at) {
+                        return;
+                    }
                     if self.view == View::Rear {
                         self.record_positions(vec![(unit, origin)]);
                     }
                     self.status = "Module placé".into();
                 }
+            }
+            Some(Drag::Rack { id, origin, .. }) => {
+                let frame = self.frames[&id].clone();
+                self.preview_rack_move(id, origin);
+                self.edit_frame(id, Some(frame));
             }
             Some(Drag::Blocks { origins, .. }) => {
                 let count = origins.len();

@@ -69,7 +69,7 @@ impl App {
             if camera.viewport != viewport {
                 camera.viewport = viewport;
                 if camera.auto_fit {
-                    layout.fit(camera);
+                    layout.fit(camera, &self.rack_bounds);
                 }
             }
         }

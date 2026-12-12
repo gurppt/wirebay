@@ -119,6 +119,7 @@ impl Camera {
         self.origin = self.origin + (before - self.world(anchor));
     }
 }
+#[derive(Clone)]
 pub struct Pin {
     pub end: End,
     pub offset: P,
@@ -126,6 +127,7 @@ pub struct Pin {
     pub slot: usize,
     pub count: usize,
 }
+#[derive(Clone)]
 pub struct Block {
     pub pos: P,
     pub size: P,
@@ -158,7 +160,7 @@ impl Block {
             && (FRONT_MODES_BOTTOM - FRONT_MODES_TOP) * camera.zoom >= 8.
     }
 
-    fn new(doc: &Document, u: UnitId, pos: P, horizontal: bool, front: bool) -> Self {
+    pub(crate) fn new(doc: &Document, u: UnitId, pos: P, horizontal: bool, front: bool) -> Self {
         let patch_pairs = doc.patch_pairs(u);
         let definition = doc.device(u).unwrap();
         let title = if patch_pairs > 0 {
@@ -167,6 +169,18 @@ impl Block {
             doc.name(u).into()
         };
         Self::from_definition(definition, patch_pairs, u, &title, pos, horizontal, front)
+    }
+
+    pub(crate) fn rack(doc: &Document, unit: UnitId, pos: P, size: P, front: bool) -> Self {
+        let mut block = Self::new(doc, unit, pos, true, front);
+        for pin in &mut block.pins {
+            pin.offset.x = 8. + (pin.offset.x - 8.) * (size.x - 16.) / (block.size.x - 16.);
+            if pin.far_side {
+                pin.offset.y = size.y;
+            }
+        }
+        block.size = size;
+        block
     }
 
     pub(crate) fn from_definition(
@@ -454,16 +468,21 @@ impl Layout {
         };
         (block.pos + pin.offset, direction)
     }
-    pub fn fit(&self, c: &mut Camera) {
-        if self.blocks.is_empty() {
+    pub fn fit(&self, c: &mut Camera, racks: &BTreeMap<u32, (P, P)>) {
+        if self.blocks.is_empty() && racks.is_empty() {
             *c = Camera::new(c.viewport);
             return;
         }
         let mut lo = p(f64::INFINITY, f64::INFINITY);
         let mut hi = p(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for b in self.blocks.values() {
-            lo = p(lo.x.min(b.pos.x), lo.y.min(b.pos.y));
-            let end = b.pos + b.size;
+        for (pos, size) in self
+            .blocks
+            .values()
+            .map(|block| (block.pos, block.size))
+            .chain(racks.values().copied())
+        {
+            lo = p(lo.x.min(pos.x), lo.y.min(pos.y));
+            let end = pos + size;
             hi = p(hi.x.max(end.x), hi.y.max(end.y));
         }
         let w = f64::from((c.viewport.width - 24).max(1));

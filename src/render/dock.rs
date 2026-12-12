@@ -160,7 +160,7 @@ impl Surface<'_> {
         }
         let center = |m| match m {
             Member::Frame(id) => {
-                let b = a.frame_bounds(&a.frames[&id]).unwrap();
+                let b = a.frame_bounds(id, View::Rear).unwrap();
                 p(f64::from(b.x + b.width / 2), f64::from(b.y + b.height / 2))
             }
             Member::Unit(id) => {

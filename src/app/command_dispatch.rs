@@ -60,10 +60,12 @@ impl App {
         }
         let device = matches!(self.sel, Selection::Unit(unit) if !self.doc.is_bay(unit) && self.doc.instrument(unit).is_none() && self.view == View::Rear);
         match command {
-            CreateFrame => {
-                self.view == View::Rear
-                    && matches!(&self.sel,Selection::Units(ids) if ids.iter().all(|&u|self.frame_for(u).is_none()))
-            }
+            CreateFrame => match &self.sel {
+                Selection::None => true,
+                Selection::Unit(unit) => self.frame_for(*unit).is_none(),
+                Selection::Units(ids) => ids.iter().all(|&unit| self.frame_for(unit).is_none()),
+                _ => false,
+            },
             AlignLeft | AlignRight | AlignCenter | DistributeX | DistributeY => {
                 if self.view != View::Rear {
                     return false;
@@ -76,30 +78,33 @@ impl App {
                     },
                     _ => return false,
                 };
-                ids.len() >= 2 && ids.iter().all(|&u| !self.move_locked(u))
+                ids.len() >= 2
+                    && ids
+                        .iter()
+                        .all(|&u| !self.move_locked(u) && self.rack_for(u).is_none())
             }
             FoldFrame | RenameFrame | LockFrame | ColorFrame | DissolveFrame | AddFrameMembers
-            | RemoveFrameMembers => {
-                self.view == View::Rear
-                    && self
-                        .frame_target
-                        .and_then(|id| self.frames.get(&id))
-                        .is_some_and(|frame| {
-                            let members = self.selected_units();
-                            match command {
-                                AddFrameMembers => {
-                                    !members.is_empty()
-                                        && members.iter().all(|u| {
-                                            frame.members.contains(u)
-                                                || self.frame_for(*u).is_none()
-                                        })
-                                        && !members.is_subset(&frame.members)
-                                }
-                                RemoveFrameMembers => !members.is_disjoint(&frame.members),
-                                _ => true,
-                            }
-                        })
-            }
+            | RemoveFrameMembers => self
+                .frame_target
+                .and_then(|id| self.frames.get(&id))
+                .is_some_and(|frame| {
+                    if self.view == View::Front && frame.rack.is_none() {
+                        return false;
+                    }
+                    let members = self.selected_units();
+                    match command {
+                        AddFrameMembers => {
+                            !frame.locked
+                                && !members.is_empty()
+                                && members.iter().all(|u| {
+                                    frame.members.contains(u) || self.frame_for(*u).is_none()
+                                })
+                                && !members.is_subset(&frame.members)
+                        }
+                        RemoveFrameMembers => !frame.locked && !members.is_disjoint(&frame.members),
+                        _ => true,
+                    }
+                }),
             Undo => self.history.can_step(false),
             Redo => self.history.can_step(true),
             Delete => matches!(
@@ -153,7 +158,10 @@ impl App {
                     && matches!(self.sel, Selection::Unit(_) | Selection::Units(_))
             }
             MatrixDenser | MatrixLarger | MatrixFit => self.matrix.is_some(),
-            Rotate => self.view == View::Rear && matches!(self.sel, Selection::Unit(_)),
+            Rotate => {
+                self.view == View::Rear
+                    && matches!(self.sel, Selection::Unit(unit) if self.rack_for(unit).is_none())
+            }
             InsertY | DistributionY | UnknownDistributionY => {
                 self.view == View::Rear && self.matrix.is_none()
             }

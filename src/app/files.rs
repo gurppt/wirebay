@@ -449,6 +449,7 @@ impl App {
                     .layout
                     .blocks
                     .iter()
+                    .filter(|&(&id, _)| !self.doc.front_source(id))
                     .map(|(&id, block)| {
                         (
                             id,
@@ -464,6 +465,7 @@ impl App {
                     .front_layout
                     .blocks
                     .iter()
+                    .filter(|&(&id, _)| self.doc.has_front_block(id))
                     .map(|(&id, block)| (id, [block.pos.x, block.pos.y]))
                     .collect(),
                 face: match self.view {
@@ -525,6 +527,7 @@ impl App {
         for (id, [x, y]) in layout.front {
             app.front_layout.blocks.get_mut(&id).unwrap().pos = p(x, y);
         }
+        app.sync_racks();
         app.view = match layout.face {
             ProjectFace::Rear => View::Rear,
             ProjectFace::Front => View::Front,
@@ -548,10 +551,11 @@ impl App {
         }
         app.update_viewports();
         if app.camera.auto_fit {
-            app.layout.fit(&mut app.camera);
+            app.layout.fit(&mut app.camera, &app.rack_bounds);
         }
         if app.front_camera.auto_fit {
-            app.front_layout.fit(&mut app.front_camera);
+            app.front_layout
+                .fit(&mut app.front_camera, &app.rack_bounds);
         }
         app.show_rear_links = layout.show_rear_links;
         app.show_connector_icons = layout.show_connector_icons;

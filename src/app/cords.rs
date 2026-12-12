@@ -70,7 +70,11 @@ impl App {
             b: p(area.right().into(), area.bottom().into()),
         };
         self.doc.cables.iter().filter_map(move |(&id, cable)| {
-            if !cable.is_front() {
+            if !cable.is_front()
+                || cable
+                    .ends()
+                    .any(|end| self.hidden_in(end.unit, super::View::Front))
+            {
                 return None;
             }
             let (a, dir_a) = self.front_pin(&cable.a);

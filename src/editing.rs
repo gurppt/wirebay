@@ -12,15 +12,17 @@ use std::collections::{BTreeSet, VecDeque};
 use wirebay::document::inventory::CableSpec;
 use wirebay::document::multipair::Multipair;
 
-use wirebay::document::project::{RouteDrawing, RouteKey};
+use wirebay::document::project::{RouteDrawing, RouteKey, StudioFrame};
 
 type Drawings = std::collections::BTreeMap<RouteKey, RouteDrawing>;
 type Saved = Vec<(u32, Option<Cable>)>;
 type Restoration = (RemovedUnit, Placement);
+type Frames = Vec<(u32, Option<StudioFrame>)>;
+type FrameBlocks = Vec<(UnitId, Option<Block>, Option<Block>)>;
 
 enum Change {
     Definition(UnitId, Box<crate::document::Definition>, Option<usize>),
-    Frame(u32, Option<wirebay::document::project::StudioFrame>),
+    Frames(Frames, FrameBlocks),
     Multipair(u32, Option<Multipair>),
     Positions(Vec<(UnitId, P)>),
     ModuleColors(Vec<(UnitId, Option<usize>)>),
@@ -160,6 +162,9 @@ impl App {
             self.module_colors.insert(unit, color);
         }
         self.layout.rebuild_device(&self.doc, unit);
+        if self.rack_for(unit).is_some() {
+            self.sync_racks();
+        }
         self.update_rear_links();
         Ok(Change::Definition(unit, Box::new(old), previous_color))
     }
@@ -169,15 +174,70 @@ impl App {
         id: u32,
         value: Option<wirebay::document::project::StudioFrame>,
     ) {
-        if self.frames.get(&id) == value.as_ref() {
+        self.edit_frames(vec![(id, value)]);
+    }
+
+    pub(crate) fn edit_frames(&mut self, mut changes: Frames) {
+        changes.retain(|(id, value)| self.frames.get(id) != value.as_ref());
+        if changes.is_empty() {
             return;
         }
-        let old = self.frames.remove(&id);
-        if let Some(frame) = value {
-            self.frames.insert(id, frame);
+        let inverse = self.swap_frames(changes, None);
+        self.history.push_change(inverse);
+    }
+
+    fn swap_frames(&mut self, changes: Frames, restore: Option<FrameBlocks>) -> Change {
+        let racked = |frame: Option<&StudioFrame>| {
+            frame
+                .filter(|frame| frame.rack.is_some())
+                .map_or_else(BTreeSet::new, |frame| frame.members.clone())
+        };
+        let before: BTreeSet<_> = changes
+            .iter()
+            .flat_map(|(id, _)| racked(self.frames.get(id)))
+            .collect();
+        let after: BTreeSet<_> = changes
+            .iter()
+            .flat_map(|(_, frame)| racked(frame.as_ref()))
+            .collect();
+        let blocks = before
+            .union(&after)
+            .map(|&unit| {
+                (
+                    unit,
+                    self.layout.blocks.get(&unit).cloned(),
+                    self.front_layout.blocks.get(&unit).cloned(),
+                )
+            })
+            .collect();
+        let old = changes
+            .into_iter()
+            .map(|(id, value)| {
+                let old = self.frames.remove(&id);
+                if let Some(frame) = value {
+                    self.frames.insert(id, frame);
+                }
+                (id, old)
+            })
+            .collect();
+        if let Some(restore) = restore {
+            for (unit, rear, front) in restore {
+                for (layout, block) in [(&mut self.layout, rear), (&mut self.front_layout, front)] {
+                    if let Some(block) = block {
+                        layout.blocks.insert(unit, block);
+                    } else {
+                        layout.blocks.remove(&unit);
+                    }
+                }
+            }
+        } else {
+            for &unit in before.difference(&after) {
+                self.release_rack_block(unit);
+            }
         }
+        self.sync_racks();
         self.rear_geometry_cache.get_mut().take();
-        self.history.push_change(Change::Frame(id, old));
+        Change::Frames(old, blocks)
     }
     pub(crate) fn record_positions(&mut self, origins: Vec<(UnitId, P)>) -> bool {
         let changed = origins
@@ -371,6 +431,9 @@ impl App {
         };
         self.layout.rebuild_bay(&self.doc, unit, horizontal, false);
         self.front_layout.rebuild_bay(&self.doc, unit, true, true);
+        if self.rack_for(unit).is_some() {
+            self.sync_racks();
+        }
         self.update_viewports();
         self.update_rear_links();
         Ok(Change::Bay(
@@ -443,14 +506,7 @@ impl App {
                     }
                 }
             }
-            Change::Frame(id, value) => {
-                self.rear_geometry_cache.get_mut().take();
-                let old = self.frames.remove(&id);
-                if let Some(f) = value {
-                    self.frames.insert(id, f);
-                }
-                Change::Frame(id, old)
-            }
+            Change::Frames(frames, blocks) => self.swap_frames(frames, Some(blocks)),
             Change::Drawing(key, value) => Change::Drawing(key, self.swap_drawing(key, value)),
             Change::Cables(entries, drawings) => {
                 let inverse = self.snapshot(entries.iter().map(|t| t.0));
@@ -643,6 +699,7 @@ impl App {
             }
             _ => unreachable!("a unit removal or restoration"),
         };
+        self.sync_racks();
         self.update_rear_links();
         self.update_viewports();
         self.sidebar_offset = self
@@ -669,7 +726,9 @@ impl App {
             let f = self.frames.get_mut(&id).unwrap();
             let old = f.clone();
             f.members.remove(&unit);
-            if f.members.is_empty() {
+            if let Some(rack) = &mut f.rack {
+                rack.order.retain(|&member| member != unit);
+            } else if f.members.is_empty() {
                 self.frames.remove(&id);
             }
             (id, old)
@@ -813,7 +872,7 @@ impl App {
             8.
         };
         for (&unit, b) in &self.layout_for(view).blocks {
-            if view == View::Rear && self.folded_owner(unit).is_some() {
+            if self.hidden_in(unit, view) {
                 continue;
             }
             if !b.ports_visible(camera) {
@@ -909,6 +968,7 @@ mod tests {
             }
         };
         let frame = wirebay::document::project::StudioFrame {
+            rack: None,
             members: BTreeSet::from([a, b, c]),
             name: "Régie".into(),
             color: 2,

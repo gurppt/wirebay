@@ -1,5 +1,36 @@
 # Reprise de Wirebay — phase A
 
+## Reprise fonctionnelle : racks
+
+Le correctif du catalogue `4a823f8` est accepté. Le mandat de reprise suivant
+annule la priorité donnée au placement libre de secours : `WB-UX-026` reste
+pertinent pour les modules hors rack, mais ne conditionne plus le chantier
+physique. Le nouveau conteneur utilise des étages ordonnés ; l'alignement
+libre à l'intérieur d'un rack est remplacé par ce rangement. Les anciens
+cadres conservent leur placement et leur sémantique à la lecture. Les
+prescriptions de géométrie Manhattan (coudes, rails, réparations, ponts et
+poignées orthogonales) héritées du 06 sont obsolètes pour le futur tracé
+souple ; elles ne sont plus un critère du lot physique.
+
+- `Ctrl+G` crée un rack physique depuis une sélection libre ou un rack vide
+  depuis le fond. Glisser le titre déplace le rack. Glisser le corps d'un
+  module vers un rack le range ; le geste inverse le sort. Une manipulation
+  de rack ou de ses membres est annulable en une opération. Les câbles et
+  les IDs restent en place dans le document.
+- Pleine largeur par défaut, demi-largeur pour PRE-73, tiers pour MicroVerb,
+  moniteurs, DI et sources, quart pour les modèles de pédale. Un plateau
+  accueille plusieurs modules tant que leurs fractions tiennent. Les deux
+  faces projettent la même position et les mêmes dimensions des membres ;
+  une face sans prise affiche le module sans inventer de connectique.
+- Format v9 pour les projets avec rack physique. L'origine et l'ordre des
+  modules sont sauvegardés ; les étages sont calculés. Les anciens cadres
+  (v1–v8) ne deviennent pas des racks par simple ouverture.
+- Périmètre du checkpoint : racks, fractions et géométrie partagée des
+  membres. Les appareils non rangés gardent pour l'instant leur présentation
+  historique. Les commandes de pliage et de renommage restent disponibles.
+
+## Audit initial et correctif du catalogue
+
 Base `16d88b47e78d10a899cbae72dd350ae08bdf8382`, branche `main`. Les commits
 `63b9e1c`, `c94fb47` et `16d88b4` contiennent déjà Nouveau avec protection des
 modifications, l'installation directe et la suppression collective avec undo.

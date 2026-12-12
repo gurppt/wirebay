@@ -18,7 +18,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
@@ -68,6 +68,15 @@ pub struct StudioFrame {
     pub members: BTreeSet<UnitId>,
     pub color: usize,
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rack: Option<RackPlacement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RackPlacement {
+    pub origin: [i32; 2],
+    pub order: Vec<UnitId>,
 }
 
 /// A branch belongs to the drawing. The cable and its endpoints live in Document.
@@ -229,8 +238,15 @@ impl From<&Project> for Stored {
                 .keys()
                 .any(|spec| matches!(spec.ends, CableEnds::Distribution { .. }));
         Self {
-            schema_version: if version_eight {
+            schema_version: if project
+                .layout
+                .frames
+                .values()
+                .any(|frame| frame.rack.is_some())
+            {
                 VERSION
+            } else if version_eight {
+                8
             } else if version_seven {
                 7
             } else if version_six {
@@ -513,10 +529,19 @@ impl ProjectLayout {
                 || frame.name.trim().is_empty()
                 || frame.name.chars().count() > 48
                 || frame.name.chars().any(char::is_control)
-                || frame.members.is_empty()
                 || frame.color >= MODULE_COLOR_COUNT
+                || match &frame.rack {
+                    Some(rack) => {
+                        !point(rack.origin.map(f64::from))
+                            || rack.order.len() != frame.members.len()
+                            || rack.order.iter().copied().collect::<BTreeSet<_>>() != frame.members
+                    }
+                    None => frame.members.is_empty(),
+                }
                 || frame.members.iter().any(|&u| {
-                    doc.instance(u).is_none() || doc.front_source(u) || !members.insert(u)
+                    doc.instance(u).is_none()
+                        || frame.rack.is_none() && doc.front_source(u)
+                        || !members.insert(u)
                 })
         }) {
             return Err("Conteneur ou appartenance invalide".into());
