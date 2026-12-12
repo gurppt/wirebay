@@ -2,7 +2,6 @@ use crate::document::{Document, End, Role, BAYS};
 use crate::instance::UnitId;
 use std::collections::BTreeMap;
 
-pub const GLYPH: f64 = 6.;
 pub const CONNECTOR_ATLAS: &[u8] = include_bytes!("render/assets/connectors.rgba-indexed");
 pub const CONNECTOR_SIZE: i32 = u16::from_le_bytes([CONNECTOR_ATLAS[2], CONNECTOR_ATLAS[3]]) as i32;
 pub const CONNECTOR_RADIUS: u16 = CONNECTOR_SIZE as u16 / 2;
@@ -11,10 +10,10 @@ pub fn connector_icon_fits(enabled: bool, pitch: f64) -> bool {
     enabled && pitch >= f64::from(CONNECTOR_SIZE + 4)
 }
 
-pub const REAR_BAY_HEIGHT: f64 = 148.;
-const FRONT_BAY_HEIGHT: f64 = 168.;
-pub const FRONT_MODES_TOP: f64 = 84.;
-pub const FRONT_MODES_BOTTOM: f64 = 103.;
+pub const FRONT_MODES_TOP: f64 = 68.;
+pub const FRONT_MODES_BOTTOM: f64 = 88.;
+const PORT_PITCH: f64 = 48.;
+const PORT_ROW: f64 = 42.;
 pub const SIDEBAR: i32 = 160;
 pub const MENU_BAR: i32 = 28;
 pub const HEADER: i32 = 56;
@@ -125,7 +124,8 @@ pub struct Pin {
     pub offset: P,
     pub far_side: bool,
     pub slot: usize,
-    pub count: usize,
+    pub pitch: f64,
+    pub direction: P,
 }
 #[derive(Clone)]
 pub struct Block {
@@ -138,20 +138,15 @@ pub struct Block {
 }
 impl Block {
     pub fn pin_pitch(&self, pin: &Pin) -> f64 {
-        if self.horizontal {
-            (self.size.x - 16.) / pin.count as f64
-        } else {
-            16.
-        }
+        pin.pitch
     }
 
     pub fn ports_visible(&self, camera: &Camera) -> bool {
         self.size.y * camera.zoom >= 23.
-            && (self.patch_pairs == 0
-                || self
-                    .pins
-                    .first()
-                    .is_some_and(|pin| self.pin_pitch(pin) * camera.zoom >= 5.))
+            && self
+                .pins
+                .first()
+                .is_some_and(|pin| self.pin_pitch(pin) * camera.zoom >= 5.)
     }
 
     pub fn modes_visible(&self, camera: &Camera) -> bool {
@@ -163,44 +158,59 @@ impl Block {
     pub(crate) fn new(doc: &Document, u: UnitId, pos: P, horizontal: bool, front: bool) -> Self {
         let patch_pairs = doc.patch_pairs(u);
         let definition = doc.device(u).unwrap();
-        let title = if patch_pairs > 0 {
-            format!("{} / {}", doc.alias(u), definition.name)
-        } else {
-            doc.name(u).into()
-        };
-        Self::from_definition(definition, patch_pairs, u, &title, pos, horizontal, front)
+        let pedal = doc.instance(u).unwrap().library_key.starts_with("pedal-");
+        Self::panel(
+            definition,
+            patch_pairs,
+            u,
+            pos,
+            horizontal,
+            front,
+            None,
+            pedal,
+        )
     }
 
-    pub(crate) fn rack(doc: &Document, unit: UnitId, pos: P, size: P, front: bool) -> Self {
-        let horizontal = !doc
+    pub(crate) fn rack(doc: &Document, unit: UnitId, pos: P, width: f64, front: bool) -> Self {
+        let pedal = doc
             .instance(unit)
             .unwrap()
             .library_key
             .starts_with("pedal-");
-        let mut block = Self::new(doc, unit, pos, horizontal, front);
-        for pin in &mut block.pins {
-            if horizontal {
-                pin.offset.x = 8. + (pin.offset.x - 8.) * (size.x - 16.) / (block.size.x - 16.);
-                if pin.far_side {
-                    pin.offset.y = size.y;
-                }
-            } else {
-                pin.offset.x = if pin.far_side { size.x } else { 0. };
-                pin.offset.y = 36. + (pin.slot as f64 + 0.5) * (size.y - 44.) / pin.count as f64;
-            }
-        }
-        block.size = size;
-        block
+        Self::panel(
+            doc.device(unit).unwrap(),
+            doc.patch_pairs(unit),
+            unit,
+            pos,
+            true,
+            front,
+            Some(width),
+            pedal,
+        )
     }
 
     pub(crate) fn from_definition(
         dev: &crate::document::Definition,
         patch_pairs: usize,
         u: UnitId,
-        title: &str,
+        _title: &str,
         pos: P,
         horizontal: bool,
         front: bool,
+    ) -> Self {
+        Self::panel(dev, patch_pairs, u, pos, horizontal, front, None, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn panel(
+        dev: &crate::document::Definition,
+        patch_pairs: usize,
+        u: UnitId,
+        pos: P,
+        horizontal: bool,
+        front: bool,
+        width: Option<f64>,
+        pedal: bool,
     ) -> Self {
         let bay = patch_pairs > 0;
         let single_row = bay
@@ -208,86 +218,80 @@ impl Block {
                 .sockets
                 .iter()
                 .any(|socket| socket.id.starts_with("front-bottom-"));
-        let visible = || {
-            dev.sockets
-                .iter()
-                .filter(|s| s.id.starts_with("front-") == front)
-        };
-        // Far side means bottom in rack orientation, right when a bay is rotated.
-        let far = |s: &crate::document::Socket| {
+        let front_count = dev
+            .sockets
+            .iter()
+            .filter(|s| s.id.starts_with("front-"))
+            .count();
+        let count = front_count.max(dev.sockets.len() - front_count);
+        let width = width.unwrap_or_else(|| {
             if bay {
-                s.id.starts_with(if front {
-                    "front-bottom-"
-                } else {
-                    "rear-bottom-"
-                })
+                24. * patch_pairs as f64 + 16.
+            } else if pedal {
+                156.
             } else {
-                s.role == Role::Input
+                16. + PORT_PITCH * count.clamp(3, 10) as f64
             }
-        };
-        let mut totals = [0_usize; 2];
-        for s in visible() {
-            totals[far(s) as usize] += 1;
-        }
-        let mut pitch = [24_f64; 2];
-        for s in visible() {
-            let row = far(s) as usize;
-            pitch[row] = pitch[row].max(s.label.chars().count() as f64 * GLYPH + 12.);
-        }
-        let title_width = title.chars().count() as f64 * GLYPH + 24.;
-        let width = title_width.max(
-            (0..2)
-                .map(|row| totals[row] as f64 * pitch[row] + 16.)
-                .fold(0., f64::max),
-        );
-        let size = if horizontal {
-            p(
-                width,
-                if single_row {
-                    78.
-                } else if front && bay {
-                    FRONT_BAY_HEIGHT
-                } else if bay {
-                    REAR_BAY_HEIGHT
-                } else {
-                    80.
-                },
-            )
+        });
+        let columns = ((width - 16.) / PORT_PITCH).max(1.) as usize;
+        let height = if single_row {
+            76.
+        } else if bay {
+            138.
         } else {
-            let heading = title_width.max(20. * GLYPH + 24.);
-            p(
-                heading.max(pitch.iter().sum::<f64>() + 16.),
-                64. + 16. * totals.into_iter().max().unwrap_or(0) as f64,
-            )
+            (32. + PORT_ROW * count.div_ceil(columns).max(1) as f64)
+                .max(f64::from(dev.panel_units.unwrap_or(1)) * PORT_ROW)
         };
+        let size = p(width, height);
         let mut rows = [0; 2];
         let mut pins = Vec::new();
-        for s in visible() {
-            let side = far(s);
-            let row = side as usize;
-            let slot = rows[row];
-            rows[row] += 1;
-            let count = totals[row];
-            let step = (size.x - 16.) / count.max(1) as f64;
-            let display_slot = if bay && !front && horizontal {
-                count - 1 - slot
-            } else {
-                slot
-            };
-            let offset = if horizontal {
-                p(
-                    8. + (display_slot as f64 + 0.5) * step,
-                    if side { size.y } else { 0. },
+        for (index, s) in dev
+            .sockets
+            .iter()
+            .filter(|s| s.id.starts_with("front-") == front)
+            .enumerate()
+        {
+            let side = bay && s.id.contains("-bottom-");
+            let (slot, pitch, offset, direction) = if bay {
+                let slot = rows[usize::from(side)];
+                rows[usize::from(side)] += 1;
+                let pitch = (width - 16.) / patch_pairs as f64;
+                let column = if front { slot } else { patch_pairs - 1 - slot };
+                (
+                    slot,
+                    pitch,
+                    p(
+                        8. + (column as f64 + 0.5) * pitch,
+                        if side { 112. } else { 48. },
+                    ),
+                    p(0., 1.),
+                )
+            } else if pedal && count <= 2 {
+                let right = s.role == Role::Input;
+                (
+                    index,
+                    width - 48.,
+                    p(if right { width - 24. } else { 24. }, 48.),
+                    p(if right { 1. } else { -1. }, 0.),
                 )
             } else {
-                p(if side { size.x } else { 0. }, 52. + 16. * slot as f64)
+                (
+                    index,
+                    PORT_PITCH,
+                    p(
+                        8. + (index % columns) as f64 * PORT_PITCH + PORT_PITCH / 2.,
+                        44. + (index / columns) as f64 * PORT_ROW,
+                    ),
+                    p(0., 1.),
+                )
             };
             pins.push(Pin {
                 end: End::new(u, &s.id),
                 offset,
                 far_side: side,
                 slot,
-                count,
+                pitch,
+                direction,
             });
         }
         Self {
@@ -357,32 +361,20 @@ impl Layout {
         }
         let mut layout = Self { blocks };
         for unit in doc.units() {
-            if !doc.front_source(unit) && !layout.blocks.contains_key(&unit) {
+            if !layout.blocks.contains_key(&unit) {
                 layout.append(doc, unit, false);
             }
         }
         layout
     }
-    pub fn front(doc: &Document) -> Self {
-        let blocks = doc
-            .units()
-            .filter(|&unit| doc.is_bay(unit))
-            .enumerate()
-            .map(|(i, unit)| {
-                (
-                    unit,
-                    Block::new(doc, unit, p(0., 194. * i as f64), true, true),
-                )
-            })
-            .collect();
-        let mut layout = Self { blocks };
-        for unit in doc
-            .units()
-            .filter(|&unit| doc.has_front_block(unit) && !doc.is_bay(unit))
-        {
-            layout.append(doc, unit, true);
+    pub fn front(&self, doc: &Document) -> Self {
+        Self {
+            blocks: self
+                .blocks
+                .iter()
+                .map(|(&unit, panel)| (unit, Block::new(doc, unit, panel.pos, true, true)))
+                .collect(),
         }
-        layout
     }
     pub fn append(&mut self, doc: &Document, unit: UnitId, front: bool) {
         let bay = doc.is_bay(unit);
@@ -473,13 +465,7 @@ impl Layout {
     pub fn terminal(&self, e: &End) -> (P, P) {
         let block = &self.blocks[&e.unit];
         let pin = block.pins.iter().find(|pin| pin.end == *e).unwrap();
-        let outward = if pin.far_side { 1. } else { -1. };
-        let direction = if block.horizontal {
-            p(0., outward)
-        } else {
-            p(outward, 0.)
-        };
-        (block.pos + pin.offset, direction)
+        (block.pos + pin.offset, pin.direction)
     }
     pub fn fit(&self, c: &mut Camera, racks: &BTreeMap<u32, (P, P)>) {
         if self.blocks.is_empty() && racks.is_empty() {
@@ -511,6 +497,31 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_faces_share_panel_size_and_ports_have_interior_anchors() {
+        let mut doc = Document::empty();
+        let mut model = crate::document::Definition::new("Effet");
+        model.panel_units = Some(2);
+        model.add_series("IN", 2, Role::Input, "TRS").unwrap();
+        model.add_series("OUT", 2, Role::Output, "TRS").unwrap();
+        let unit = doc.install("effect", "Effet".into(), model).unwrap();
+        let rear = Layout::studio(&doc);
+        let front = rear.front(&doc);
+        let block = &rear.blocks[&unit];
+        assert_eq!(block.size.y, 84.);
+        assert_eq!(block.size, front.blocks[&unit].size);
+        assert_eq!(block.pos, front.blocks[&unit].pos);
+        assert!(front.blocks[&unit].pins.is_empty());
+        assert!(block.pins.windows(2).all(|pins| {
+            pins[1].offset.x - pins[0].offset.x == PORT_PITCH
+                && pins[1].offset.y == pins[0].offset.y
+        }));
+        for pin in &block.pins {
+            assert!(pin.offset.x > 0. && pin.offset.x < block.size.x);
+            assert!(pin.offset.y > 0. && pin.offset.y < block.size.y);
+            assert_eq!(rear.terminal(&pin.end).0, block.pos + pin.offset);
+        }
+    }
     #[test]
     fn zoom_keeps_anchor() {
         let mut c = Camera {

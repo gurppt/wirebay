@@ -151,10 +151,7 @@ impl App {
                     && matches!(self.sel, Selection::Unit(_) | Selection::Units(_))
             }
             MatrixDenser | MatrixLarger | MatrixFit => self.matrix.is_some(),
-            Rotate => {
-                self.view == View::Rear
-                    && matches!(self.sel, Selection::Unit(unit) if self.rack_for(unit).is_none())
-            }
+            Rotate => false,
             InsertY | DistributionY | UnknownDistributionY => {
                 self.view == View::Rear && self.matrix.is_none()
             }
@@ -340,7 +337,7 @@ impl App {
             }
             Rear => self.show(View::Rear),
             Front => self.show(View::Front),
-            Rotate => self.rotate(),
+            Rotate => (),
             Split if self.split.is_some() => self.show(self.view),
             Split => {
                 self.matrix = None;

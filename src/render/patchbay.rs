@@ -1,18 +1,12 @@
 use super::{
-    device_color, App, Result, Surface, TextStyle, DARK, MAIN_CELL, MUTED, PANEL, SMALL_CELL,
+    device_color, hardware::muted_fill, App, Result, Surface, DARK, MUTED, PANEL, SMALL_CELL, WHITE,
 };
 use crate::{
     app::{BayDialog, Hit, View},
     document::{CabledPorts, PatchBadge},
     instance::UnitId,
-    layout::{
-        connector_icon_fits, Block, Camera, CONNECTOR_RADIUS, FRONT_MODES_BOTTOM, FRONT_MODES_TOP,
-    },
+    layout::{Block, Camera, Viewport, FRONT_MODES_BOTTOM, FRONT_MODES_TOP},
 };
-use std::ops::Range;
-
-const EDGE: f64 = 26.;
-const STRIP: f64 = 36.;
 
 pub(super) struct BayGraphic<'a> {
     pub block: &'a Block,
@@ -96,13 +90,23 @@ impl Surface<'_> {
         let z = camera.zoom;
         let x = |v: f64| (screen.x + v * z).round() as i32;
         let y = |v: f64| (screen.y + v * z).round() as i32;
-        let small = SMALL_CELL;
-        let right = x(block.size.x);
-        let bottom = y(block.size.y);
-        let width = right - x(0.);
-        let height = bottom - y(0.);
-        self.rect(x(0.), y(0.), width, height, accent)?;
-        self.rect(x(0.) + 1, y(0.) + 1, width - 2, height - 2, DARK)?;
+        let panel = Viewport {
+            x: x(0.),
+            y: y(0.),
+            width: x(block.size.x) - x(0.),
+            height: y(block.size.y) - y(0.),
+        };
+        self.module_panel(
+            panel,
+            z,
+            accent,
+            draft.is_none() && a.unit_selected(unit),
+            title,
+            alias,
+        )?;
+        if !block.ports_visible(camera) {
+            return Ok(());
+        }
 
         let badge = |pin: &crate::layout::Pin| {
             if let Some(editor) = draft {
@@ -119,310 +123,182 @@ impl Surface<'_> {
             }
             cabled.patch_badge(&pin.end)
         };
-        if !block.horizontal {
-            let room = (width / 2 - 9).max(0);
-            self.text_fit(x(7.), y(26.), width - 14, accent, title)?;
-            for pin in &block.pins {
-                let at = camera.screen(block.pos + pin.offset);
-                let top = at.y.round() as i32 - (8. * z).round() as i32;
-                let bottom = at.y.round() as i32 + (8. * z).round() as i32;
-                let left = if pin.far_side {
-                    x(0.) + width / 2 + 2
-                } else {
-                    x(0.) + 5
-                };
-                let fill = badge(pin);
-                if let Some(label) = &fill {
-                    self.rect(
-                        left,
-                        top,
-                        room,
-                        bottom - top - 1,
-                        if label.automatic {
-                            device_color(a, label.peer)
-                        } else {
-                            super::label_color(a, label.color)
-                        },
-                    )?;
-                }
-                if let Some(baseline) = self.text_baseline(top, bottom, MAIN_CELL) {
-                    let number = format!(
-                        "{}{:02}",
-                        if pin.far_side { 'B' } else { 'T' },
-                        pin.slot + 1
-                    );
-                    let text = fill.map_or(number.clone(), |label| {
-                        let group = if label.automatic {
-                            a.doc.alias(label.peer)
-                        } else {
-                            label.group
-                        };
-                        if pin.far_side {
-                            format!("{group} {} {number}", label.role)
-                        } else {
-                            format!("{number} {} {group}", label.role)
-                        }
-                    });
-                    self.text_fit(
-                        left + 3,
-                        baseline,
-                        room - 6,
-                        if badge(pin).is_some() { DARK } else { MUTED },
-                        &text,
-                    )?;
-                }
-            }
-            return Ok(());
-        }
-        if block.single_row {
-            for pin in &block.pins {
-                let center = x(pin.offset.x);
-                let pitch = (block.pin_pitch(pin) * z).round() as i32;
-                let left = center - pitch / 2 + 1;
-                let right = left + pitch - 1;
-                if let Some(label) = badge(pin) {
-                    let color = if label.automatic {
-                        device_color(a, label.peer)
-                    } else {
-                        super::label_color(a, label.color)
-                    };
-                    self.rect(left, y(27.), right - left, y(46.) - y(27.), color)?;
-                    if let Some(baseline) = self.text_baseline(y(27.), y(46.), small) {
-                        let group = if label.automatic {
-                            a.doc.alias(label.peer)
-                        } else {
-                            label.group
-                        };
-                        self.strip_text(left..right, baseline, DARK, [small; 2], true, group)?;
-                    }
-                }
-                if let Some(baseline) = self.text_baseline(y(11.), y(25.), small) {
-                    self.strip_text(
-                        left..right,
-                        baseline,
-                        MUTED,
-                        [small; 2],
-                        false,
-                        &format!("T{:02}", pin.slot + 1),
-                    )?;
-                }
-            }
-            if let Some(baseline) = self.text_baseline(y(49.), y(74.), small) {
-                self.text_fit(x(8.), baseline, width - 16, accent, title)?;
-            }
-            return Ok(());
-        }
-        let rear = if face == View::Front { "FRONT" } else { "REAR" };
-        let rear_x = x(block.size.x - 8.) - rear.len() as i32 * i32::from(small);
-        if let Some(baseline) = self.text_baseline(y(62.), y(84.), small) {
-            if x(8.) + (title.chars().count() as i32 + 2) * i32::from(small) <= rear_x {
-                self.raster_text(x(8.), baseline, accent, small, title)?;
-                self.raster_text(rear_x, baseline, MUTED, small, rear)?;
-            } else {
-                self.raster_text(x(8.), baseline, accent, small, alias)?;
-            }
-        }
-        if face == View::Front && block.modes_visible(camera) {
-            for pair in 1..=block.patch_pairs {
-                let (left, right) = block.pair_span(pair);
-                let mode = a.doc.normal_mode(unit, pair);
-                let hover = a.view == face && a.hover == Some(Hit::Mode(unit, pair));
-                let label = mode.map_or("?", |m| m.abbreviation());
-                let width = x(right) - x(left) - 1;
-                let top = y(FRONT_MODES_TOP);
-                let height = y(FRONT_MODES_BOTTOM) - top;
-                let ink = if mode.is_some() { DARK } else { MUTED };
-                self.rect(x(left), top, width, height, mode_ink(mode))?;
-                if hover {
-                    self.rim(
-                        crate::layout::Viewport {
-                            x: x(left),
-                            y: top,
-                            width,
-                            height,
-                        },
-                        super::WHITE,
-                    )?;
-                }
-                let contact = cabled.normal_continuity(unit, pair);
-                let reserved = if width >= 18 && contact.is_some() {
-                    7
-                } else {
-                    0
-                };
-                if height >= 8 {
-                    self.strip_text(
-                        x(left)..x(right) - reserved,
-                        y(97.),
-                        ink,
-                        [small; 2],
-                        false,
-                        label,
-                    )?;
-                }
-                if reserved > 0 {
-                    let cx = x(right) - 5;
-                    if contact == Some(true) {
-                        self.rect(cx, top + 3, 1, height - 6, ink)?;
-                    } else {
-                        self.rect(cx, top + 3, 1, 2, ink)?;
-                        self.rect(cx, top + height - 5, 1, 2, ink)?;
-                    }
-                }
-            }
-        }
-
-        for bottom_row in [false, true] {
-            let strip = if bottom_row {
-                block.size.y - EDGE - STRIP
-            } else {
-                EDGE
+        for pin in &block.pins {
+            let half_pitch = block.pin_pitch(pin) * 0.5;
+            let left = x(pin.offset.x - half_pitch) + 1;
+            let top = y(pin.offset.y - 24.);
+            let bottom = y(pin.offset.y + if block.single_row { 26. } else { 19. });
+            let cell = Viewport {
+                x: left,
+                y: top,
+                width: x(pin.offset.x + half_pitch) - left - 1,
+                height: bottom - top,
             };
-            let strip_height = y(strip + STRIP) - y(strip);
-            let detail = strip_height >= 25;
-            let name_y = if !detail || bottom_row {
-                strip + 15.
-            } else {
-                strip + 30.
-            };
-            let role_y = if bottom_row { strip + 30. } else { strip + 15. };
-            self.rect(
-                x(8.),
-                y(strip),
-                x(block.size.x - 8.) - x(8.),
-                strip_height,
-                PANEL,
-            )?;
-            let mut pins: Vec<_> = block
-                .pins
-                .iter()
-                .filter(|pin| pin.far_side == bottom_row)
-                .collect();
-            pins.sort_unstable_by(|a, b| a.offset.x.total_cmp(&b.offset.x));
-            let labels: Vec<_> = pins.iter().copied().map(badge).collect();
-            if labels.is_empty() {
+            if cell.x >= camera.viewport.right()
+                || cell.right() <= camera.viewport.x
+                || cell.y >= camera.viewport.bottom()
+                || cell.bottom() <= camera.viewport.y
+            {
                 continue;
             }
-            let step = (block.size.x - 16.) / labels.len() as f64;
-            let edge = |slot: usize| x(8. + slot as f64 * step);
-            let color = |label: &PatchBadge<'_>| {
-                if label.automatic {
+            let label = badge(pin);
+            let fill = label.as_ref().map_or(PANEL, |label| {
+                let color = if label.automatic {
                     device_color(a, label.peer)
                 } else {
                     super::label_color(a, label.color)
-                }
-            };
-            let mut first = 0;
-            while first < labels.len() {
-                let Some(label) = &labels[first] else {
-                    first += 1;
-                    continue;
                 };
-                let fill = color(label);
-                let last = labels[first..]
-                    .iter()
-                    .take_while(|next| {
-                        next.as_ref().is_some_and(|next| {
-                            next.automatic == label.automatic
-                                && (if label.automatic {
-                                    next.peer == label.peer
-                                } else {
-                                    next.group == label.group
-                                })
-                                && color(next) == fill
-                        })
-                    })
-                    .count()
-                    + first;
-                let width = edge(last) - edge(first);
-                let separator = i32::from(z >= 0.5 && width > 1);
-                self.rect(edge(first), y(strip), width - separator, strip_height, fill)?;
-                if strip_height >= 12 {
-                    let preferred = if strip_height >= 18 { MAIN_CELL } else { small };
-                    self.strip_text(
-                        edge(first)..edge(last) - separator,
-                        y(name_y),
-                        DARK,
-                        [preferred, small],
-                        true,
-                        if label.automatic {
-                            a.doc.alias(label.peer)
-                        } else {
-                            label.group
-                        },
-                    )?;
-                }
-                first = last;
+                muted_fill(color, DARK)
+            });
+            self.rect(cell.x, cell.y, cell.width, cell.height, fill)?;
+            let jack = y(pin.offset.y);
+            let number_bottom = y(pin.offset.y - 8.).min(jack - 6);
+            let number = format!(
+                "{}{:02}",
+                if pin.far_side { 'B' } else { 'T' },
+                pin.slot + 1
+            );
+            if number.len() as i32 * i32::from(SMALL_CELL) + 2 <= cell.width {
+                self.centered_bay_text(cell, cell.y + 1, number_bottom, MUTED, &number)?;
             }
-            if y(EDGE) - y(0.) >= 16 {
-                let number_baseline = if connector_icon_fits(a.show_connector_icons, step * z) {
-                    let inset = i32::from(CONNECTOR_RADIUS) + 2;
-                    let (top, bottom) = if bottom_row {
-                        (y(strip + STRIP) + 1, bottom - inset)
+            let (role, group) = label.map_or(("", ""), |label| {
+                (
+                    label.role,
+                    if label.automatic {
+                        a.doc.alias(label.peer)
                     } else {
-                        (y(0.) + inset, y(EDGE) - 1)
-                    };
-                    self.text_baseline(top, bottom, small)
+                        label.group
+                    },
+                )
+            });
+            let text_top = y(pin.offset.y + 7.).max(jack + 6);
+            let text_bottom = cell.bottom() - 1;
+            let name = if role.is_empty() { group } else { role };
+            let group_top = (text_top + text_bottom) / 2;
+            if !role.is_empty()
+                && !group.is_empty()
+                && self
+                    .text_baseline(text_top, group_top, SMALL_CELL)
+                    .is_some()
+                && self
+                    .text_baseline(group_top, text_bottom, SMALL_CELL)
+                    .is_some()
+            {
+                self.centered_bay_text(cell, text_top, group_top, WHITE, role)?;
+                self.centered_bay_text(cell, group_top, text_bottom, MUTED, group)?;
+            } else {
+                self.centered_bay_text(cell, text_top, text_bottom, WHITE, name)?;
+            }
+        }
+
+        if !block.modes_visible(camera) {
+            return Ok(());
+        }
+        let switched = draft.map_or_else(
+            || a.doc.has_normalisation(unit),
+            |editor| editor.config.wiring.switched(),
+        );
+        if !switched {
+            return Ok(());
+        }
+        for pair in 1..=block.patch_pairs {
+            let column = if face == View::Front {
+                pair
+            } else {
+                block.patch_pairs + 1 - pair
+            };
+            let (left, right) = block.pair_span(column);
+            let cell = Viewport {
+                x: x(left) + 1,
+                y: y(FRONT_MODES_TOP),
+                width: x(right) - x(left) - 2,
+                height: y(FRONT_MODES_BOTTOM) - y(FRONT_MODES_TOP),
+            };
+            if cell.x >= camera.viewport.right() || cell.right() <= camera.viewport.x {
+                continue;
+            }
+            let mode = draft.map_or_else(
+                || a.doc.normal_mode(unit, pair),
+                |editor| {
+                    editor
+                        .config
+                        .modes
+                        .get(pair - 1)
+                        .copied()
+                        .unwrap_or(editor.initial)
+                },
+            );
+            let contact = if let Some(editor) = draft {
+                use crate::{document::End, instance::BayWiring};
+                let occupied = |id| cabled.occupied(&End::new(unit, format!("{id}-{pair}")));
+                editor.config.wiring.rear_contact(
+                    mode,
+                    occupied("front-top"),
+                    occupied("front-bottom"),
+                    editor.config.wiring == BayWiring::NeutrikTrs && occupied("rear-top"),
+                )
+            } else {
+                cabled.normal_continuity(unit, pair)
+            };
+            let ink = if mode.is_some() { DARK } else { MUTED };
+            self.rect(cell.x, cell.y, cell.width, cell.height, mode_ink(mode))?;
+            if draft.is_none()
+                && face == View::Front
+                && a.view == face
+                && a.hover == Some(Hit::Mode(unit, pair))
+            {
+                self.rim(cell, WHITE)?;
+            }
+            let mut label_area = cell;
+            if let Some(closed) = contact.filter(|_| cell.width >= 18) {
+                label_area.width -= 6;
+                let cx = cell.right() - 4;
+                if closed {
+                    self.rect(cx, cell.y + 2, 1, cell.height - 4, ink)?;
                 } else {
-                    Some(y(if bottom_row { block.size.y - 12. } else { 18. }))
-                };
-                for (display_slot, (pin, label)) in pins.into_iter().zip(labels).enumerate() {
-                    let bounds = edge(display_slot)..edge(display_slot + 1);
-                    let number =
-                        format!("{}{:02}", if bottom_row { 'B' } else { 'T' }, pin.slot + 1);
-                    if let Some(baseline) = number_baseline {
-                        self.strip_text(
-                            bounds.clone(),
-                            baseline,
-                            MUTED,
-                            [small; 2],
-                            false,
-                            &number,
-                        )?;
-                    }
-                    if let Some(label) = label.filter(|_| detail) {
-                        let role = label.role;
-                        let min_room = (step * z).floor() as i32 - 2;
-                        if label.automatic
-                            && role.chars().count() as i32 * i32::from(small) > min_room
-                        {
-                            let compact: String =
-                                role.chars().filter(|ch| !ch.is_whitespace()).collect();
-                            self.strip_text(bounds, y(role_y), DARK, [small; 2], false, &compact)?;
-                        } else {
-                            self.strip_text(bounds, y(role_y), DARK, [small; 2], false, role)?;
-                        }
-                    }
+                    let dash = (cell.height - 5) / 2;
+                    self.rect(cx, cell.y + 2, 1, dash, ink)?;
+                    self.rect(cx, cell.bottom() - 2 - dash, 1, dash, ink)?;
                 }
             }
+            self.centered_bay_text(
+                label_area,
+                cell.y,
+                cell.bottom(),
+                ink,
+                mode.map_or("?", |m| m.abbreviation()),
+            )?;
         }
         Ok(())
     }
 
-    fn strip_text(
+    fn centered_bay_text(
         &self,
-        bounds: Range<i32>,
-        baseline: i32,
-        color: u32,
-        advances: [u8; 2],
-        bold: bool,
-        label: &str,
+        area: Viewport,
+        top: i32,
+        bottom: i32,
+        ink: u32,
+        text: &str,
     ) -> Result<()> {
-        let width = bounds.end - bounds.start;
-        let len = label.chars().count() as i32;
-        for advance in advances {
-            let text_width = len * i32::from(advance) + i32::from(bold);
-            if text_width + 2 <= width {
-                return self.styled_text(
-                    bounds.start + (width - text_width) / 2,
-                    baseline,
-                    color,
-                    TextStyle { advance, bold },
-                    label,
-                );
-            }
+        let Some(baseline) = self.text_baseline(top, bottom, SMALL_CELL) else {
+            return Ok(());
+        };
+        let room = area.width - 2;
+        if text.is_empty() || room < i32::from(SMALL_CELL) {
+            return Ok(());
         }
-        Ok(())
+        let width = text.chars().count() as i32 * i32::from(SMALL_CELL);
+        if width <= room {
+            self.raster_text(
+                area.x + (area.width - width) / 2,
+                baseline,
+                ink,
+                SMALL_CELL,
+                text,
+            )
+        } else {
+            self.text_fit_at_size(area.x + 1, baseline, room, ink, text, SMALL_CELL)
+        }
     }
 }
 

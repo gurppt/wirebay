@@ -159,9 +159,13 @@ mod tests {
         a.focus(bay);
         let block = &a.front_layout.blocks[&bay];
         let (left, right) = block.pair_span(32);
-        let at = a
-            .front_camera
-            .screen(block.pos + p((left + right) / 2., 94.));
+        let at = a.front_camera.screen(
+            block.pos
+                + p(
+                    (left + right) / 2.,
+                    (crate::layout::FRONT_MODES_TOP + crate::layout::FRONT_MODES_BOTTOM) / 2.,
+                ),
+        );
         a.press(1, at, false, false);
         assert_eq!(a.doc.normal_mode(bay, 32), Some(NormalMode::Thru));
         let top = End::new(bay, "front-top-32");
@@ -258,13 +262,9 @@ fn group_move_preserves_relative_positions_and_is_undoable() {
         );
     }
     assert!(units.into_iter().all(|id| a.unit_selected(id)));
-    let at = a.camera.screen(
-        original[0]
-            + p(
-                a.layout.blocks[&units[0]].size.x / 2.,
-                a.layout.blocks[&units[0]].size.y / 2.,
-            ),
-    );
+    let at = a
+        .camera
+        .screen(original[0] + p(a.layout.blocks[&units[0]].size.x / 2., 80.));
     a.press(1, at, false, false);
     assert!(matches!(a.drag, Some(Drag::Blocks { .. })));
     a.motion(at + p(40., 24.));

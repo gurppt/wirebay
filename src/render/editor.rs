@@ -530,20 +530,21 @@ impl Surface<'_> {
             let anchors: BTreeMap<_, _> = block
                 .pins
                 .iter()
-                .map(|pin| (pin.end.socket.as_str(), camera.screen(pin.offset)))
+                .map(|pin| {
+                    (
+                        pin.end.socket.as_str(),
+                        (camera.screen(pin.offset), pin.direction),
+                    )
+                })
                 .collect();
             for (index, route) in ed.draft.relations.iter().enumerate() {
-                if let Some((&from, &to)) = anchors
+                if let Some((&(from, source_direction), &(to, destination_direction))) = anchors
                     .get(route.from.as_str())
                     .zip(anchors.get(route.to.as_str()))
                 {
-                    let points = crate::relations::RelationEditor::graph_wire(
-                        from,
-                        to,
-                        block.horizontal,
-                        index,
-                    )
-                    .map(point);
+                    let points =
+                        crate::app::cord_curve(from, source_direction, to, destination_direction)
+                            .map(point);
                     let ink = if routes.selected == Some(index) {
                         PICKED
                     } else if !route.enabled {
@@ -557,9 +558,17 @@ impl Surface<'_> {
                 }
             }
         }
-        for (index, pin) in block.pins.iter().enumerate() {
+        for pin in &block.pins {
             let at = camera.screen(pin.offset);
-            let port = &ed.draft.sockets[index];
+            let Some((index, port)) = ed
+                .draft
+                .sockets
+                .iter()
+                .enumerate()
+                .find(|(_, socket)| socket.id == pin.end.socket)
+            else {
+                continue;
+            };
             let room = (block.pin_pitch(pin) * camera.zoom) as i32;
             let selected = ed.relations.as_ref().map_or_else(
                 || ed.selected.contains(&index),
@@ -580,8 +589,8 @@ impl Surface<'_> {
             if selected {
                 self.dot(point(at), 7, PICKED, false)?;
             }
-            if block.horizontal && room >= 13 && block.size.y * camera.zoom > 42. {
-                let y = at.y as i32 + if pin.far_side { -9 } else { 18 };
+            if room >= 13 && block.size.y * camera.zoom > 42. {
+                let y = at.y as i32 - 9;
                 let label = if port.label.chars().count() as i32 * i32::from(SMALL_CELL) + 2 <= room
                 {
                     port.label.clone()

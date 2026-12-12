@@ -18,7 +18,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
@@ -238,7 +238,13 @@ impl From<&Project> for Stored {
                 .keys()
                 .any(|spec| matches!(spec.ends, CableEnds::Distribution { .. }));
         Self {
-            schema_version: if project
+            schema_version: if doc
+                .instances
+                .values()
+                .any(|instance| instance.definition.panel_units.is_some())
+            {
+                VERSION
+            } else if project
                 .layout
                 .frames
                 .values()
@@ -262,7 +268,7 @@ impl From<&Project> for Stored {
                     .keys()
                     .any(|&(id, _)| doc.cables.get(&id).is_some_and(Cable::is_front))
             {
-                VERSION
+                9
             } else if version_eight {
                 8
             } else if version_seven {

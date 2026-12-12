@@ -81,6 +81,8 @@ pub struct Definition {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub manufacturer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_units: Option<u8>,
     pub sockets: Vec<Socket>,
 }
 impl Definition {
@@ -89,6 +91,7 @@ impl Definition {
             last_socket_serial: 0,
             name: name.into(),
             manufacturer: String::new(),
+            panel_units: None,
             relations: vec![],
             series_inserts: vec![],
             sockets: Vec::new(),

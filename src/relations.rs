@@ -1,8 +1,5 @@
 //! Presentation and interactions for declarative paths.
-use crate::{
-    document::{Definition, Role},
-    layout::{p, P},
-};
+use crate::document::{Definition, Role};
 pub use wirebay::model_relation::Behavior;
 use wirebay::model_relation::Relation;
 #[derive(Clone, Copy, PartialEq)]
@@ -40,17 +37,6 @@ impl Default for RelationEditor {
     }
 }
 impl RelationEditor {
-    pub fn graph_wire(from: P, to: P, horizontal: bool, index: usize) -> [P; 4] {
-        let offset = (index as f64 % 7. - 3.) * 4.;
-        if horizontal {
-            let rail = (from.y + to.y) * 0.5 + offset;
-            [from, p(from.x, rail), p(to.x, rail), to]
-        } else {
-            let rail = (from.x + to.x) * 0.5 + offset;
-            [from, p(rail, from.y), p(rail, to.y), to]
-        }
-    }
-
     pub fn pick_port(
         &mut self,
         model: &mut Definition,

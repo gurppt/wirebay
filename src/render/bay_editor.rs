@@ -67,20 +67,10 @@ impl Surface<'_> {
                     self.rim(area, WHITE)?;
                 }
             }
-            self.bay_button(
-                panel.options()[0],
-                if editor.horizontal {
-                    "Rear : horizontale"
-                } else {
-                    "Rear : verticale"
-                },
-                PANEL,
-                WHITE,
-            )?;
             if editor.config.wiring.switched() {
                 let mode = editor.initial.map_or("Indéterminé", |mode| mode.name());
                 self.bay_button(
-                    panel.options()[1],
+                    panel.options()[0],
                     &format!("Nouvelles paires : {mode}"),
                     PANEL,
                     WHITE,

@@ -164,17 +164,11 @@ impl App {
         self.layout.rebuild_device(&self.doc, unit);
         if self.rack_for(unit).is_some() {
             self.sync_racks();
-        } else if self.doc.has_front_block(unit) {
-            let pos = self
-                .front_layout
-                .blocks
-                .get(&unit)
-                .map_or(self.layout.blocks[&unit].pos, |block| block.pos);
+        } else {
+            let pos = self.layout.blocks[&unit].pos;
             self.front_layout
                 .blocks
                 .insert(unit, Block::new(&self.doc, unit, pos, true, true));
-        } else {
-            self.front_layout.blocks.remove(&unit);
         }
         self.update_rear_links();
         Ok(Change::Definition(unit, Box::new(old), previous_color))
@@ -486,8 +480,9 @@ impl App {
                 positions
                     .into_iter()
                     .map(|(unit, pos)| {
-                        let block = self.layout.blocks.get_mut(&unit).unwrap();
-                        (unit, std::mem::replace(&mut block.pos, pos))
+                        let before = self.layout.blocks[&unit].pos;
+                        self.set_panel_position(unit, pos);
+                        (unit, before)
                     })
                     .collect(),
             ),
@@ -1090,8 +1085,9 @@ mod tests {
                 .count(),
             82
         );
-        let width = |u: &str| a.layout.blocks[&crate::document::reference_unit(u)].size.x;
-        assert!(width("DL241") < width("OCTOPRE") && width("OCTOPRE") < width("CR1604"));
+        let size = |u: &str| a.layout.blocks[&crate::document::reference_unit(u)].size;
+        assert!(size("DL241").x < size("OCTOPRE").x);
+        assert!(size("OCTOPRE").y < size("CR1604").y);
     }
     #[test]
     fn ambiguous_and_dense_pins_are_refused_in_screen_coordinates() {

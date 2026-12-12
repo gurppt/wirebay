@@ -1,4 +1,4 @@
-# Wirebay Lab — base native v9
+# Wirebay Lab — base native v10
 
 [`wirebay-lab-base.wirebay.json`](wirebay-lab-base.wirebay.json) contient **33 modules, 489 prises, 125 câbles physiques permanents Rear et six racks**. L’ouvrir depuis **Fichier → Ouvrir**, ou avec `wirebay --open fixtures/wirebay-lab-base.wirebay.json`, dans une version de Wirebay qui accepte les racks v9 et les prises Front des modules `Hardware`. La vue initiale est Rear, en cadrage automatique.
 
@@ -7,7 +7,7 @@ Source unique : [`00_Studio_base.json`](../py_proto/wirebay_studio_presets/00_St
 | SHA-256 | Empreinte |
 |---|---|
 | Source Lab | `bf97f985214dc9a4de81703e195bca0290ea7556bb116cb7a06c32a06c6bdee9` |
-| Fixture native | `799a127998ba47131daf115b2c5553d28442c5205b9194a8dc46bb968f8ea171` |
+| Fixture native | `96f349d8d0fa193dc82f82d1825787f833a6f81715a828edad3369297e9a6d15` |
 
 ## Correspondance
 
@@ -25,16 +25,16 @@ Les prises portent les types du Lab ; seules les graphies `XLR-F` et `XLR-M` dev
 
 ## Racks
 
-ID du cadre = indice Lab + 1. Chaque rack est déplié, déverrouillé et garde ses modules dans l’ordre de la source. Les étages sont calculés par Wirebay. Les cotes `u`, positions flottantes et couleurs RGB du Lab sont remplacées par le gabarit d’étage et la palette natifs. Le PRE-73 est en demi-largeur, MicroVerb, moniteurs, DI et petites sources en tiers, pédales en quarts ; la source DAW à huit prises conserve sa pleine largeur.
+ID du cadre = indice Lab + 1. Chaque rack est déplié, déverrouillé et garde ses modules dans l’ordre de la source. Les étages sont calculés par Wirebay. Les cotes `u` du Lab sont reprises dans `panel_units` ; la hauteur augmente si nécessaire pour accueillir les prises. Les couleurs sont choisies dans la palette native. Le PRE-73 est en demi-largeur, MicroVerb, moniteurs, DI et petites sources en tiers, pédales en quarts ; la source DAW à huit prises conserve sa pleine largeur.
 
 | Rack | Modules | Origine | Encombrement calculé |
 |---|---:|---|---|
-| Patch / conversion | 7 | `[0, 0]` | 744 × 1032 |
-| Dynamics | 8 | `[784, 0]` | 744 × 680 |
-| Tape / FX | 2 | `[784, 720]` | 744 × 220 |
-| Desktop | 9 | `[1568, 0]` | 744 × 588 |
-| Hidden DI | 2 | `[1568, 628]` | 744 × 128 |
-| Pedalboard | 5 | `[1568, 796]` | 744 × 220 |
+| Patch / conversion | 7 | `[0, 0]` | 744 × 916 |
+| Dynamics | 8 | `[784, 0]` | 744 × 700 |
+| Tape / FX | 2 | `[784, 740]` | 744 × 270 |
+| Desktop | 9 | `[1568, 0]` | 744 × 678 |
+| Hidden DI | 2 | `[1568, 718]` | 744 × 122 |
+| Pedalboard | 5 | `[1568, 880]` | 744 × 208 |
 
 ## Simulation et états non convertis
 

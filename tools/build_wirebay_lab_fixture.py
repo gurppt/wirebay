@@ -20,6 +20,12 @@ PLUGS = {"TRS": ("Trs", "Inferred"), "TS": ("Ts", "Inferred"),
 # Three columns; each starts at y=0. IDs and membership come from the Lab.
 RACK_COLUMNS = ((0,), (1, 2), (3, 4, 5))
 RACK_COLORS = (2, 0, 1, 4, 9, 3)
+MODULE_COLORS = {
+    "pb1": 2, "pb2": 7, "pb3": 0, "umc": 2, "octo": 3,
+    "drawmer": 0, "bss404": 4, "bss504": 4, "alesis": 8, "scv": 9,
+    "pre": 5, "microverb": 2, "tl": 9, "tascam": 9,
+    "fuzz": 5, "dist": 6, "delay": 4, "reverb": 2, "pedal": 3,
+}
 
 
 def library_key(module):
@@ -98,12 +104,14 @@ def instances_and_ports(studio, permanent):
             ))
         instances.append([unit, dict(alias=alias, name=module["name"], kind=kind,
                                      library_key=library_key(module),
-                                     definition=dict(name=module["name"], sockets=sockets,
+                                     definition=dict(name=module["name"],
+                                                     panel_units=module["u"],
+                                                     sockets=sockets,
                                                      relations=relations))])
     return instances, endpoints, connectors
 
 
-def rack_frames(studio):
+def rack_frames(studio, instances):
     modules = studio["modules"]
     racks = [[unit for unit, module in enumerate(modules, 1) if module["rack"] == rack]
              for rack in range(len(studio["racks"]))]
@@ -112,18 +120,28 @@ def rack_frames(studio):
         x, y = column * 784, 0
         for rack in rack_ids:
             order = racks[rack]
-            # frames.rs: 12 slots per shelf, 36 header + 12 padding,
-            # 12 between shelves, bays 168 high and other modules 80.
+            # Match the native shelf extents to leave clearance between racks.
             used, shelf_height, height = 0, 0, 48
             for unit in order:
                 module = modules[unit - 1]
                 span = module["width_slots"]
-                bay = module["kind"] == "patch" or module["id"] == "xlrpanel"
+                if module["kind"] == "patch":
+                    panel_height = 138
+                elif module["id"] == "xlrpanel":
+                    panel_height = 76
+                else:
+                    width = span * (720 + 12) / 12 - 12
+                    columns = max(1, int((width - 16) // 48))
+                    sockets = instances[unit - 1][1]["definition"]["sockets"]
+                    front = sum(port["id"].startswith("front-") for port in sockets)
+                    count = max(front, len(sockets) - front)
+                    rows = max(1, (count + columns - 1) // columns)
+                    panel_height = max(32 + 42 * rows, module["u"] * 42)
                 if used + span > 12:
                     height += shelf_height + 12
                     used, shelf_height = 0, 0
                 used += span
-                shelf_height = max(shelf_height, 168 if bay else 80)
+                shelf_height = max(shelf_height, panel_height)
             frames[rack + 1] = {
                 "folded": False, "name": studio["racks"][rack],
                 "members": order, "color": RACK_COLORS[rack], "locked": False,
@@ -164,10 +182,14 @@ def build():
                       {"TH": "Thru", "HN": "HalfNormal", "N": "Normal"}[mode]])
     assert len(modes) == 72
 
-    return dict(schema_version=9, instances=instances, cables=cables,
+    frames = rack_frames(studio, instances)
+    positions = [([unit, {"position": frame["rack"]["origin"], "horizontal": True,
+                          "color": MODULE_COLORS.get(studio["modules"][unit - 1]["id"], frame["color"])}])
+                 for _, frame in frames for unit in frame["members"]]
+    return dict(schema_version=10, instances=instances, cables=cables,
                 normal_modes=sorted(modes), labels=[], stock=[], last_instance=len(instances),
                 last_patchbay=3, last_cable=len(cables), sources=[], tests=[],
-                layout={"face": "Rear", "split": None, "frames": rack_frames(studio)})
+                layout={"face": "Rear", "split": None, "frames": frames, "rear": sorted(positions)})
 
 
 def main():

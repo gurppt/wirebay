@@ -21,7 +21,7 @@ use crate::{
     instance::UnitId,
     layout::*,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use text::{BitmapFont, Face, TextStyle, MAIN_CELL, SMALL_CELL};
 use x11rb::{connection::Connection, protocol::xproto::*, rust_connection::RustConnection};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -707,13 +707,18 @@ impl<'a> Surface<'a> {
                     .poly_point(CoordMode::ORIGIN, self.buf, self.gcs[&GRID], chunk)?;
             }
         }
-        if face == View::Rear {
-            self.folded_links(a)?;
-        }
         for (&id, frame) in &a.frames {
             if let Some(bounds) = a.frame_bounds(id, face) {
                 let color = a.preferences.devices[frame.color];
-                if frame.folded {
+                if frame.rack.is_some() {
+                    self.rect(
+                        bounds.x,
+                        bounds.y,
+                        bounds.width,
+                        bounds.height,
+                        shade(color, 1, 5),
+                    )?;
+                } else if frame.folded {
                     self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
                 }
                 self.rim(bounds, color)?;
@@ -746,17 +751,16 @@ impl<'a> Surface<'a> {
                 }
             }
         }
+        if face == View::Rear {
+            self.folded_links(a)?;
+        }
         let trace = a.trace().filter(|id| {
             let cable = &a.doc.cables[id];
             cable.is_cross_face() || cable.is_front() == (face == View::Front)
         });
         let selected = a.selected_ids();
         let z = camera.zoom;
-        let scale = |units: f64| (units * z).round() as i32;
-        let cell = i32::from(MAIN_CELL);
-        let small_cell = i32::from(SMALL_CELL);
-        let text_width = |text: &str| text.chars().count() as i32 * cell;
-        let small_width = |text: &str| text.chars().count() as i32 * small_cell;
+        let small_width = |text: &str| text.chars().count() as i32 * i32::from(SMALL_CELL);
         let active_unit = match (input.then_some(&a.drag).and_then(Option::as_ref), &a.sel) {
             (Some(Drag::Block { unit, .. }), _) => Some(*unit),
             (_, Selection::Unit(unit)) if input => Some(*unit),
@@ -764,11 +768,37 @@ impl<'a> Surface<'a> {
         };
         let unit_is_active = |unit| {
             active_unit == Some(unit)
-                || (input || a.rack_for(unit).is_some()) && a.unit_selected(unit)
+                || !matches!(a.sel, Selection::Frame(_)) && a.unit_selected(unit)
         };
         let group_selected = input && matches!(a.sel, Selection::Units(_) | Selection::Frame(_));
         let mut marker_budget = 32usize;
         let mut pulse_budget = 12usize;
+        let visible = |unit: UnitId, panel: &crate::layout::Block| {
+            let a_screen = camera.screen(panel.pos);
+            let b_screen = camera.screen(panel.pos + panel.size);
+            !a.hidden_in(unit, face)
+                && b_screen.x >= f64::from(viewport.x - 6)
+                && b_screen.y >= f64::from(viewport.y - 6)
+                && a_screen.x <= f64::from(viewport.right() + 6)
+                && a_screen.y <= f64::from(viewport.bottom() + 6)
+        };
+        let mut units: Vec<_> = layout
+            .blocks
+            .iter()
+            .filter_map(|(&unit, panel)| visible(unit, panel).then_some(unit))
+            .collect();
+        units.sort_by_key(|&unit| unit_is_active(unit));
+        for &unit in &units {
+            if a.doc.is_bay(unit) {
+                let accent = a
+                    .module_colors
+                    .get(&unit)
+                    .map_or_else(|| bay_color(a, unit), |&n| a.preferences.devices[n]);
+                self.patchbay(a, face, unit, accent, cabled)?;
+            } else {
+                self.hardware_block(a, face, unit, device_color(a, unit))?;
+            }
+        }
         if face == View::Rear {
             let geometry = a.rear_geometry();
             let cable_width = if z < 0.7 { 1 } else { 2 };
@@ -882,6 +912,8 @@ impl<'a> Surface<'a> {
                     signal_color(signal)
                 } else if focused && !active && !opened {
                     GRID
+                } else if !active && !opened {
+                    shade(material, 1, 2)
                 } else {
                     material
                 };
@@ -932,38 +964,14 @@ impl<'a> Surface<'a> {
                 }
             }
         }
-        let mut units: Vec<_> = layout.blocks.keys().copied().collect();
-        units.sort_by_key(|&unit| unit_is_active(unit));
         let mut front_icons = Vec::new();
         for u in units {
-            if a.hidden_in(u, face) {
-                continue;
-            }
             let b = &layout.blocks[&u];
             let s = camera.screen(b.pos);
             let end = camera.screen(b.pos + b.size);
-            if end.x < (viewport.x - 6) as f64
-                || end.y < (viewport.y - 6) as f64
-                || s.x > (viewport.right() + 6) as f64
-                || s.y > (viewport.bottom() + 6) as f64
-            {
-                continue;
-            }
             let bh = (end.y - s.y).round() as i32;
             let active = unit_is_active(u);
             let bay = a.doc.is_bay(u);
-            let accent = if bay {
-                a.module_colors
-                    .get(&u)
-                    .map_or_else(|| bay_color(a, u), |&n| a.preferences.devices[n])
-            } else {
-                device_color(a, u)
-            };
-            if bay {
-                self.patchbay(a, face, u, accent, cabled)?;
-            } else {
-                self.hardware_block(a, face, u, accent)?;
-            }
             if active {
                 let ink = a.placement_flash.filter(|(unit, _)| *unit == u).map_or(
                     PICKED,
@@ -1049,6 +1057,8 @@ impl<'a> Surface<'a> {
                     radius + 2
                 };
                 if let Some(frame) = frame {
+                    self.dot(center, CONNECTOR_RADIUS, DARK, true)?;
+                    self.dot(center, CONNECTOR_RADIUS, color, false)?;
                     if face == View::Front {
                         front_icons.push((center, frame));
                     } else {
@@ -1134,79 +1144,23 @@ impl<'a> Surface<'a> {
                         self.line(&[point(s + p(r, -r)), point(s + p(-r, r))], ERROR)?;
                     }
                 }
-                if !bay && (b.horizontal && bh >= 41 || !b.horizontal && spacing >= 12.) {
-                    let compact;
-                    let label = if b.horizontal
-                        && f64::from(text_width(&socket.label) + scale(4.)) > spacing
-                    {
-                        compact = format!("{:02}", pin.slot + 1);
-                        if f64::from(text_width(&compact) + scale(3.)) > spacing {
-                            continue;
-                        }
-                        &compact
-                    } else {
-                        &socket.label
-                    };
-                    let rim = i32::from(marker_ring);
-                    let (tx, ty) = if b.horizontal {
-                        (
-                            px - text_width(label) / 2,
-                            py + if pin.far_side {
-                                -scale(12.).max(rim + 3)
-                            } else {
-                                scale(19.).max(rim + cell + 3)
-                            },
-                        )
-                    } else {
-                        let inset = scale(12.).max(rim + 3);
-                        (
-                            if pin.far_side {
-                                px - inset - text_width(label)
-                            } else {
-                                px + inset
-                            },
-                            py + scale(4.),
-                        )
-                    };
-                    self.raster_text(
-                        tx,
-                        ty,
-                        if connected { WHITE } else { MUTED },
-                        cell as u8,
-                        label,
-                    )?;
-                    if !bay && bh >= 68 && b.horizontal {
-                        let code = kind.short();
-                        let badge_w = small_width(code) + scale(8.);
-                        if spacing >= f64::from(badge_w + scale(4.)) {
-                            let badge_x = px - badge_w / 2;
-                            let baseline = ty + scale(if pin.far_side { -12. } else { 10. });
-                            let badge_y = baseline - scale(7.);
-                            let badge_h = scale(9.);
-                            let fits = if pin.far_side {
-                                badge_y >= py - scale(32.)
-                            } else {
-                                badge_y + badge_h <= py + scale(32.)
-                            };
-                            if typed_port && !fits {
-                                continue;
-                            }
-                            let badge_color = match kind {
-                                ConnectorKind::Trs => BLUE,
-                                ConnectorKind::Ts => AMBER,
-                                ConnectorKind::XlrFemale | ConnectorKind::XlrMale => TEAL,
-                                ConnectorKind::Rca => VIOLET,
-                                ConnectorKind::Unknown => RIM,
-                            };
-                            self.rect(badge_x, badge_y, badge_w, badge_h, DARK)?;
-                            self.raster_text(
-                                badge_x + scale(4.),
-                                baseline,
-                                badge_color,
-                                small_cell as u8,
-                                code,
-                            )?;
-                        }
+                if !bay && spacing >= 22. && z >= 0.62 {
+                    let room = spacing.floor() as i32 - 4;
+                    let panel_left = camera.screen(b.pos).x.round() as i32 + 3;
+                    let panel_right = camera.screen(b.pos + b.size).x.round() as i32 - 3;
+                    let room = room.min(panel_right - panel_left);
+                    if room > 0 {
+                        let label_width = small_width(&socket.label).min(room);
+                        let label_x =
+                            (px - label_width / 2).clamp(panel_left, panel_right - label_width);
+                        self.text_fit_at_size(
+                            label_x,
+                            py - i32::from(marker_ring) - 3,
+                            label_width,
+                            if connected { WHITE } else { MUTED },
+                            &socket.label,
+                            SMALL_CELL,
+                        )?;
                     }
                 }
             }
@@ -1293,15 +1247,12 @@ impl<'a> Surface<'a> {
             self.rect(x, y, width + 4, 11, DARK)?;
             self.small_text(x + 2, y + 8, if selected { PICKED } else { MUTED }, &label)?;
         }
-        if face == View::Rear && input && a.dock.ids {
-            self.virtual_tags(a, &selected, trace)?;
-        }
         if let Some(id) = trace {
             let label = format!("C{id:03}");
             let cable = &a.doc.cables[&id];
             for end in cable.ends() {
                 self.endpoint_ring(a, end, 8)?;
-                if !cable.is_cross_face() {
+                if a.dock.ids && !cable.is_cross_face() {
                     self.endpoint_tag(a, end, &label, AMBER)?;
                 }
             }
@@ -1875,87 +1826,26 @@ impl<'a> Surface<'a> {
         let block = &a.layout_for(face).blocks[&end.unit];
         let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
         let anchor = a.camera_for(face).screen(block.pos + pin.offset);
-        self.pin_tag(anchor, block.horizontal, pin.far_side, label, color)
+        self.pin_tag(anchor, pin.direction, label, color)
     }
-    fn pin_tag(
-        &self,
-        anchor: P,
-        horizontal: bool,
-        far: bool,
-        label: &str,
-        color: u32,
-    ) -> Result<()> {
+    fn pin_tag(&self, anchor: P, direction: P, label: &str, color: u32) -> Result<()> {
         let (x, y) = (anchor.x.round() as i32, anchor.y.round() as i32);
         let width = label.chars().count() as i32 * 5 + 6;
         let gap = (i32::from(CONNECTOR_RING) + 1).max(11);
-        let (left, top) = if horizontal {
-            (x - width / 2, if far { y + gap } else { y - gap - 11 })
+        let (left, top) = if direction.x == 0. {
+            (x - width / 2, y + gap)
         } else {
-            (if far { x + gap } else { x - width - gap }, y - 5)
+            (
+                if direction.x > 0. {
+                    x + gap
+                } else {
+                    x - width - gap
+                },
+                y - 5,
+            )
         };
         self.rect(left, top, width, 11, DARK)?;
         self.small_text(left + 3, top + 8, color, label)
-    }
-    fn virtual_tags(
-        &self,
-        a: &App,
-        selected: &std::collections::BTreeSet<u32>,
-        trace: Option<u32>,
-    ) -> Result<()> {
-        use crate::document::End;
-        let focus = match a.sel {
-            Selection::Unit(unit) => Some(unit),
-            _ => None,
-        };
-        if focus.is_none() && selected.is_empty() {
-            return Ok(());
-        }
-        let layout = a.active_layout();
-        let camera = a.active_camera();
-        let mut rows: BTreeMap<_, Vec<(u32, &End, P)>> = BTreeMap::new();
-        for (&id, cable) in &a.doc.cables {
-            if cable.is_front()
-                || trace == Some(id)
-                || !(selected.contains(&id)
-                    || focus.is_some_and(|unit| cable.ends().any(|e| e.unit == unit)))
-            {
-                continue;
-            }
-            for end in cable.ends() {
-                if a.folded_owner(end.unit).is_some() {
-                    continue;
-                }
-                let block = &layout.blocks[&end.unit];
-                let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
-                let anchor = camera.screen(block.pos + pin.offset);
-                rows.entry((end.unit, pin.far_side))
-                    .or_default()
-                    .push((id, end, anchor));
-            }
-        }
-        for ((unit, far), mut tags) in rows {
-            let horizontal = layout.blocks[&unit].horizontal;
-            let axis = |p: P| if horizontal { p.x } else { p.y };
-            tags.sort_by(|a, b| axis(a.2).total_cmp(&axis(b.2)));
-            let gap = if horizontal { 33. } else { 13. };
-            let color = device_color(a, unit);
-            if tags.windows(2).any(|w| axis(w[1].2) - axis(w[0].2) < gap) {
-                let count = tags
-                    .iter()
-                    .map(|(id, _, _)| id)
-                    .collect::<HashSet<_>>()
-                    .len();
-                let first = tags.first().unwrap().2;
-                let last = tags.last().unwrap().2;
-                let anchor = p((first.x + last.x) / 2., (first.y + last.y) / 2.);
-                self.pin_tag(anchor, horizontal, far, &format!("{count} cordons"), color)?;
-            } else {
-                for (id, end, _) in tags {
-                    self.endpoint_tag(a, end, &format!("C{id:03}"), color)?;
-                }
-            }
-        }
-        Ok(())
     }
     fn chrome(&self, a: &App) -> Result<()> {
         let (w, h) = (a.width, a.height);
@@ -2038,11 +1928,7 @@ impl<'a> Surface<'a> {
         if a.dock.left {
             self.text(SIDEBAR - 16, HEADER + 22, MUTED, "<")?;
             self.rect(SIDEBAR - 2, HEADER, 2, h - HEADER, DARK)?;
-            let panel_title = if a.view == View::Rear {
-                format!("PARC   {}", a.doc.count())
-            } else {
-                "PATCHBAYS".into()
-            };
+            let panel_title = format!("PARC   {}", a.doc.count());
             if a.parc_search || !a.parc_filter.value.is_empty() {
                 let area = a.parc_search_area();
                 self.text_input(area.x, area.y + 9, area.width, 1, &a.parc_filter)?;
@@ -2335,7 +2221,7 @@ impl<'a> Surface<'a> {
         }
         if let Some(context) = a.context_menu {
             let is_bay = a.doc.is_bay(context.unit);
-            let height = if is_bay { 208 } else { 188 };
+            let height = if is_bay { 188 } else { 168 };
             self.rect(context.x, context.y, 282, height, RIM)?;
             self.rect(context.x + 2, context.y + 2, 278, height - 4, DARK)?;
             for (index, color) in a.preferences.devices.iter().enumerate() {
@@ -2352,11 +2238,11 @@ impl<'a> Surface<'a> {
             }
             for (index, &command) in App::MODULE_ACTIONS
                 .iter()
-                .take(if is_bay { 8 } else { 7 })
+                .take(if is_bay { 7 } else { 6 })
                 .enumerate()
             {
                 let y = context.y + 52 + index as i32 * 20;
-                if index == 6 {
+                if index == 5 {
                     self.rect(context.x + 6, y - 14, 270, 1, RIM)?;
                 }
                 self.text_fit(

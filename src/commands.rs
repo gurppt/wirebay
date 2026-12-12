@@ -294,7 +294,6 @@ pub fn menu_entries(menu: Menu) -> &'static [Command] {
             MatrixFit,
             Rear,
             Front,
-            Rotate,
             SplitSide,
             SplitStack,
             ToggleLinks,
@@ -349,6 +348,7 @@ impl Command {
                 | Self::RemoveCableGuide
                 | Self::ResetCableDrawing
                 | Self::ToggleBridges
+                | Self::Rotate
         )
     }
 

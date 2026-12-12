@@ -393,7 +393,11 @@ mod tests {
         let outputs = app.signal_sources.clone();
         assert_eq!(outputs.len(), 4);
         assert!(app.front_layout.blocks.contains_key(&unit));
-        assert!(!app.layout.blocks.contains_key(&unit));
+        assert!(app.layout.blocks[&unit].pins.is_empty());
+        assert_eq!(
+            app.layout.blocks[&unit].pos,
+            app.front_layout.blocks[&unit].pos
+        );
         app.undo(false);
         assert!(app.signal_sources.is_empty());
         app.undo(true);

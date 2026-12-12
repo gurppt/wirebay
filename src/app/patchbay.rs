@@ -689,9 +689,7 @@ impl App {
                     panel.palette().iter().position(|area| area.contains(at))
                 {
                     dialog.color = Some(color);
-                } else if panel.options()[0].contains(at) {
-                    dialog.horizontal = !dialog.horizontal;
-                } else if panel.options()[1].contains(at) && dialog.config.wiring.switched() {
+                } else if panel.options()[0].contains(at) && dialog.config.wiring.switched() {
                     let next = if let Some(current) = dialog.initial {
                         dialog
                             .modes()
@@ -773,7 +771,6 @@ mod tests {
         for ch in b"FX01" {
             app.bay_key(Chord::new(u32::from(*ch), 0), u32::from(*ch));
         }
-        app.press(1, hit(panel.options()[0]), false, false);
         app.press(1, hit(panel.tabs()[1]), false, false);
         app.press(1, hit(panel.pair_cell(1)), false, false);
         app.press(1, hit(panel.pair_cell(3)), true, false);
@@ -782,8 +779,10 @@ mod tests {
         assert!(app.bay_dialog.is_some());
         app.bay_key(Chord::new(ESC, 0), ESC);
         assert_eq!(app.doc.alias(id), "FX01");
-        assert!(!app.layout.blocks[&id].horizontal);
-        assert!(app.front_layout.blocks[&id].horizontal);
+        assert_eq!(
+            app.layout.blocks[&id].size,
+            app.front_layout.blocks[&id].size
+        );
         for i in 1..=8 {
             assert_eq!(
                 app.doc.normal_mode(id, i),

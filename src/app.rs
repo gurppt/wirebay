@@ -286,7 +286,7 @@ impl App {
     }
     pub fn with_document(width: i32, height: i32, doc: Document) -> Self {
         let layout = Layout::studio(&doc);
-        let front_layout = Layout::front(&doc);
+        let front_layout = layout.front(&doc);
         let viewport = Viewport::studio(width, height);
         let rear_links = rear::groups(&doc);
         let mut a = Self {
@@ -431,11 +431,10 @@ impl App {
         })
     }
 
-    pub const MODULE_ACTIONS: [Command; 8] = [
+    pub const MODULE_ACTIONS: [Command; 7] = [
         Command::EditModule,
         Command::EditRouting,
         Command::RenameModule,
-        Command::Rotate,
         Command::Duplicate,
         Command::SaveModel,
         Command::Delete,
@@ -480,14 +479,11 @@ impl App {
     }
 
     pub(crate) fn place_unit(&mut self, unit: UnitId) {
-        if !self.doc.front_source(unit) {
-            self.layout.append(&self.doc, unit, false);
-        }
-        if self.doc.has_front_block(unit) {
-            self.front_layout.append(&self.doc, unit, true);
-        } else if self.view == View::Front {
-            self.activate(View::Rear);
-        }
+        self.layout.append(&self.doc, unit, false);
+        self.front_layout.blocks.insert(
+            unit,
+            crate::layout::Block::new(&self.doc, unit, self.layout.blocks[&unit].pos, true, true),
+        );
         self.update_viewports();
         self.sidebar_offset = self
             .visible_units()
@@ -507,7 +503,8 @@ impl App {
                 },
                 |(_, at)| at,
             );
-        let free = self.active_layout_mut().place_near(unit, &camera, wanted);
+        let free = self.layout.place_near(unit, &camera, wanted);
+        self.set_panel_position(unit, self.layout.blocks[&unit].pos);
         self.select_unit(unit);
         if !free {
             self.status = format!(
@@ -539,11 +536,9 @@ impl App {
     pub fn active_layout(&self) -> &Layout {
         self.layout_for(self.view)
     }
-    fn active_layout_mut(&mut self) -> &mut Layout {
-        match self.view {
-            View::Rear => &mut self.layout,
-            View::Front => &mut self.front_layout,
-        }
+    pub(crate) fn set_panel_position(&mut self, unit: UnitId, pos: P) {
+        self.layout.blocks.get_mut(&unit).unwrap().pos = pos;
+        self.front_layout.blocks.get_mut(&unit).unwrap().pos = pos;
     }
 
     pub fn layout_for(&self, view: View) -> &Layout {
@@ -804,18 +799,6 @@ impl App {
         }
         .into();
     }
-    pub fn rotate(&mut self) {
-        if self.view != View::Rear {
-            return;
-        }
-        if let Selection::Unit(u) = self.sel {
-            if self.rack_for(u).is_some() {
-                return;
-            }
-            self.layout.rotate(&self.doc, u);
-            self.status = format!("{}  /  Orientation modifiee", self.doc.alias(u));
-        }
-    }
     pub(crate) fn reset_edit(&mut self) {
         self.pending = None;
         self.range_start = None;
@@ -853,11 +836,12 @@ impl App {
                     View::Rear => &mut self.layout,
                     View::Front => &mut self.front_layout,
                 };
-                layout.blocks.get_mut(&unit).unwrap().pos = origin;
+                let _ = layout;
+                self.set_panel_position(unit, origin);
             }
             Drag::Blocks { origins, .. } => {
                 for (unit, origin) in origins {
-                    self.layout.blocks.get_mut(&unit).unwrap().pos = origin;
+                    self.set_panel_position(unit, origin);
                 }
             }
             Drag::Rack { id, origin, .. } => self.preview_rack_move(id, origin),
@@ -1228,9 +1212,9 @@ impl App {
                     return;
                 }
                 if (38..if self.doc.is_bay(context.unit) {
-                    198
-                } else {
                     178
+                } else {
+                    158
                 })
                     .contains(&y)
                     && (0..282).contains(&x)
@@ -1455,7 +1439,7 @@ impl App {
                         unit,
                         x: (s.x as i32).min(self.width - 286).max(SIDEBAR + 4),
                         y: (s.y as i32)
-                            .min(self.height - FOOT - if self.doc.is_bay(unit) { 210 } else { 190 })
+                            .min(self.height - FOOT - if self.doc.is_bay(unit) { 190 } else { 170 })
                             .max(HEADER + 4),
                     });
                 } else {
@@ -1551,11 +1535,7 @@ impl App {
                     return;
                 }
                 self.select_unit(unit);
-                if !self.move_locked(unit)
-                    && (self.view == View::Rear
-                        || self.doc.front_source(unit)
-                        || self.rack_for(unit).is_some())
-                {
+                if !self.move_locked(unit) {
                     self.drag = Some(Drag::Block {
                         unit,
                         start: w,
@@ -1610,6 +1590,9 @@ impl App {
         if let Some(pair) = self.rear_hit(s) {
             return Some(Hit::Relation(pair));
         }
+        if let Some(id) = self.cable_hit(s) {
+            return Some(Hit::Cable(id));
+        }
         self.visible_units()
             .rev()
             .find(|unit| {
@@ -1624,7 +1607,6 @@ impl App {
                 .contains(world)
             })
             .map(Hit::Unit)
-            .or_else(|| self.cable_hit(s).map(Hit::Cable))
     }
     pub fn clear_hover(&mut self) -> bool {
         self.hover.take().is_some() | self.file_motion(None)
@@ -1794,23 +1776,19 @@ impl App {
                 } else {
                     origin
                 };
-                let (layout, camera) = match self.view {
-                    View::Rear => (&mut self.layout, &mut self.camera),
-                    View::Front => (&mut self.front_layout, &mut self.front_camera),
-                };
-                let block = layout.blocks.get_mut(&unit).unwrap();
-                if block.pos != pos {
-                    camera.auto_fit = false;
-                    block.pos = pos;
+                if self.layout.blocks[&unit].pos != pos {
+                    self.active_camera_mut().auto_fit = false;
+                    self.set_panel_position(unit, pos);
                 }
             }
             Some(Drag::Blocks { start, ref origins }) => {
                 let delta = self.block_move_delta(start, w).snap();
                 for &(unit, origin) in origins {
-                    let block = self.layout.blocks.get_mut(&unit).unwrap();
-                    if block.pos != origin + delta {
+                    if self.layout.blocks[&unit].pos != origin + delta {
                         self.camera.auto_fit = false;
-                        block.pos = origin + delta;
+                        for layout in [&mut self.layout, &mut self.front_layout] {
+                            layout.blocks.get_mut(&unit).unwrap().pos = origin + delta;
+                        }
                     }
                 }
             }
@@ -1894,9 +1872,7 @@ impl App {
                     if self.drop_rack_module(unit, origin, at) {
                         return;
                     }
-                    if self.view == View::Rear {
-                        self.record_positions(vec![(unit, origin)]);
-                    }
+                    self.record_positions(vec![(unit, origin)]);
                     self.status = "Module placé".into();
                 }
             }
@@ -2194,12 +2170,15 @@ mod tests {
         let mut a = App::new(1024, 600);
         let unit = crate::document::reference_unit("PB-01");
         a.press(1, p(265., 44.), false, false);
+        a.focus(unit);
         let block = &a.front_layout.blocks[&unit];
         let (left, right) = block.pair_span(4);
-        let world = block.pos + p((left + right) / 2., 94.);
-        let at = a
-            .front_camera
-            .screen(block.pos + p((left + right) / 2., 94.));
+        let world = block.pos
+            + p(
+                (left + right) / 2.,
+                (FRONT_MODES_TOP + FRONT_MODES_BOTTOM) / 2.,
+            );
+        let at = a.front_camera.screen(world);
         a.press(1, at, false, false);
         assert_eq!(
             a.doc.normal_mode(unit, 4),
@@ -2229,7 +2208,7 @@ mod tests {
         ));
     }
     #[test]
-    fn rear_identifies_ends_and_rotates_without_changing_cables() {
+    fn rear_identifies_ends_without_changing_cables() {
         let mut a = App::new(1024, 600);
         a.focus(crate::document::reference_unit("PB-01"));
         let end = End::new(crate::document::reference_unit("PB-01"), "rear-top-1");
@@ -2246,8 +2225,7 @@ mod tests {
             crate::document::reference_unit("PB-01"),
             "front-top-1",
         ));
-        a.rotate();
-        assert!(!a.layout.blocks[&crate::document::reference_unit("PB-01")].horizontal);
+        assert!(!a.available(Command::Rotate));
         assert_eq!(
             a.front_layout.anchor(&End::new(
                 crate::document::reference_unit("PB-01"),
@@ -2398,5 +2376,72 @@ mod tests {
         assert!(!a.doc.occupied(&insert));
         assert!(!a.doc.occupied(&send));
         assert!(!a.doc.occupied(&return_end));
+    }
+
+    #[test]
+    fn a_cord_crossing_a_panel_stays_the_click_target() {
+        let mut a = App::with_document(1024, 600, Document::dense_console());
+        a.activate(View::Rear);
+        let camera = *a.camera_for(View::Rear);
+        let pairs: Vec<_> = a.rear_links.keys().copied().collect();
+        let mut found = false;
+        for pair in pairs {
+            a.open_relations = BTreeSet::from([pair]);
+            a.invalidate_rear_paths();
+            let geometry = a.rear_geometry();
+            found = geometry
+                .paths
+                .iter()
+                .flat_map(|path| path.points)
+                .any(|at| {
+                    let over_panel = a.layout.blocks.iter().any(|(&unit, block)| {
+                        !a.hidden_in(unit, View::Rear)
+                            && (Rect {
+                                a: camera.screen(block.pos),
+                                b: camera.screen(block.pos + block.size),
+                            })
+                            .contains(at)
+                    });
+                    over_panel && matches!(a.hit(at), Some(Hit::Cable(_)))
+                });
+            if found {
+                break;
+            }
+        }
+        assert!(
+            found,
+            "un cordon visible au-dessus d'un panneau doit rester ciblable"
+        );
+    }
+
+    #[test]
+    fn a_legacy_front_camera_follows_the_shared_placement() {
+        let mut a = App::with_document(1024, 600, Document::empty());
+        let bay = a.doc.install_patchbay(8).unwrap();
+        a.place_unit(bay);
+        let mut project = a.project();
+        let placed = project.layout.rear[&bay].position;
+        let old = [placed[0] + 640., placed[1] + 360.];
+        let area = a.front_camera.viewport;
+        project.layout.front.insert(bay, old);
+        project.layout.front_camera = Some(crate::document::project::CameraState {
+            origin: [
+                old[0] - f64::from(area.width) / 2.,
+                old[1] - f64::from(area.height) / 2.,
+            ],
+            zoom: 1.,
+            auto_fit: false,
+        });
+        let loaded = App::from_project(1024, 600, "ancien.wirebay.json".into(), project);
+        let camera = loaded.front_camera;
+        let center = p(
+            camera.origin.x + f64::from(camera.viewport.width) / camera.zoom / 2.,
+            camera.origin.y + f64::from(camera.viewport.height) / camera.zoom / 2.,
+        );
+        let panel = loaded.layout.blocks[&bay].pos;
+        assert!(
+            (center - panel).x.abs() < 1. && (center - panel).y.abs() < 1.,
+            "la caméra Front héritée doit suivre le panneau, pas rester sur l'ancien emplacement"
+        );
     }
 }

@@ -11,6 +11,12 @@ impl Definition {
         if !text(&self.name) {
             return Err("Nom de modele vide ou non affichable".into());
         }
+        if self
+            .panel_units
+            .is_some_and(|units| !(1..=16).contains(&units))
+        {
+            return Err("Hauteur de panneau : 1 à 16 U".into());
+        }
         let mut ids = BTreeSet::new();
         for p in &self.sockets {
             if !text(&p.id)

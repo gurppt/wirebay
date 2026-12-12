@@ -401,14 +401,17 @@ impl App {
         }
         let count = branches.len() as f64;
         let dock = |t| (center_a + (center_b - center_a) * t) * (1. / count);
-        let clear = |a, b| {
-            !blocks.values().any(|block| {
-                let rect = crate::selection::Rect {
-                    a: block.pos + p(0.5, 0.5),
-                    b: block.pos + block.size - p(0.5, 0.5),
-                };
-                rect.intersects_segment(a, b)
-            })
+        let clear = |a, b, own_panel| {
+            !blocks
+                .iter()
+                .filter(|(unit, _)| Some(**unit) != own_panel)
+                .any(|(_, block)| {
+                    let rect = crate::selection::Rect {
+                        a: block.pos + p(0.5, 0.5),
+                        b: block.pos + block.size - p(0.5, 0.5),
+                    };
+                    rect.intersects_segment(a, b)
+                })
         };
         let direction = center_b - center_a;
         let normal = if direction.x.abs() >= direction.y.abs() {
@@ -421,13 +424,21 @@ impl App {
             .map(|offset| (dock(0.30) + normal * offset, dock(0.70) + normal * offset))
             .find(|&(start, end)| {
                 (end - start).x.hypot((end - start).y) >= 1.
-                    && clear(start, end)
-                    && branches.iter().all(|(_, _, [a, exit_a, exit_b, b])| {
-                        clear(*a, *exit_a)
-                            && clear(*exit_a, start)
-                            && clear(end, *exit_b)
-                            && clear(*exit_b, *b)
-                    })
+                    && clear(start, end, None)
+                    && branches
+                        .iter()
+                        .all(|(id, reversed, [a, exit_a, exit_b, b])| {
+                            let cable = &self.doc.cables[id];
+                            let (left, right) = if *reversed {
+                                (cable.b.unit, cable.a.unit)
+                            } else {
+                                (cable.a.unit, cable.b.unit)
+                            };
+                            clear(*a, *exit_a, Some(left))
+                                && clear(*exit_a, start, Some(left))
+                                && clear(end, *exit_b, Some(right))
+                                && clear(*exit_b, *b, Some(right))
+                        })
             })?;
         Some(Ribbon {
             id,

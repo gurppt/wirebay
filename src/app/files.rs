@@ -465,7 +465,7 @@ impl App {
                     .front_layout
                     .blocks
                     .iter()
-                    .filter(|&(&id, _)| self.doc.has_front_block(id))
+                    .filter(|&(&id, _)| self.doc.front_source(id))
                     .map(|(&id, block)| (id, [block.pos.x, block.pos.y]))
                     .collect(),
                 face: match self.view {
@@ -518,16 +518,42 @@ impl App {
             if app.layout.blocks[&id].horizontal != placement.horizontal {
                 app.layout.rotate(&app.doc, id);
             }
-            app.layout.blocks.get_mut(&id).unwrap().pos =
-                p(placement.position[0], placement.position[1]);
+            app.set_panel_position(id, p(placement.position[0], placement.position[1]));
             if let Some(color) = placement.color {
                 app.module_colors.insert(id, color);
             }
         }
-        for (id, [x, y]) in layout.front {
-            app.front_layout.blocks.get_mut(&id).unwrap().pos = p(x, y);
+        for (&id, &[x, y]) in &layout.front {
+            if app.doc.front_source(id) {
+                app.set_panel_position(id, p(x, y));
+            }
         }
         app.sync_racks();
+        let front_camera = layout.front_camera.map(|mut camera| {
+            if !camera.auto_fit {
+                let center = p(
+                    camera.origin[0]
+                        + f64::from(app.front_camera.viewport.width) / camera.zoom / 2.,
+                    camera.origin[1]
+                        + f64::from(app.front_camera.viewport.height) / camera.zoom / 2.,
+                );
+                let distance = |pos: P| {
+                    let delta = pos - center;
+                    delta.x.hypot(delta.y)
+                };
+                let closest = layout
+                    .front
+                    .iter()
+                    .map(|(&id, &[x, y])| (id, p(x, y)))
+                    .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)));
+                if let Some((id, old)) = closest {
+                    let delta = app.layout.blocks[&id].pos - old;
+                    camera.origin[0] += delta.x;
+                    camera.origin[1] += delta.y;
+                }
+            }
+            camera
+        });
         app.view = match layout.face {
             ProjectFace::Rear => View::Rear,
             ProjectFace::Front => View::Front,
@@ -541,7 +567,7 @@ impl App {
         app.split_ratio = layout.split_ratio;
         for (camera, saved) in [
             (&mut app.camera, layout.rear_camera),
-            (&mut app.front_camera, layout.front_camera),
+            (&mut app.front_camera, front_camera),
         ] {
             if let Some(saved) = saved {
                 camera.origin = p(saved.origin[0], saved.origin[1]);

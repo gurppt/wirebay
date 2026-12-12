@@ -78,7 +78,7 @@ impl App {
                     DistributeX,
                     DistributeY,
                 ],
-                Selection::Unit(_) => &[EditModule, Rotate, CycleColor],
+                Selection::Unit(_) => &[EditModule, CycleColor],
                 Selection::Group(_) | Selection::Cable(_) => {
                     &[CableProps, EditMultipair, GoCableSource, GoCableDestination]
                 }

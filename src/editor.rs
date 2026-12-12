@@ -480,9 +480,12 @@ impl App {
         block
             .pins
             .iter()
-            .enumerate()
-            .filter_map(|(index, pin)| {
-                let socket = &ed.draft.sockets[index];
+            .filter_map(|pin| {
+                let socket = ed
+                    .draft
+                    .sockets
+                    .iter()
+                    .find(|socket| socket.id == pin.end.socket)?;
                 if !matches!(socket.role, Role::Input | Role::Output) {
                     return None;
                 }

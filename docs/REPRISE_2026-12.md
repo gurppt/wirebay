@@ -1,5 +1,34 @@
 # Reprise de Wirebay — du diagnostic au studio physique
 
+## Présentation matérielle — reprise après `03c9a0d`
+
+Le brief de présentation remplace l'organisation en blocs de graphe.
+Le canvas et les aperçus utilisent des panneaux colorés, avec titre en
+haut et prises internes. Les prises ordinaires suivent l'ordre de la
+définition sur des rangées à pas fixe, sans séparation graphique par rôle.
+Les pédales gardent leurs sorties à gauche et entrées à droite. Les baies
+gardent les colonnes physiques en miroir en Rear, les modes et les deux
+affectations indépendantes. Les courbes, les rubans et le pointage utilisent
+les mêmes ancrages que le dessin. Le pivot du bloc et les empilements de
+compteurs de câbles au niveau des jacks sont retirés.
+
+Les panneaux libres et rangés ont la même position et les mêmes dimensions
+en Front et Rear, même sur une face sans prise. Pour un ancien fichier,
+le placement Rear fait foi ; la position Front reste la référence des
+sources historiques qui n'avaient pas de placement Rear. Les racks
+recalculent la hauteur de leurs étages à partir des panneaux. Le format
+v10 porte la hauteur en U facultative ; la fixture reprend cette valeur
+de Lab. Les IDs, câbles et modes électriques ne migrent pas. Un ancien
+fichier enregistré en Front garde sa caméra : au chargement elle suit le
+panneau le plus proche lorsque le placement partagé remplace l'ancien
+emplacement Front. Un cordon visible au-dessus d'un panneau reste la cible
+du clic ; les prises gardent la priorité.
+
+Restent ouverts : choix indépendant des deux faces dans Split, réglage du
+mou, commande directe des sources et recette exhaustive des interactions.
+Les caméras Front et Rear sont indépendantes ; elles ne sont pas encore
+attachées à deux panneaux dont les faces sont libres.
+
 ## Reprise fonctionnelle : racks
 
 Le correctif du catalogue `4a823f8` est accepté. Le mandat de reprise suivant

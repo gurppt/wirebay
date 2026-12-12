@@ -90,7 +90,8 @@ impl App {
         let mut blocks = Vec::with_capacity(rack.order.len());
         for &unit in &rack.order {
             let span = self.rack_slots(unit);
-            let height = if self.doc.is_bay(unit) { 168. } else { 80. };
+            let width = f64::from(span) * slot_width - RACK_GAP;
+            let size = Block::rack(&self.doc, unit, P::default(), width, false).size;
             if slot + span > 12 {
                 y += tallest + RACK_GAP;
                 slot = 0;
@@ -99,10 +100,10 @@ impl App {
             blocks.push((
                 unit,
                 origin + p(RACK_PAD + f64::from(slot) * slot_width, y),
-                p(f64::from(span) * slot_width - RACK_GAP, height),
+                size,
             ));
             slot += span;
-            tallest = tallest.max(height);
+            tallest = tallest.max(size.y);
         }
         (
             blocks,
@@ -120,10 +121,10 @@ impl App {
             for (unit, pos, size) in members {
                 self.layout
                     .blocks
-                    .insert(unit, Block::rack(&self.doc, unit, pos, size, false));
+                    .insert(unit, Block::rack(&self.doc, unit, pos, size.x, false));
                 self.front_layout
                     .blocks
-                    .insert(unit, Block::rack(&self.doc, unit, pos, size, true));
+                    .insert(unit, Block::rack(&self.doc, unit, pos, size.x, true));
             }
         }
     }
@@ -133,18 +134,12 @@ impl App {
             return;
         };
         let pos = block.pos;
-        if !self.doc.front_source(unit) {
-            self.layout
-                .blocks
-                .insert(unit, Block::new(&self.doc, unit, pos, true, false));
-        }
-        if self.doc.has_front_block(unit) {
-            self.front_layout
-                .blocks
-                .insert(unit, Block::new(&self.doc, unit, pos, true, true));
-        } else {
-            self.front_layout.blocks.remove(&unit);
-        }
+        self.layout
+            .blocks
+            .insert(unit, Block::new(&self.doc, unit, pos, true, false));
+        self.front_layout
+            .blocks
+            .insert(unit, Block::new(&self.doc, unit, pos, true, true));
     }
 
     fn rack_drop(&self, point: P) -> Option<u32> {
@@ -168,7 +163,7 @@ impl App {
             return false;
         }
         // The drag preview never enters history; record from the pre-drag geometry.
-        self.active_layout_mut().blocks.get_mut(&unit).unwrap().pos = origin;
+        self.set_panel_position(unit, origin);
         if !allowed {
             return true;
         }
@@ -465,6 +460,7 @@ impl App {
             } else {
                 block.pos.x = at.round();
             }
+            self.front_layout.blocks.get_mut(&id).unwrap().pos = block.pos;
             cursor += size + gap;
         }
         self.record_positions(origins);
