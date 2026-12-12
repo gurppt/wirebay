@@ -1,0 +1,154 @@
+--- a/src/layout.rs
++++ b/src/layout.rs
+@@ -6,0 +7 @@
++pub const JACK_RADIUS: f64 = 8.;
+@@ -108,0 +110,16 @@
++    pub fn pixel(&self, world: P) -> P {
++        let at = self.screen(world);
++        p(at.x.round(), at.y.round())
++    }
++
++    pub fn pixel_rect(&self, origin: P, size: P) -> Viewport {
++        let top_left = self.pixel(origin);
++        let bottom_right = self.pixel(origin + size);
++        Viewport {
++            x: top_left.x as i32,
++            y: top_left.y as i32,
++            width: (bottom_right.x - top_left.x) as i32,
++            height: (bottom_right.y - top_left.y) as i32,
++        }
++    }
++
+@@ -245 +262 @@
+-        let size = p(width, height);
++        let size = p(width.round(), height.round());
+@@ -290 +307 @@
+-                offset,
++                offset: p(offset.x.round(), offset.y.round()),
+@@ -309 +326,4 @@
+-        (8. + (pair - 1) as f64 * pitch, 8. + pair as f64 * pitch)
++        (
++            (8. + (pair - 1) as f64 * pitch).round(),
++            (8. + pair as f64 * pitch).round(),
++        )
+--- a/src/app/frames.rs
++++ b/src/app/frames.rs
+@@ -88 +88 @@
+-        let slot_width = (width + RACK_GAP) / 12.;
++        let edge = |slot: u8| (f64::from(slot) * (width + RACK_GAP) / 12.).round();
+@@ -93,2 +92,0 @@
+-            let width = f64::from(span) * slot_width - RACK_GAP;
+-            let size = Block::rack(&self.doc, unit, P::default(), width, false).size;
+@@ -100,5 +98,3 @@
+-            blocks.push((
+-                unit,
+-                origin + p(RACK_PAD + f64::from(slot) * slot_width, y),
+-                size,
+-            ));
++            let width = edge(slot + span) - edge(slot) - RACK_GAP;
++            let size = Block::rack(&self.doc, unit, P::default(), width, false).size;
++            blocks.push((unit, origin + p(RACK_PAD + edge(slot), y), size));
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -962,3 +962,8 @@
+-            let s = camera.screen(b.pos);
+-            let end = camera.screen(b.pos + b.size);
+-            let bh = (end.y - s.y).round() as i32;
++            let panel = camera.pixel_rect(b.pos, b.size);
++            let rim = Viewport {
++                x: panel.x - 1,
++                y: panel.y - 1,
++                width: panel.width + 3,
++                height: panel.height + 3,
++            };
++            let radius = (JACK_RADIUS * camera.zoom).round().max(1.) as u16;
+@@ -981,9 +986 @@
+-                self.rim(
+-                    Viewport {
+-                        x: s.x.round() as i32 - 1,
+-                        y: s.y.round() as i32 - 1,
+-                        width: (end.x - s.x).round() as i32 + 3,
+-                        height: bh + 3,
+-                    },
+-                    ink,
+-                )?;
++                self.rim(rim, ink)?;
+@@ -993,9 +990 @@
+-                    self.rim(
+-                        Viewport {
+-                            x: s.x.round() as i32 - 1,
+-                            y: s.y.round() as i32 - 1,
+-                            width: (end.x - s.x).round() as i32 + 3,
+-                            height: bh + 3,
+-                        },
+-                        ACTIVE,
+-                    )?;
++                    self.rim(rim, ACTIVE)?;
+@@ -1008,3 +997,3 @@
+-                let s = camera.screen(b.pos + pin.offset);
+-                let px = s.x.round() as i32;
+-                let py = s.y.round() as i32;
++                let s = camera.pixel(b.pos + pin.offset);
++                let px = s.x as i32;
++                let py = s.y as i32;
+@@ -1017,3 +1005,0 @@
+-                let radius = ((spacing - 2.) / 2.)
+-                    .min((bh as f64 / 8.).max(1.))
+-                    .clamp(1., 4.) as u16;
+@@ -1053 +1039,3 @@
+-                let frame = if connector_icon_fits(a.show_connector_icons, spacing) {
++                let frame = if radius >= CONNECTOR_RADIUS
++                    && connector_icon_fits(a.show_connector_icons, spacing)
++                {
+@@ -1065,2 +1053,2 @@
+-                    self.dot(center, CONNECTOR_RADIUS, DARK, true)?;
+-                    self.dot(center, CONNECTOR_RADIUS, color, false)?;
++                    self.dot(center, radius, DARK, true)?;
++                    self.dot(center, radius, color, false)?;
+--- a/src/render/hardware.rs
++++ b/src/render/hardware.rs
+@@ -1 +1 @@
+-use super::{App, Result, Surface, UnitId, View, MAIN_CELL, RIM, SMALL_CELL, WHITE};
++use super::{App, Result, Surface, UnitId, View, RIM, SMALL_CELL, WHITE};
+@@ -72,4 +71,0 @@
+-        let origin = camera.screen(block.pos);
+-        let end = camera.screen(block.pos + block.size);
+-        let x = origin.x.round() as i32;
+-        let y = origin.y.round() as i32;
+@@ -77,6 +73 @@
+-            Viewport {
+-                x,
+-                y,
+-                width: end.x.round() as i32 - x,
+-                height: end.y.round() as i32 - y,
+-            },
++            camera.pixel_rect(block.pos, block.size),
+@@ -115,7 +106,5 @@
+-            for advance in [MAIN_CELL, SMALL_CELL] {
+-                if label.is_empty() || label.chars().count() as i32 * i32::from(advance) > room {
+-                    continue;
+-                }
+-                if let Some(baseline) = self.text_baseline(top, bottom, advance) {
+-                    return self.raster_text(area.x + inset, baseline, WHITE, advance, label);
+-                }
++            if label.is_empty() || label.chars().count() as i32 * i32::from(SMALL_CELL) > room {
++                continue;
++            }
++            if let Some(baseline) = self.text_baseline(top, bottom, SMALL_CELL) {
++                return self.small_text(area.x + inset, baseline, WHITE, label);
+--- a/src/render/patchbay.rs
++++ b/src/render/patchbay.rs
+@@ -89 +88,0 @@
+-        let screen = camera.screen(block.pos);
+@@ -91,8 +90,3 @@
+-        let x = |v: f64| (screen.x + v * z).round() as i32;
+-        let y = |v: f64| (screen.y + v * z).round() as i32;
+-        let panel = Viewport {
+-            x: x(0.),
+-            y: y(0.),
+-            width: x(block.size.x) - x(0.),
+-            height: y(block.size.y) - y(0.),
+-        };
++        let x = |v: f64| camera.pixel(block.pos + crate::layout::p(v, 0.)).x as i32;
++        let y = |v: f64| camera.pixel(block.pos + crate::layout::p(0., v)).y as i32;
++        let panel = camera.pixel_rect(block.pos, block.size);

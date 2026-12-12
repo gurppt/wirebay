@@ -1,5 +1,24 @@
 # État et passage de relais
 
+## Lot B — Évaluation du rendu · 12 décembre 2026
+
+Base : lot A `c42e5c6`, accepté après revue statique. **On conserve le
+backend X11** : l’essai sur Lab utilise la même pixmap opaque, avec
+des ancrages sur une grille logique entière, une projection unique
+des bords et une police de titre bitmap de métrique fixe. La variante
+d’essai n’entre pas dans le code livré.
+
+Sur le Ryzen 7 2700X, cinq passages alternés par binaire : Split à
+2,553 ms p50 contre 2,591 ms sur la base remesurée. Le binaire d’essai
+ajoute 1 200 octets ; aucune activité supplémentaire sur les trois
+fenêtres de trois secondes au repos après stabilisation. La [recette
+du lot B](validation/lot-b/) conserve la comparaison complète, les
+captures et le patch reproductible. L’eCafé reste à mesurer.
+
+Prochaine tâche : **lot C**, grille logique commune, métriques bitmap
+fixes et thème Miami comme seul thème initial. Le repli Front et
+inter-faces reste prévu sans bloquer cette évolution.
+
 ## Lot A — Repli des connexions Rear · 12 décembre 2026
 
 Sur base `449dab9`, Lab démarre avec 26 relations synthétiques pour
@@ -11,8 +30,7 @@ L’ancienne bascule globale **L** est retirée.
 [Exigences, captures X11 et mesures release](validation/lot-a/).
 Le formatage, la compilation, Clippy strict et 130 tests ont passé sur le
 contenu du lot isolé. Recette sur Ryzen 7 2700X à 1024 × 600 et 800 × 600.
-Prochaine tâche : **lot B**, évaluation bornée du rendu existant sur la grille
-logique et comparaison des coûts avant de décider s’il faut le remplacer.
+Accepté après revue statique par l’utilisateur.
 
 Les sections ci-dessous décrivent les livraisons précédentes.
 

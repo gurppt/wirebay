@@ -1,0 +1,9 @@
+version	sample	rss_kib	hwm_kib	voluntary	ticks
+lot-a	0	6796	8012	26	2
+lot-a	1	6796	8012	26	2
+lot-a	2	6796	8012	26	2
+lot-a	3	6796	8012	26	2
+probe-x11	0	6768	7848	27	2
+probe-x11	1	6768	7848	27	2
+probe-x11	2	6768	7848	27	2
+probe-x11	3	6768	7848	27	2
