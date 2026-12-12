@@ -51,7 +51,7 @@ impl std::ops::Sub for P {
         p(self.x - b.x, self.y - b.y)
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Viewport {
     pub x: i32,
     pub y: i32,
@@ -83,7 +83,7 @@ impl Viewport {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Camera {
     pub origin: P,
     pub zoom: f64,
@@ -152,7 +152,7 @@ impl Block {
     pub fn modes_visible(&self, camera: &Camera) -> bool {
         !self.single_row
             && self.ports_visible(camera)
-            && (FRONT_MODES_BOTTOM - FRONT_MODES_TOP) * camera.zoom >= 8.
+            && (FRONT_MODES_BOTTOM - FRONT_MODES_TOP) * camera.zoom >= 4.
     }
 
     pub(crate) fn new(doc: &Document, u: UnitId, pos: P, horizontal: bool, front: bool) -> Self {

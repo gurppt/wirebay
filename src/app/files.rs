@@ -418,6 +418,20 @@ impl Action {
     }
 }
 
+fn project_face(view: View) -> ProjectFace {
+    match view {
+        View::Rear => ProjectFace::Rear,
+        View::Front => ProjectFace::Front,
+    }
+}
+
+fn project_view(face: ProjectFace) -> View {
+    match face {
+        ProjectFace::Rear => View::Rear,
+        ProjectFace::Front => View::Front,
+    }
+}
+
 impl App {
     pub(crate) fn project(&self) -> Project {
         let camera = |camera: Camera| CameraState {
@@ -471,6 +485,12 @@ impl App {
                 face: match self.view {
                     View::Rear => ProjectFace::Rear,
                     View::Front => ProjectFace::Front,
+                },
+                pane_faces: self.split.map(|_| self.panes.map(project_face)),
+                active_pane: if self.split.is_some() {
+                    self.active_pane
+                } else {
+                    usize::from(self.view == View::Front)
                 },
                 split: self.split.map(split),
                 last_split: split(self.last_split),
@@ -554,15 +574,39 @@ impl App {
             }
             camera
         });
-        app.view = match layout.face {
-            ProjectFace::Rear => View::Rear,
-            ProjectFace::Front => View::Front,
-        };
         let split = |axis| match axis {
             ProjectSplit::SideBySide => SplitAxis::SideBySide,
             ProjectSplit::Stacked => SplitAxis::Stacked,
         };
+        let face = match layout.face {
+            ProjectFace::Rear => View::Rear,
+            ProjectFace::Front => View::Front,
+        };
         app.split = layout.split.map(split);
+        let faces = layout
+            .pane_faces
+            .map(|faces| faces.map(project_view))
+            .unwrap_or([View::Rear, View::Front]);
+        app.active_pane = if app.split.is_some() {
+            if layout.pane_faces.is_some() {
+                layout.active_pane.min(1)
+            } else {
+                usize::from(face == View::Front)
+            }
+        } else {
+            0
+        };
+        app.view = if app.split.is_some() {
+            faces[app.active_pane]
+        } else {
+            face
+        };
+        app.panes = if app.split.is_some() {
+            faces
+        } else {
+            [face, face.other()]
+        };
+        app.pane_cursor.set(app.active_pane);
         app.last_split = app.split.unwrap_or_else(|| split(layout.last_split));
         app.split_ratio = layout.split_ratio;
         for (camera, saved) in [

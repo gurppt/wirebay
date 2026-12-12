@@ -18,7 +18,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
@@ -138,6 +138,9 @@ pub struct ProjectLayout {
     #[serde(with = "rows")]
     pub front: BTreeMap<UnitId, [f64; 2]>,
     pub face: ProjectFace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane_faces: Option<[ProjectFace; 2]>,
+    pub active_pane: usize,
     pub split: Option<ProjectSplit>,
     pub last_split: ProjectSplit,
     pub split_ratio: f64,
@@ -161,6 +164,8 @@ impl Default for ProjectLayout {
             rear: BTreeMap::new(),
             front: BTreeMap::new(),
             face: ProjectFace::Rear,
+            pane_faces: None,
+            active_pane: 0,
             split: None,
             last_split: ProjectSplit::default(),
             split_ratio: 0.5,
@@ -598,6 +603,7 @@ impl ProjectLayout {
             return Err("Poignée ou étiquette de câble invalide".into());
         }
         if !(0. ..=1.).contains(&self.split_ratio)
+            || self.active_pane > 1
             || [self.rear_camera, self.front_camera]
                 .into_iter()
                 .flatten()

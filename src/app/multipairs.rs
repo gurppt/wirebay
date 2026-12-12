@@ -447,11 +447,15 @@ impl App {
             branches: branches
                 .into_iter()
                 .map(|(id, reversed, points)| {
-                    (id, reversed, points.map(|at| self.camera.screen(at)))
+                    (
+                        id,
+                        reversed,
+                        points.map(|at| self.camera_for(View::Rear).screen(at)),
+                    )
                 })
                 .collect(),
-            start: self.camera.screen(start),
-            end: self.camera.screen(end),
+            start: self.camera_for(View::Rear).screen(start),
+            end: self.camera_for(View::Rear).screen(end),
         })
     }
 

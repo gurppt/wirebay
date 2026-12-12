@@ -95,7 +95,7 @@ impl App {
         };
     }
 
-    pub(super) fn cable_hit(&self, screen: P) -> Option<u32> {
+    pub(super) fn cable_hit_in(&self, screen: P, face: View) -> Option<u32> {
         let distance = |line: &[P]| {
             line.windows(2)
                 .map(|p| segment_distance(screen, p[0], p[1]))
@@ -107,7 +107,7 @@ impl App {
                 .filter(|(_, d)| *d <= 5.)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
         };
-        let detailed = if self.view == View::Rear {
+        let detailed = if face == View::Rear {
             best(
                 &mut self
                     .rear_geometry()
@@ -122,7 +122,7 @@ impl App {
                     .map(|path| (path.id, distance(&path.points))),
             )
         };
-        self.cross_paths(self.view)
+        self.cross_paths(face)
             .map(|path| (path.id, distance(&path.points)))
             .filter(|(_, d)| *d <= 5.)
             .chain(detailed)

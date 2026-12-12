@@ -868,7 +868,7 @@ impl App {
         s: P,
         from: Option<&End>,
     ) -> Result<Option<End>, &'static str> {
-        let camera = self.camera_for(view);
+        let camera = self.camera_at(s, view);
         if !camera.viewport.contains(s) {
             return Ok(None);
         }

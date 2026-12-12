@@ -34,7 +34,7 @@ impl Surface<'_> {
             selected: false,
         })?;
         if face == View::Front
-            && camera.zoom >= 0.48
+            && camera.zoom >= 0.3
             && a.doc
                 .instance(unit)
                 .is_some_and(|instance| instance.library_key == "generic-sink-monitor")

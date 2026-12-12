@@ -88,6 +88,15 @@ pub enum View {
     Rear,
     Front,
 }
+
+impl View {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Rear => Self::Front,
+            Self::Front => Self::Rear,
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Menu {
     File,
@@ -231,6 +240,12 @@ pub struct App {
     pub view: View,
     pub matrix: Option<Matrix>,
     pub split: Option<SplitAxis>,
+    /// Face shown by each split pane. Outside Split, `panes[active_pane]` is `view`.
+    pub panes: [View; 2],
+    pub active_pane: usize,
+    /// Pane owning the geometry currently drawn or pointed at. It disambiguates
+    /// `camera_for` when both panes show the same face; it is not document state.
+    pub(crate) pane_cursor: std::cell::Cell<usize>,
     last_split: SplitAxis,
     split_ratio: f64,
     pub hover: Option<Hit>,
@@ -360,6 +375,9 @@ impl App {
             view: View::Rear,
             matrix: None,
             split: None,
+            panes: [View::Rear, View::Front],
+            active_pane: 0,
+            pane_cursor: std::cell::Cell::new(0),
             last_split: SplitAxis::SideBySide,
             split_ratio: 0.5,
             hover: None,
@@ -548,48 +566,102 @@ impl App {
         }
     }
     pub fn active_camera(&self) -> &Camera {
-        self.camera_for(self.view)
+        if self.split.is_some() {
+            self.pane_camera(self.active_pane)
+        } else {
+            self.camera_for(self.view)
+        }
+    }
+    pub(crate) fn pane_camera(&self, pane: usize) -> &Camera {
+        if pane == 0 {
+            &self.camera
+        } else {
+            &self.front_camera
+        }
+    }
+    fn pane_camera_mut(&mut self, pane: usize) -> &mut Camera {
+        if pane == 0 {
+            &mut self.camera
+        } else {
+            &mut self.front_camera
+        }
     }
     pub fn camera_for(&self, view: View) -> &Camera {
+        if self.split.is_some() {
+            let cursor = self.pane_cursor.get().min(1);
+            if self.panes[cursor] == view {
+                return self.pane_camera(cursor);
+            }
+            if self.panes[self.active_pane] == view {
+                return self.pane_camera(self.active_pane);
+            }
+            if let Some(pane) = self.panes.iter().position(|&face| face == view) {
+                return self.pane_camera(pane);
+            }
+        }
         match view {
             View::Rear => &self.camera,
             View::Front => &self.front_camera,
         }
     }
     fn active_camera_mut(&mut self) -> &mut Camera {
-        match self.view {
-            View::Rear => &mut self.camera,
-            View::Front => &mut self.front_camera,
-        }
+        let pane = if self.split.is_some() {
+            self.active_pane
+        } else if self.view == View::Rear {
+            0
+        } else {
+            1
+        };
+        self.pane_camera_mut(pane)
     }
     pub fn visible_units(&self) -> impl DoubleEndedIterator<Item = UnitId> + '_ {
         self.active_layout().blocks.keys().copied()
     }
     fn show(&mut self, view: View) {
         self.matrix = None;
-        if self.split.is_some() {
-            self.set_split(None);
-            self.status = if view == View::Rear {
-                "Arriere / connexions virtuelles"
-            } else {
-                "Facade / relier deux prises libres"
-            }
-            .into();
+        self.set_face(view);
+    }
+    fn face_status(view: View) -> &'static str {
+        if view == View::Rear {
+            "Arriere / connexions virtuelles"
+        } else {
+            "Facade / relier deux prises libres"
         }
-        self.activate(view);
+    }
+    fn set_face(&mut self, view: View) {
+        let changed = if self.split.is_some() {
+            self.panes[self.active_pane] != view
+        } else {
+            self.view != view
+        };
+        if changed {
+            self.reset_edit();
+            self.sidebar_offset = 0;
+            self.status = Self::face_status(view).into();
+        }
+        if self.split.is_some() {
+            self.panes[self.active_pane] = view;
+            self.pane_cursor.set(self.active_pane);
+        } else {
+            self.panes = [view, view.other()];
+            self.active_pane = 0;
+        }
+        self.view = view;
+        self.update_viewports();
     }
     fn activate(&mut self, view: View) {
-        if self.view != view {
+        self.set_face(view);
+    }
+    fn activate_pane(&mut self, pane: usize) {
+        let view = self.panes[pane];
+        if self.active_pane != pane || self.view != view {
             self.reset_edit();
+            self.active_pane = pane;
             self.view = view;
             self.sidebar_offset = 0;
-            self.status = if view == View::Rear {
-                "Arriere / connexions virtuelles"
-            } else {
-                "Facade / relier deux prises libres"
-            }
-            .into();
+            self.status = Self::face_status(view).into();
         }
+        self.pane_cursor.set(pane);
     }
     pub fn focus(&mut self, u: UnitId) {
         if self.view == View::Rear || self.rack_for(u).is_some() {
@@ -784,11 +856,22 @@ impl App {
     }
     pub fn overview(&mut self) {
         self.reset_edit();
-        match self.view {
-            View::Rear => self.layout.fit(&mut self.camera, &self.rack_bounds),
-            View::Front => self
-                .front_layout
-                .fit(&mut self.front_camera, &self.rack_bounds),
+        if self.split.is_some() {
+            for pane in 0..2 {
+                let face = self.panes[pane];
+                let bounds = self.rack_bounds.clone();
+                match face {
+                    View::Rear => self.layout.fit(&mut self.camera, &bounds),
+                    View::Front => self.front_layout.fit(&mut self.front_camera, &bounds),
+                }
+            }
+        } else {
+            match self.view {
+                View::Rear => self.layout.fit(&mut self.camera, &self.rack_bounds),
+                View::Front => self
+                    .front_layout
+                    .fit(&mut self.front_camera, &self.rack_bounds),
+            }
         }
         self.status = if self.layout.blocks.is_empty() {
             "Ajouter un module ou une patchbay pour commencer"
@@ -810,7 +893,11 @@ impl App {
         self.sel = Selection::None;
     }
     pub(crate) fn in_canvas(&self, s: P) -> bool {
-        self.active_camera().viewport.contains(s)
+        if self.split.is_some() {
+            (0..2).any(|pane| self.pane_camera(pane).viewport.contains(s))
+        } else {
+            self.active_camera().viewport.contains(s)
+        }
     }
     fn block_move_delta(&self, start: P, at: P) -> P {
         let delta = at - start;
@@ -1359,11 +1446,11 @@ impl App {
         if button == 1 && self.press_divider(s) {
             return;
         }
-        let Some(view) = self.view_at(s) else {
+        let Some(pane) = self.pane_at(s) else {
             return;
         };
         let pending = self.pending.clone();
-        self.activate(view);
+        self.activate_pane(pane);
         if button == 1 && pending.is_some() && self.pick_pin(s, None).ok().flatten().is_some() {
             self.pending = pending;
         }
@@ -1563,50 +1650,52 @@ impl App {
         }
     }
     fn hit(&self, s: P) -> Option<Hit> {
+        self.hit_at(s, self.view_at(s).unwrap_or(self.view))
+    }
+    fn hit_at(&self, s: P, face: View) -> Option<Hit> {
         if !self.in_canvas(s) {
             return None;
         }
-        if let Ok(Some(end)) = self.pick_pin(s, None) {
+        if let Ok(Some(end)) = self.pick_pin_in(face, s, None) {
             return Some(Hit::Pin(end));
         }
-        let world = self.active_camera().world(s);
-        if self.view == View::Front {
+        let world = self.camera_at(s, face).world(s);
+        if face == View::Front {
             for (&unit, block) in &self.front_layout.blocks {
                 if let Some(pair) = block
                     .mode_at(world)
-                    .filter(|_| block.modes_visible(&self.front_camera))
+                    .filter(|_| block.modes_visible(self.camera_at(s, View::Front)))
                 {
                     return Some(Hit::Mode(unit, pair));
                 }
             }
         }
-        if self.view == View::Rear {
+        if face == View::Rear {
             for ribbon in self.ribbons() {
                 if rear::segment_distance(s, ribbon.start, ribbon.end) <= 8. {
                     return Some(Hit::Ribbon(ribbon.id));
                 }
             }
         }
-        if let Some(pair) = self.rear_hit(s) {
+        if let Some(pair) = self.rear_hit_in(s, face) {
             return Some(Hit::Relation(pair));
         }
-        if let Some(id) = self.cable_hit(s) {
+        if let Some(id) = self.cable_hit_in(s, face) {
             return Some(Hit::Cable(id));
         }
-        self.visible_units()
+        self.layout_for(face)
+            .blocks
+            .iter()
             .rev()
-            .find(|unit| {
-                if self.hidden_in(*unit, self.view) {
-                    return false;
-                }
-                let b = &self.active_layout().blocks[unit];
-                (Rect {
-                    a: b.pos,
-                    b: b.pos + b.size,
-                })
-                .contains(world)
+            .find(|(&unit, b)| {
+                !self.hidden_in(unit, face)
+                    && (Rect {
+                        a: b.pos,
+                        b: b.pos + b.size,
+                    })
+                    .contains(world)
             })
-            .map(Hit::Unit)
+            .map(|(&unit, _)| Hit::Unit(unit))
     }
     pub fn clear_hover(&mut self) -> bool {
         self.hover.take().is_some() | self.file_motion(None)
@@ -1646,8 +1735,9 @@ impl App {
         {
             return false;
         }
-        if self.in_canvas(s) {
-            self.last_canvas_pointer = Some((self.view, s));
+        if let Some(pane) = self.pane_at(s) {
+            self.pane_cursor.set(pane);
+            self.last_canvas_pointer = Some((self.panes[pane], s));
         }
         if let Some(menu) = self.menu {
             if let Some(row) = self.menu_at(menu, s).filter(|&row| row != self.menu_row) {
@@ -1783,13 +1873,17 @@ impl App {
             }
             Some(Drag::Blocks { start, ref origins }) => {
                 let delta = self.block_move_delta(start, w).snap();
+                let mut moved = false;
                 for &(unit, origin) in origins {
                     if self.layout.blocks[&unit].pos != origin + delta {
-                        self.camera.auto_fit = false;
+                        moved = true;
                         for layout in [&mut self.layout, &mut self.front_layout] {
                             layout.blocks.get_mut(&unit).unwrap().pos = origin + delta;
                         }
                     }
+                }
+                if moved {
+                    self.active_camera_mut().auto_fit = false;
                 }
             }
             Some(Drag::Rack { id, start, origin }) => {
@@ -1841,7 +1935,12 @@ impl App {
 
     pub(crate) fn unplug_at(&self, from: &End, cursor: P) -> Option<u32> {
         let id = self.doc.attached(from)?;
-        if !self.in_canvas(cursor) || self.frame_at(cursor).is_some() {
+        let face = if from.is_front() {
+            View::Front
+        } else {
+            View::Rear
+        };
+        if self.view_at(cursor) != Some(face) || self.frame_at(cursor).is_some() {
             return None;
         }
         match self.hit(cursor) {
@@ -2156,14 +2255,134 @@ mod tests {
         assert_eq!(a.split, Some(SplitAxis::Stacked));
         assert!(a.camera.viewport.bottom() < a.front_camera.viewport.y);
         a.press(1, p(195., 44.), false, false);
+        assert_eq!(a.split, Some(SplitAxis::Stacked));
+        assert_eq!(a.panes[a.active_pane], View::Rear);
+        a.press(1, p(350., 44.), false, false);
         assert_eq!(a.split, None);
         assert_eq!(a.view, View::Rear);
         assert_eq!(a.camera.viewport.right(), a.canvas_area().right());
         assert_eq!(a.camera.viewport.bottom(), a.height - FOOT);
         a.press(1, p(350., 44.), false, false);
         assert_eq!(a.split, Some(SplitAxis::Stacked));
-        assert_eq!(a.front_camera.zoom, front_zoom);
-        assert_eq!(a.front_camera.origin, front_origin);
+        assert_eq!(a.panes, [View::Rear, View::Front]);
+        assert_eq!(a.active_pane, 0);
+    }
+
+    #[test]
+    fn split_pane_faces_survive_a_project_roundtrip() {
+        let directory = std::env::temp_dir().join(format!("wirebay-split-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("split.wirebay.json");
+        let mut a = App::new(1024, 600);
+        a.press(1, p(350., 44.), false, false);
+        a.release();
+        a.press(1, p(300., 300.), false, false);
+        a.release();
+        a.execute(Command::Front);
+        let right = a.pane_camera(1).viewport;
+        a.press(
+            1,
+            p(f64::from(right.x + 20), f64::from(right.y + 40)),
+            false,
+            false,
+        );
+        a.release();
+        a.execute(Command::Rear);
+        assert_eq!(a.panes, [View::Front, View::Rear]);
+        a.camera.zoom = 0.6;
+        a.camera.auto_fit = false;
+        a.front_camera.zoom = 0.4;
+        a.front_camera.auto_fit = false;
+        a.project().save(&path, false).unwrap();
+        let loaded = App::from_project(
+            1024,
+            600,
+            path.clone(),
+            crate::document::project::Project::load(&path).unwrap(),
+        );
+        assert_eq!(loaded.split, Some(SplitAxis::SideBySide));
+        assert_eq!(loaded.panes, [View::Front, View::Rear]);
+        assert_eq!(loaded.active_pane, 1);
+        assert_eq!(loaded.view, View::Rear);
+        assert_eq!(loaded.camera.zoom, 0.6);
+        assert_eq!(loaded.front_camera.zoom, 0.4);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn identical_faces_patch_across_both_split_panes() {
+        let mut doc = Document::empty();
+        let bay = doc.install_patchbay(4).unwrap();
+        let from = End::new(bay, "front-top-1");
+        let to = End::new(bay, "front-bottom-2");
+        let mut a = App::with_document(1024, 600, doc);
+        a.press(1, p(350., 44.), false, false);
+        a.release();
+        a.execute(Command::Front);
+        a.execute(Command::Front);
+        assert_eq!(a.panes, [View::Front, View::Front]);
+        // Keep the two panes on distinct cameras so the gesture really crosses them.
+        a.pane_cursor.set(0);
+        let origin = a.pane_camera(0).screen(a.front_layout.anchor(&from));
+        a.pane_cursor.set(1);
+        let target = a.pane_camera(1).screen(a.front_layout.anchor(&to));
+        a.press(1, origin, false, false);
+        a.motion(target);
+        a.release();
+        assert!(a.doc.attached(&from).is_some());
+        assert_eq!(a.doc.attached(&from), a.doc.attached(&to));
+        a.undo(false);
+        assert!(!a.doc.occupied(&from));
+    }
+
+    #[test]
+    fn hover_uses_the_face_of_the_pane_under_the_pointer() {
+        let mut doc = Document::empty();
+        let bay = doc.install_patchbay(4).unwrap();
+        let end = End::new(bay, "front-top-1");
+        let mut a = App::with_document(1024, 600, doc);
+        a.press(1, p(350., 44.), false, false);
+        a.release();
+        assert_eq!(a.panes, [View::Rear, View::Front]);
+        assert_eq!(a.active_pane, 0);
+        a.front_camera.zoom = 1.;
+        a.front_camera.origin = p(-10., -10.);
+        a.front_camera.auto_fit = false;
+        let at = a.pane_camera(1).screen(a.front_layout.anchor(&end));
+        assert!(matches!(a.hit(at), Some(Hit::Pin(pin)) if pin == end));
+        assert_eq!(a.active_pane, 0);
+    }
+
+    #[test]
+    fn split_panes_choose_their_faces_and_keep_their_cameras() {
+        let mut a = App::new(1024, 600);
+        a.press(1, p(350., 44.), false, false);
+        assert_eq!(a.split, Some(SplitAxis::SideBySide));
+        let left = a.pane_camera(0).viewport;
+        let right = a.pane_camera(1).viewport;
+        let left_at = p(f64::from(left.x + 20), f64::from(left.y + 40));
+        let right_at = p(f64::from(right.x + 20), f64::from(right.y + 40));
+
+        a.press(1, left_at, false, false);
+        a.release();
+        assert_eq!(a.active_pane, 0);
+        a.execute(Command::Front);
+        assert_eq!(a.panes, [View::Front, View::Front]);
+        let untouched = *a.pane_camera(1);
+        a.press(4, left_at, false, false);
+        assert_ne!(a.pane_camera(0).zoom, untouched.zoom);
+        assert_eq!(*a.pane_camera(1), untouched);
+
+        a.press(1, right_at, false, false);
+        a.release();
+        assert_eq!(a.active_pane, 1);
+        a.execute(Command::Rear);
+        assert_eq!(a.panes, [View::Front, View::Rear]);
+        assert_eq!(a.view, View::Rear);
+        assert_eq!(a.active_camera().viewport, right);
+        a.execute(Command::Front);
+        assert_eq!(a.panes, [View::Front, View::Front]);
+        assert_eq!(a.panes[a.active_pane], View::Front);
     }
     #[test]
     fn front_pair_switch_can_be_undone_and_redone() {

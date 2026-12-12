@@ -69,7 +69,7 @@ impl App {
     }
 
     pub(crate) fn rear_badges(&self) -> Vec<(DevicePair, P)> {
-        let area = self.camera.viewport;
+        let area = self.camera_for(View::Rear).viewport;
         let detail = (!self.open_relations.is_empty()).then(|| self.rear_geometry());
         let mut expanded = BTreeMap::<_, Vec<_>>::new();
         if let Some(geometry) = &detail {
@@ -187,8 +187,9 @@ impl App {
         } else {
             (a.size.x / 2., b.size.x / 2.)
         };
-        let start = self.camera.screen(a.pos + p(ax, a.size.y / 2.));
-        let end = self.camera.screen(b.pos + p(bx, b.size.y / 2.));
+        let camera = self.camera_for(View::Rear);
+        let start = camera.screen(a.pos + p(ax, a.size.y / 2.));
+        let end = camera.screen(b.pos + p(bx, b.size.y / 2.));
         (
             start,
             end,
@@ -196,12 +197,12 @@ impl App {
         )
     }
 
-    pub(super) fn rear_hit(&self, screen: P) -> Option<DevicePair> {
-        self.rear_badge_candidates(screen).first().copied()
+    pub(super) fn rear_hit_in(&self, screen: P, face: View) -> Option<DevicePair> {
+        self.rear_badge_candidates(screen, face).first().copied()
     }
 
-    fn rear_badge_candidates(&self, screen: P) -> Vec<DevicePair> {
-        if self.view != View::Rear || !self.show_rear_links {
+    fn rear_badge_candidates(&self, screen: P, face: View) -> Vec<DevicePair> {
+        if face != View::Rear || !self.show_rear_links {
             return Vec::new();
         }
         let mut candidates: Vec<_> = self
@@ -218,12 +219,12 @@ impl App {
     }
 
     pub(super) fn click_relation(&mut self, screen: P, fallback: DevicePair) {
-        let pairs = self.rear_badge_candidates(screen);
+        let pairs = self.rear_badge_candidates(screen, View::Rear);
         if pairs.len() <= 1 {
             self.toggle_relation(fallback);
             return;
         }
-        let viewport = self.camera.viewport;
+        let viewport = self.camera_for(View::Rear).viewport;
         let width = viewport.width.clamp(1, 268);
         let height =
             (24 + pairs.len() as i32 * RelationPicker::ROW as i32).min(viewport.height.max(1));
@@ -311,7 +312,7 @@ mod tests {
         assert_eq!(app.rear_badge_width(pair), 13);
         let routes = app.rear_geometry();
         assert!(routes.paths[0].distance(at) < f64::EPSILON);
-        assert_eq!(app.rear_hit(at), Some(pair));
+        assert_eq!(app.rear_hit_in(at, View::Rear), Some(pair));
         app.click_relation(at, pair);
         assert!(app.open_relations.is_empty());
     }

@@ -418,10 +418,12 @@ impl<'a> Surface<'a> {
         if let Some(matrix) = &a.matrix {
             self.matrix(a, matrix, &cabled)?;
         } else if let Some(bar) = a.divider() {
-            for face in [View::Rear, View::Front] {
-                self.clip(a.camera_for(face).viewport)?;
-                self.draw_canvas(a, face, &cabled)?;
+            for pane in 0..2 {
+                a.pane_cursor.set(pane);
+                self.clip(a.pane_camera(pane).viewport)?;
+                self.draw_canvas(a, a.panes[pane], &cabled)?;
             }
+            a.pane_cursor.set(a.active_pane.min(1));
             self.clear_clip()?;
             let active = a.active_camera().viewport;
             self.rim(active, ACTIVE)?;
@@ -685,7 +687,7 @@ impl<'a> Surface<'a> {
         let camera = a.camera_for(face);
         let viewport = camera.viewport;
         let layout = a.layout_for(face);
-        let input = a.view == face;
+        let input = a.view == face && (a.split.is_none() || a.pane_cursor.get() == a.active_pane);
         let origin = camera.screen(p(0., 0.));
         let mut step = 16. * camera.zoom;
         while step < 10. {
@@ -938,28 +940,11 @@ impl<'a> Surface<'a> {
                 if center != anchor && !opened {
                     self.line(&[point(anchor), point(center)], color)?;
                 }
-                let width = a.rear_badge_width(pair);
-                let x = center.x.round() as i32 - width / 2;
-                let y = center.y.round() as i32;
-                self.rect(x, y - 6, width, 13, DARK)?;
-                if opened || a.hover == Some(Hit::Relation(pair)) {
-                    self.rim(
-                        Viewport {
-                            x,
-                            y: y - 6,
-                            width,
-                            height: 13,
-                        },
-                        if a.hover == Some(Hit::Relation(pair)) {
-                            WHITE
-                        } else {
-                            ACTIVE
-                        },
-                    )?;
-                }
-                if opened {
-                    self.rect(x + 4, y, 5, 1, color)?;
-                } else {
+                if !opened {
+                    let width = a.rear_badge_width(pair);
+                    let x = center.x.round() as i32 - width / 2;
+                    let y = center.y.round() as i32;
+                    self.rect(x, y - 6, width, 13, DARK)?;
                     self.small_text(x + 3, y + 3, color, &format!("x{}", ids.len()))?;
                 }
             }
@@ -1182,7 +1167,7 @@ impl<'a> Surface<'a> {
                         cable_color(a, &a.doc.cables[&path.id])
                     };
                     let points = path.points.map(point);
-                    let width = if camera.zoom >= 0.65 { 3 } else { 1 };
+                    let width = if camera.zoom >= 0.65 { 2 } else { 1 };
                     if emphasized {
                         self.stroke_line(&points, PICKED, width + 4)?;
                     }
@@ -1214,7 +1199,7 @@ impl<'a> Surface<'a> {
             let cable = &a.doc.cables[&path.id];
             let selected = selected.contains(&path.id) || trace == Some(path.id);
             let points = path.points.map(point);
-            let width = if camera.zoom >= 0.65 { 3 } else { 1 };
+            let width = if camera.zoom >= 0.65 { 2 } else { 1 };
             if selected {
                 self.stroke_line(&points, PICKED, width + 4)?;
             }
@@ -1341,7 +1326,9 @@ impl<'a> Surface<'a> {
     }
 
     fn draw_cord(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
-        self.stroke_line(points, 0x000000, width + 2)?;
+        if width > 1 {
+            self.stroke_line(points, 0x000000, width + 1)?;
+        }
         self.stroke_line(points, color, width)?;
         let plug = |tip: Point, next: Point| {
             let dx = f64::from(next.x) - f64::from(tip.x);

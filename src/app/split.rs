@@ -12,10 +12,32 @@ pub enum SplitAxis {
 impl App {
     pub(super) fn set_split(&mut self, axis: Option<SplitAxis>) {
         self.reset_edit();
+        if self.split.is_some() && axis.is_none() {
+            // Keep the active pane's camera attached to its face outside Split.
+            let active = self.active_pane.min(1);
+            let other = 1 - active;
+            let (active_camera, other_camera) =
+                (*self.pane_camera(active), *self.pane_camera(other));
+            match self.view {
+                View::Rear => {
+                    self.camera = active_camera;
+                    self.front_camera = other_camera;
+                }
+                View::Front => {
+                    self.front_camera = active_camera;
+                    self.camera = other_camera;
+                }
+            }
+            self.panes = [self.view, self.view.other()];
+            self.active_pane = 0;
+            self.pane_cursor.set(0);
+        }
         self.split = axis;
         if let Some(axis) = axis {
             self.last_split = axis;
-            self.status = "Split / Glisser la separation / Rear ou Front pour agrandir".into();
+            self.status =
+                "Split / Glisser la separation / Rear ou Front change le panneau actif".into();
+            self.pane_cursor.set(self.active_pane.min(1));
         }
         self.update_viewports();
     }
@@ -32,7 +54,7 @@ impl App {
 
     pub(crate) fn update_viewports(&mut self) {
         let area = self.canvas_area();
-        let (rear, front) = self.split.map_or((area, area), |axis| {
+        let (first, second) = self.split.map_or((area, area), |axis| {
             let (_, extent, bar) = self.split_extent(axis);
             let first = (self.split_ratio * f64::from(extent)).round() as i32;
             let margin = 96.min(extent / 2);
@@ -62,26 +84,46 @@ impl App {
                 ),
             }
         });
-        for (camera, layout, viewport) in [
-            (&mut self.camera, &self.layout, rear),
-            (&mut self.front_camera, &self.front_layout, front),
-        ] {
+        let bounds = self.rack_bounds.clone();
+        for (pane, viewport) in [first, second].into_iter().enumerate() {
+            let face = self.panes[pane];
+            let layout = match face {
+                View::Rear => &self.layout,
+                View::Front => &self.front_layout,
+            };
+            let rack_bounds = &bounds;
+            let camera = if pane == 0 {
+                &mut self.camera
+            } else {
+                &mut self.front_camera
+            };
             if camera.viewport != viewport {
                 camera.viewport = viewport;
                 if camera.auto_fit {
-                    layout.fit(camera, &self.rack_bounds);
+                    layout.fit(camera, rack_bounds);
                 }
             }
         }
     }
 
-    pub(super) fn view_at(&self, screen: P) -> Option<View> {
+    pub(super) fn pane_at(&self, screen: P) -> Option<usize> {
         if self.split.is_none() {
-            return self.in_canvas(screen).then_some(self.view);
+            return self.active_camera().viewport.contains(screen).then_some(0);
         }
-        [View::Rear, View::Front]
-            .into_iter()
-            .find(|&view| self.camera_for(view).viewport.contains(screen))
+        (0..2).find(|&pane| self.pane_camera(pane).viewport.contains(screen))
+    }
+
+    pub(super) fn view_at(&self, screen: P) -> Option<View> {
+        self.pane_at(screen).map(|pane| self.panes[pane])
+    }
+
+    /// Camera of the pane under `screen` when it shows `face`, else the active
+    /// pane showing that face. Used by hit-testing so both identical faces keep
+    /// their own pan and zoom.
+    pub(crate) fn camera_at(&self, screen: P, face: View) -> &crate::layout::Camera {
+        self.pane_at(screen)
+            .filter(|&pane| self.split.is_some() && self.panes[pane] == face)
+            .map_or_else(|| self.camera_for(face), |pane| self.pane_camera(pane))
     }
 
     pub fn divider(&self) -> Option<Viewport> {

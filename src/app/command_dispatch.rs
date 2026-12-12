@@ -338,7 +338,7 @@ impl App {
             Rear => self.show(View::Rear),
             Front => self.show(View::Front),
             Rotate => (),
-            Split if self.split.is_some() => self.show(self.view),
+            Split if self.split.is_some() => self.set_split(None),
             Split => {
                 self.matrix = None;
                 self.set_split(Some(self.last_split));

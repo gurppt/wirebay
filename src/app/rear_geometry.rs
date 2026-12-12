@@ -45,7 +45,7 @@ impl App {
         if self.open_relations.is_empty() {
             return Rc::default();
         }
-        let camera = self.camera;
+        let camera = *self.camera_for(View::Rear);
         let area = camera.viewport;
         let mut hash = DefaultHasher::new();
         self.open_relations.hash(&mut hash);

@@ -1,13 +1,13 @@
-# Wirebay Lab — base native v10
+# Wirebay Lab — base native v11
 
-[`wirebay-lab-base.wirebay.json`](wirebay-lab-base.wirebay.json) contient **33 modules, 489 prises, 125 câbles physiques permanents Rear et six racks**. L’ouvrir depuis **Fichier → Ouvrir**, ou avec `wirebay --open fixtures/wirebay-lab-base.wirebay.json`, dans une version de Wirebay qui accepte les racks v9 et les prises Front des modules `Hardware`. La vue initiale est Rear, en cadrage automatique.
+[`wirebay-lab-base.wirebay.json`](wirebay-lab-base.wirebay.json) contient **33 modules, 489 prises, 125 câbles physiques permanents Rear et six racks**. L’ouvrir depuis **Fichier → Ouvrir**, ou avec `wirebay --open fixtures/wirebay-lab-base.wirebay.json`, dans une version de Wirebay qui accepte les racks v9 et les prises Front des modules `Hardware`. La vue initiale est Rear, en cadrage automatique. Les 26 relations d’appareils sont dépliées pour montrer les 125 cordons individuels, comme dans Lab ; les badges ×N restent disponibles après repli.
 
 Source unique : [`00_Studio_base.json`](../py_proto/wirebay_studio_presets/00_Studio_base.json), Wirebay Lab 0.5.1. Le générateur est propre à cette fixture.
 
 | SHA-256 | Empreinte |
 |---|---|
 | Source Lab | `bf97f985214dc9a4de81703e195bca0290ea7556bb116cb7a06c32a06c6bdee9` |
-| Fixture native | `96f349d8d0fa193dc82f82d1825787f833a6f81715a828edad3369297e9a6d15` |
+| Fixture native | `f691b74f7b115ec37057300a46755ce328de4ba5a269825d8699b8ecc72f257f` |
 
 ## Correspondance
 

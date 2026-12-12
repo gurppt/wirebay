@@ -66,11 +66,11 @@ pub(crate) fn on_path(path: &[P], distance: f64, reverse: bool) -> (P, f64) {
 impl App {
     pub(crate) fn front_pin(&self, end: &End) -> (P, P) {
         let (anchor, direction) = self.front_layout.terminal(end);
-        (self.front_camera.screen(anchor), direction)
+        (self.camera_for(View::Front).screen(anchor), direction)
     }
 
     pub(crate) fn front_paths(&self) -> impl Iterator<Item = FrontTrace> + '_ {
-        let area = self.front_camera.viewport;
+        let area = self.camera_for(View::Front).viewport;
         let bounds = Rect {
             a: p(area.x.into(), area.y.into()),
             b: p(area.right().into(), area.bottom().into()),

@@ -257,8 +257,9 @@ impl App {
             a = p(a.x.min(block.pos.x), a.y.min(block.pos.y));
             b = p(b.x.max(end.x), b.y.max(end.y));
         }
-        let a = self.camera.screen(a - p(10., 10.));
-        let b = self.camera.screen(b + p(10., 10.));
+        let camera = self.camera_for(View::Rear);
+        let a = camera.screen(a - p(10., 10.));
+        let b = camera.screen(b + p(10., 10.));
         Some(Viewport {
             x: a.x.round() as i32,
             y: a.y.round() as i32 - 17,

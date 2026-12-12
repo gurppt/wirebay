@@ -24,10 +24,37 @@ panneau le plus proche lorsque le placement partagé remplace l'ancien
 emplacement Front. Un cordon visible au-dessus d'un panneau reste la cible
 du clic ; les prises gardent la priorité.
 
-Restent ouverts : choix indépendant des deux faces dans Split, réglage du
-mou, commande directe des sources et recette exhaustive des interactions.
-Les caméras Front et Rear sont indépendantes ; elles ne sont pas encore
-attachées à deux panneaux dont les faces sont libres.
+Restent ouverts : réglage du mou, lisibilité du regroupement ×N et du
+dédoublonnage, commande directe des sources et recette exhaustive des
+interactions. Les deux faces sont désormais choisies indépendamment dans
+Split (voir le lot ci-dessous).
+
+## Split : deux faces indépendantes — après `88c0bff`
+
+Chaque panneau du Split porte sa propre face et sa propre caméra. La barre
+REAR/FRONT agit sur le panneau actif sans refermer le Split ; `Vue > Split`
+referme et rattache la caméra du panneau actif à sa face. Les deux panneaux
+peuvent afficher Rear/Rear, Front/Front, Rear/Front ou Front/Rear, garder
+des zooms et des pans différents, et un glisser de fiche traverse les deux
+panneaux même lorsque la face est identique. Le survol et le clic utilisent
+la face du panneau sous le pointeur. Relâcher une fiche occupée dans le vide
+de l'autre face annule le débranchement ; seul le vide de la face d'origine
+retire le câble.
+
+- Persistance v11 : `pane_faces` et `active_pane` facultatifs ; un projet v10
+  sans ces champs reprend l'ancienne affectation Rear/Front et la face
+  enregistrée. Fermer le Split conserve la caméra du panneau actif.
+- La fixture native passe en v11 et ouvre ses 26 relations d'appareils pour
+  montrer les 125 cordons individuels ; empreinte
+  `f691b74f7b115ec37057300a46755ce328de4ba5a269825d8699b8ecc72f257f`.
+- Tests : 43 métier et 84 binaires réussis, dont aller-retour de faces et de
+  caméras, Front/Front, Rear/Rear, survol du panneau inactif, câblage entre
+  deux panneaux de même face et annulation du débranchement dans l'autre face.
+- Contours de cordons affinés en zoom rapproché (2 px de corps, 1 px de
+  contour) pour rester lisibles sur les panneaux sombres.
+- Captures X11 1024 × 600 : `/tmp/opencode/wirebay-panels-v6/` ; références
+  Lab : `/tmp/opencode/wirebay-lab-visual/`. La recette visuelle complète
+  des dix états reste à joindre à la clôture de la refonte.
 
 ## Reprise fonctionnelle : racks
 
