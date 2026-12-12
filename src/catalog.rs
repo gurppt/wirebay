@@ -151,6 +151,8 @@ impl App {
         let mut seen = BTreeSet::new();
         let notice = match library::list() {
             Ok(keys) => {
+                let mut skipped = 0;
+                let mut first_error = None;
                 for key in keys {
                     match library::path(&key).and_then(|path| library::load_catalog(&path, &key)) {
                         Ok((definition, bay)) => {
@@ -162,12 +164,18 @@ impl App {
                                 bay,
                             });
                         }
-                        Err(error) => return self.open_catalog_error(error),
+                        Err(error) => {
+                            skipped += 1;
+                            first_error.get_or_insert_with(|| format!("{key}.json : {error}"));
+                        }
                     }
                 }
-                "Choisir un modele, puis Editer ou Placer dans le studio.".into()
+                match first_error {
+                    Some(error) => format!("Modèles locaux ignorés ({skipped}) — {error}"),
+                    None => "Choisir un modèle, puis Éditer ou Placer dans le studio.".into(),
+                }
             }
-            Err(error) => error,
+            Err(error) => format!("Bibliothèque locale inaccessible : {error}"),
         };
         for (key, definition) in Document::reference_hardware() {
             if seen.insert(key.to_string()) {
@@ -207,10 +215,6 @@ impl App {
         }
         entries.sort_by(|a, b| a.definition.name.cmp(&b.definition.name));
         self.catalog = Some(Catalog::new(entries, notice));
-    }
-
-    fn open_catalog_error(&mut self, notice: String) {
-        self.catalog = Some(Catalog::new(Vec::new(), notice));
     }
 
     fn catalog_open_selected(&mut self) {
@@ -360,7 +364,6 @@ impl App {
             let index = cat.offset + row;
             if index < cat.visible.len() {
                 cat.selected = Some(index);
-                cat.notice = "Entrée pour placer le modèle dans le studio.".into();
                 let now = Instant::now();
                 if !extend {
                     if last_click.is_some_and(|(previous, at)| {

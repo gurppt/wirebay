@@ -150,7 +150,7 @@ impl Surface<'_> {
         self.rect(a.width - 210, bottom, 198, 28, TEAL_DARK)?;
         self.text(a.width - 194, bottom + 19, TEAL, "+ PLACER DANS LE STUDIO")?;
         self.rect(0, a.height - FOOT, a.width, FOOT, DARK)?;
-        self.text(12, a.height - 9, MUTED, &cat.notice)
+        self.text_fit(12, a.height - 9, a.width - 24, MUTED, &cat.notice)
     }
     pub(super) fn model_editor(&self, a: &App, ed: &Editor) -> Result<()> {
         let (w, h) = (a.width, a.height);
