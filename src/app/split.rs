@@ -31,6 +31,7 @@ impl App {
             self.panes = [self.view, self.view.other()];
             self.active_pane = 0;
             self.pane_cursor.set(0);
+            self.status = Self::face_status(self.view).into();
         }
         self.split = axis;
         if let Some(axis) = axis {
