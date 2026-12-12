@@ -9,11 +9,15 @@ fiche traverse les deux panneaux. Le format v11 sauvegarde `pane_faces` et
 `active_pane` ; un projet v10 garde son ancienne affectation. La fixture Lab
 v11 ouvre ses 26 relations et son empreinte devient
 `f691b74f7b115ec37057300a46755ce328de4ba5a269825d8699b8ecc72f257f`.
-Sur copie Git isolée, formatage, check, Clippy strict et release sont
-attendus après ce lot ; 43 tests métier et 84 tests binaires réussissent.
-Captures X11 dans `/tmp/opencode/wirebay-panels-v6/`. Prochaine action :
-hériter du lot le réglage du mou visuel et la lisibilité du regroupement ×N,
-puis la recette visuelle complète.
+Livré dans `695c2a7759208ac736d65ad6c790076e9fe6eca1`, poussé sur
+`origin/main`. Sur copie Git isolée : `cargo fmt --check`, `cargo check
+--locked`, `cargo clippy --all-targets --locked -- -D warnings`, 43 tests
+métier, 84 tests binaires, tests métier sans desktop et `cargo build
+--release --locked` réussis. `python3 tools/build_wirebay_lab_fixture.py
+--check` réussit dans l'arbre de travail (la copie isolée n'embarque pas
+`py_proto/`). Captures X11 dans `/tmp/opencode/wirebay-panels-v6/`.
+Prochaine action : le réglage du mou visuel et la lisibilité du regroupement
+×N, puis la recette visuelle complète.
 
 ## Studio physique · 12 décembre 2026
 

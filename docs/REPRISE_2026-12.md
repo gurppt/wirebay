@@ -52,6 +52,11 @@ retire le câble.
   deux panneaux de même face et annulation du débranchement dans l'autre face.
 - Contours de cordons affinés en zoom rapproché (2 px de corps, 1 px de
   contour) pour rester lisibles sur les panneaux sombres.
+- Livré dans `695c2a7759208ac736d65ad6c790076e9fe6eca1`, poussé sur
+  `origin/main`. Vérification sur copie Git isolée : formatage, check,
+  Clippy strict, 43 tests métier, 84 tests binaires, tests métier sans
+  desktop et release réussis. La fixture se vérifie dans l'arbre de travail
+  car la copie isolée n'embarque pas `py_proto/`.
 - Captures X11 1024 × 600 : `/tmp/opencode/wirebay-panels-v6/` ; références
   Lab : `/tmp/opencode/wirebay-lab-visual/`. La recette visuelle complète
   des dix états reste à joindre à la clôture de la refonte.
