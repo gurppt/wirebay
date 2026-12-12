@@ -96,7 +96,7 @@ impl Surface<'_> {
             muted_fill(self.theme.rgb(accent), self.theme.rgb(super::DARK)),
         )?;
 
-        let text_area = camera.pixel_rect(block.pos + p(8., 3.), p(block.size.x - 16., 27.));
+        let text_area = camera.pixel_rect(block.pos + p(8., 3.), p(block.size.x - 16., 23.));
         let pixel = TITLE_PIXEL * camera.zoom;
         let room = f64::from(text_area.width);
         let label = [title, alias]

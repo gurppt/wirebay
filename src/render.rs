@@ -44,8 +44,31 @@ fn device_color(a: &App, device: UnitId) -> u32 {
     }
 }
 fn cable_color(a: &App, cable: &crate::document::Cable) -> u32 {
+    if let Some(slot) = cable.color {
+        return a.device_palette()[[5, 8, 7, 2][slot]];
+    }
     a.cable_owner(cable)
         .map_or(TEAL, |unit| device_color(a, unit))
+}
+
+#[cfg(test)]
+#[test]
+fn explicitly_colored_cable_uses_document_palette_after_theme_change() {
+    use crate::document::{Document, End};
+    let mut document = Document::empty();
+    let a = document.install_patchbay(4).unwrap();
+    let b = document.install_patchbay(4).unwrap();
+    let id = document
+        .connect(End::new(a, "rear-top-1"), End::new(b, "rear-bottom-1"))
+        .unwrap();
+    document.cables.get_mut(&id).unwrap().color = Some(1);
+    let mut app = App::with_document(1024, 600, document);
+    let mut palette = *app.device_palette();
+    palette[8] = 0x123456;
+    app.project_device_palette = Some(palette);
+    assert_eq!(cable_color(&app, &app.doc.cables[&id]), 0x123456);
+    app.theme.devices[8] = 0xff0066;
+    assert_eq!(cable_color(&app, &app.doc.cables[&id]), 0x123456);
 }
 fn label_color(a: &App, color: crate::document::PatchColor) -> u32 {
     if let crate::document::PatchColor::Palette(slot) = color {
@@ -99,6 +122,10 @@ pub struct Surface<'a> {
     dashed: u32,
     stroke: u32,
     stroke_style: std::cell::Cell<(u32, u32)>,
+    cord_edge: u32,
+    cord_edge_style: std::cell::Cell<(u32, u32)>,
+    cord_plug: u32,
+    cord_plug_style: std::cell::Cell<(u32, u32)>,
     custom: u32,
     custom_style: std::cell::Cell<(u32, Option<u32>)>,
     masks: [u32; 3],
@@ -195,10 +222,25 @@ impl<'a> Surface<'a> {
                 .cap_style(CapStyle::ROUND)
                 .join_style(JoinStyle::ROUND),
         )?;
+        let cord_edge = c.generate_id()?;
+        let cord_plug = c.generate_id()?;
+        for gc in [cord_edge, cord_plug] {
+            c.create_gc(
+                gc,
+                win,
+                &CreateGCAux::new()
+                    .cap_style(CapStyle::ROUND)
+                    .join_style(JoinStyle::ROUND),
+            )?;
+        }
         Ok(Self {
             c,
             stroke,
             stroke_style: std::cell::Cell::new((u32::MAX, 0)),
+            cord_edge,
+            cord_edge_style: std::cell::Cell::new((u32::MAX, 0)),
+            cord_plug,
+            cord_plug_style: std::cell::Cell::new((u32::MAX, 0)),
             custom,
             custom_style: std::cell::Cell::new((u32::MAX, None)),
             win,
@@ -522,9 +564,10 @@ impl<'a> Surface<'a> {
                 }
                 let label = format!(
                     "{} · {}  ×{}",
-                    a.doc.alias(pair.0),
-                    a.doc.alias(pair.1),
-                    a.rear_links[&pair].len()
+                    a.doc.alias(pair.units().0),
+                    a.doc.alias(pair.units().1),
+                    a.relation_ids(pair)
+                        .map_or(0, std::collections::BTreeSet::len)
                 );
                 self.text_fit(b.x + 7, y + 13, b.width - 14, WHITE, &label)?;
             }
@@ -662,7 +705,13 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed, self.custom, self.stroke])
+            .chain([
+                self.dashed,
+                self.custom,
+                self.stroke,
+                self.cord_edge,
+                self.cord_plug,
+            ])
         {
             self.c
                 .set_clip_rectangles(ClipOrdering::UNSORTED, gc, 0, 0, &[rect])?;
@@ -677,7 +726,13 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed, self.custom, self.stroke])
+            .chain([
+                self.dashed,
+                self.custom,
+                self.stroke,
+                self.cord_edge,
+                self.cord_plug,
+            ])
         {
             self.c.change_gc(gc, &ChangeGCAux::new().clip_mask(0u32))?;
         }
@@ -818,7 +873,6 @@ impl<'a> Surface<'a> {
         }
         if face == View::Rear {
             let geometry = a.rear_geometry();
-            let cable_width = if z < 0.7 { 1 } else { 2 };
             let color = |id| {
                 if a.flash.as_ref().is_some_and(|f| f.ids.contains(&id)) {
                     READY
@@ -831,7 +885,8 @@ impl<'a> Surface<'a> {
                     if (selected.contains(&path.id) || trace == Some(path.id)) != emphasis {
                         continue;
                     }
-                    self.canvas_cord(path.points, viewport, color(path.id), cable_width, emphasis)?;
+                    let material = self.cord_ink(color(path.id), !selected.is_empty() && !emphasis);
+                    self.canvas_cord(path.points, camera, material, emphasis, [true, true])?;
                 }
             }
             for path in &geometry.paths {
@@ -893,20 +948,18 @@ impl<'a> Surface<'a> {
             }
             self.multipair_fanout(a)?;
         }
-        if face == View::Rear {
-            let badges = a.rear_badges();
-            for &(pair, center) in &badges {
-                let ids = &a.rear_links[&pair];
-                let (start, end, anchor) = a.rear_line(pair);
-                let hovered = input && a.hover == Some(Hit::Relation(pair));
+        {
+            let badges = a.relation_badges_for(face, camera);
+            for badge in &badges {
+                let pair = badge.key.units();
+                let ids = a.relation_ids(badge.key).unwrap();
+                let (start, end, anchor, center) =
+                    (badge.start, badge.end, badge.anchor, badge.center);
+                let hovered = input && a.hover == Some(Hit::Relation(badge.key));
                 let active = unit_is_active(pair.0)
                     || unit_is_active(pair.1)
                     || ids.iter().any(|id| selected.contains(id));
-                let signal = a.signal.as_ref().and_then(|_| {
-                    ids.iter()
-                        .filter_map(|id| a.rear_cable_signal(pair, &a.doc.cables[id]))
-                        .max_by_key(|s| (s.conflict, s.confirmed.len(), s.possible.len()))
-                });
+                let signal = a.relation_signal(badge.key);
                 let owner = ids.iter().find_map(|id| a.cable_owner(&a.doc.cables[id]));
                 let material =
                     owner.map_or_else(|| bay_color(a, pair.0), |unit| device_color(a, unit));
@@ -935,7 +988,11 @@ impl<'a> Surface<'a> {
                     0,
                 )?;
                 if a.animate_signal && marker_budget > 0 {
-                    if let Some((forward, sources)) = a.aggregate_flow(pair) {
+                    if let Some((forward, sources)) =
+                        matches!(badge.key, crate::app::RelationKey::Rear(_))
+                            .then(|| a.aggregate_flow(pair))
+                            .flatten()
+                    {
                         marker_budget -= 1;
                         self.signal_marks(
                             &[start, end],
@@ -950,8 +1007,9 @@ impl<'a> Surface<'a> {
                     self.canvas_line([anchor, center], viewport, color, 0)?;
                 }
             }
-            for (pair, center) in badges {
-                let hovered = input && a.hover == Some(Hit::Relation(pair));
+            for badge in badges {
+                let (center, key) = (badge.center, badge.key);
+                let hovered = input && a.hover == Some(Hit::Relation(key));
                 let color = if hovered { ACTIVE } else { WHITE };
                 if z * scene_text::TITLE_PIXEL < scene_text::MIN_PIXEL {
                     self.dot(point(center), 2, color, false)?;
@@ -960,7 +1018,15 @@ impl<'a> Surface<'a> {
                         center,
                         camera,
                         color,
-                        &format!("×{}", a.rear_links[&pair].len()),
+                        &format!(
+                            "{}×{}",
+                            if matches!(key, crate::app::RelationKey::Cross { .. }) {
+                                "X:"
+                            } else {
+                                ""
+                            },
+                            a.relation_ids(key).unwrap().len()
+                        ),
                     )?;
                 }
             }
@@ -995,7 +1061,7 @@ impl<'a> Surface<'a> {
                 self.rim(rim, ink)?;
             }
             if let Some(Hit::Relation(pair)) = a.hover {
-                if input && face == View::Rear && (pair.0 == u || pair.1 == u) && !active {
+                if input && (pair.units().0 == u || pair.units().1 == u) && !active {
                     self.rim(rim, ACTIVE)?;
                 }
             }
@@ -1151,14 +1217,13 @@ impl<'a> Surface<'a> {
                     let room = (pin.pitch - 4.).min(b.size.x - 6.);
                     let left =
                         (world.x - room / 2.).clamp(b.pos.x + 3., b.pos.x + b.size.x - 3. - room);
-                    let area = camera.pixel_rect(p(left, world.y - JACK_RADIUS - 12.), p(room, 9.));
-                    self.scene_text(
+                    let area =
+                        camera.pixel_rect(p(left, world.y - JACK_RADIUS - 12.), p(room, 12.));
+                    self.scene_detail(
                         area,
-                        viewport,
-                        z,
+                        camera,
                         if connected { WHITE } else { MUTED },
                         &socket.label,
-                        true,
                     )?;
                 }
             }
@@ -1179,8 +1244,8 @@ impl<'a> Surface<'a> {
                     } else {
                         cable_color(a, &a.doc.cables[&path.id])
                     };
-                    let width = if camera.zoom >= 0.65 { 2 } else { 1 };
-                    self.canvas_cord(path.points, viewport, color, width, emphasized)?;
+                    let color = self.cord_ink(color, !selected.is_empty() && !emphasized);
+                    self.canvas_cord(path.points, camera, color, emphasized, [true, true])?;
                     if let Some((from_a, signal)) = a
                         .signal
                         .as_ref()
@@ -1204,16 +1269,15 @@ impl<'a> Surface<'a> {
                 }
             }
         }
-        for path in a.cross_paths(face) {
+        for (lane, path) in a.cross_paths(face).enumerate() {
             let cable = &a.doc.cables[&path.id];
-            let selected = selected.contains(&path.id) || trace == Some(path.id);
-            let width = if camera.zoom >= 0.65 { 2 } else { 1 };
+            let emphasized = selected.contains(&path.id) || trace == Some(path.id);
             self.canvas_cord(
                 path.points,
-                viewport,
-                cable_color(a, cable),
-                width,
-                selected,
+                camera,
+                self.cord_ink(cable_color(a, cable), !selected.is_empty() && !emphasized),
+                emphasized,
+                [true, false],
             )?;
             if marker_budget > 0 {
                 if let Some((flow, signal)) = a.signal.as_ref().and_then(|sim| {
@@ -1229,7 +1293,9 @@ impl<'a> Surface<'a> {
                     )?;
                 }
             }
-            let end = path.points[1];
+            // Stagger parallel cross-face stubs: their endpoints share a row,
+            // while a full bitmap caption is wider than the port pitch.
+            let end = path.points[path.points.len() - 1] + p(0., (lane % 4) as f64 * 16.);
             let label = format!(
                 "C{:03} {}",
                 path.id,
@@ -1238,7 +1304,7 @@ impl<'a> Surface<'a> {
             self.canvas_caption(
                 end,
                 camera,
-                if selected { PICKED } else { MUTED },
+                if emphasized { PICKED } else { MUTED },
                 &label,
                 true,
             )?;
@@ -1324,8 +1390,7 @@ impl<'a> Surface<'a> {
                     } else {
                         PENDING
                     };
-                    self.canvas_line(points, viewport, CORD_EDGE, 4)?;
-                    self.canvas_line(points, viewport, color, 2)?;
+                    self.canvas_cord(points, camera, color, false, [fixed_here, target.is_some()])?;
                 }
             }
             _ => (),
@@ -1375,71 +1440,148 @@ impl<'a> Surface<'a> {
     fn canvas_cord<const N: usize>(
         &self,
         points: [P; N],
-        viewport: Viewport,
+        camera: &Camera,
         color: u32,
-        width: u32,
         selected: bool,
+        plugs: [bool; 2],
     ) -> Result<()> {
-        if encodable(&points) {
-            let points = points.map(point);
-            if selected {
-                self.stroke_line(&points, PICKED, width + 4)?;
+        let zoom = camera.zoom;
+        // The reference Front body is two pixels at 1×. Keep this single
+        // parameter shared by Front, Rear, Split and editor routes.
+        const BODY_WIDTH: f64 = 2.;
+        let width = logical_stroke(
+            BODY_WIDTH + if selected { 1. } else { 0. },
+            zoom,
+            if selected { 3 } else { 1 },
+        );
+        self.physical_stroke(points, camera, color, width, selected)?;
+        let plug_width = width + logical_stroke(2., zoom, 1);
+        for (index, present) in plugs.into_iter().enumerate() {
+            if !present {
+                continue;
             }
-            return self.draw_cord(&points, color, width);
-        }
-        if selected {
-            self.canvas_line(points, viewport, PICKED, width + 4)?;
-        }
-        if width > 1 {
-            self.canvas_line(points, viewport, CORD_EDGE, width + 1)?;
-        }
-        self.canvas_line(points, viewport, color, width)?;
-        for (tip, next) in [(points[0], points[1]), (points[N - 1], points[N - 2])] {
-            if viewport.contains(tip) {
-                let delta = next - tip;
-                let end = tip + delta * (6. / delta.x.hypot(delta.y)).min(1.);
-                self.canvas_line([tip, end], viewport, RIM, width + 1)?;
+            let reverse = index == 1;
+            let tip = points[if reverse { N - 1 } else { 0 }];
+            if camera.viewport.contains(tip) {
+                let mut end = tip;
+                let mut length = (10. * zoom).max(4.);
+                for step in 1..N {
+                    let next = points[if reverse { N - 1 - step } else { step }];
+                    let delta = next - end;
+                    let run = delta.x.hypot(delta.y);
+                    if run > length {
+                        end = end + delta * (length / run);
+                        break;
+                    }
+                    end = next;
+                    length -= run;
+                }
+                if encodable(&[tip, end]) {
+                    self.cord_line(
+                        &[point(tip), point(end)],
+                        MUTED,
+                        plug_width,
+                        self.cord_plug,
+                        &self.cord_plug_style,
+                    )?;
+                } else {
+                    self.canvas_line([tip, end], camera.viewport, MUTED, plug_width)?;
+                }
             }
         }
         Ok(())
     }
 
-    fn draw_cord(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
-        if width > 1 {
-            self.stroke_line(points, CORD_EDGE, width + 1)?;
-        }
-        self.stroke_line(points, color, width)?;
-        let plug = |tip: Point, next: Point| {
-            let dx = f64::from(next.x) - f64::from(tip.x);
-            let dy = f64::from(next.y) - f64::from(tip.y);
-            let scale = (6. / dx.hypot(dy)).min(1.);
-            [
-                tip,
-                Point {
-                    x: tip.x + i(dx * scale),
-                    y: tip.y + i(dy * scale),
-                },
-            ]
+    fn physical_stroke<const N: usize>(
+        &self,
+        points: [P; N],
+        camera: &Camera,
+        ink: u32,
+        width: u32,
+        selected: bool,
+    ) -> Result<()> {
+        let edge = logical_stroke(1., camera.zoom, 1);
+        let native = encodable(&points).then(|| points.map(point));
+        // The hit path retains all 25 samples. At sub-0.7 zoom the
+        // intermediate screen-space vertices cannot resolve individually;
+        // halve only the X11 draw segments, preserving both endpoints.
+        let mut simplified = [Point { x: 0, y: 0 }; 25];
+        let sampled = if camera.zoom < 0.7 && (5..=25).contains(&N) {
+            let vertices = native.as_ref();
+            vertices.map(|points| {
+                let mut count = 0;
+                for index in (0..N).step_by(2) {
+                    simplified[count] = points[index];
+                    count += 1;
+                }
+                if N.is_multiple_of(2) {
+                    simplified[count] = points[N - 1];
+                    count += 1;
+                }
+                count
+            })
+        } else {
+            None
         };
-        let first = points[0];
-        let last = points[points.len() - 1];
-        self.stroke_line(&plug(first, points[1]), RIM, width + 1)?;
-        self.stroke_line(&plug(last, points[points.len() - 2]), RIM, width + 1)
+        let stroke = |ink, width| {
+            if let Some(native) = &native {
+                self.stroke_line(
+                    sampled.map_or(native.as_slice(), |count| &simplified[..count]),
+                    ink,
+                    width,
+                )
+            } else {
+                self.canvas_line(points, camera.viewport, ink, width)
+            }
+        };
+        if selected {
+            stroke(PICKED, width + 4 * edge)?;
+        }
+        if let Some(native) = &native {
+            self.cord_line(
+                sampled.map_or(native.as_slice(), |count| &simplified[..count]),
+                CORD_EDGE,
+                width + 2 * edge,
+                self.cord_edge,
+                &self.cord_edge_style,
+            )?;
+        } else {
+            stroke(CORD_EDGE, width + 2 * edge)?;
+        }
+        stroke(ink, width)
+    }
+
+    fn cord_ink(&self, ink: u32, dim: bool) -> u32 {
+        if dim {
+            shade(self.theme.rgb(BG), self.theme.rgb(ink), 2, 5)
+        } else {
+            ink
+        }
     }
 
     fn stroke_line(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
+        self.cord_line(points, color, width, self.stroke, &self.stroke_style)
+    }
+
+    fn cord_line(
+        &self,
+        points: &[Point],
+        color: u32,
+        width: u32,
+        gc: u32,
+        style: &std::cell::Cell<(u32, u32)>,
+    ) -> Result<()> {
         let color = self.theme.rgb(color);
-        if self.stroke_style.get() != (color, width) {
+        if style.get() != (color, width) {
             self.c.change_gc(
-                self.stroke,
+                gc,
                 &ChangeGCAux::new()
                     .foreground(bitmap::true_color(color, self.masks))
                     .line_width(width),
             )?;
-            self.stroke_style.set((color, width));
+            style.set((color, width));
         }
-        self.c
-            .poly_line(CoordMode::ORIGIN, self.buf, self.stroke, points)?;
+        self.c.poly_line(CoordMode::ORIGIN, self.buf, gc, points)?;
         Ok(())
     }
 
@@ -1689,7 +1831,9 @@ impl<'a> Surface<'a> {
             )
         } else if let Some(d) = &a.preferences_dialog {
             let bounds = crate::app::PreferencesDialog::bounds(a.width, a.height);
-            if d.field == 4 {
+            if d.field == crate::app::PreferencesDialog::SLACK_FIELD {
+                return None;
+            } else if d.field == 4 {
                 (&d.hex, bounds.x + 124, bounds.y + 198, 60, 1)
             } else {
                 let area = crate::app::PreferencesDialog::lengths(bounds)[d.field];
@@ -2112,9 +2256,9 @@ impl<'a> Surface<'a> {
                 (Some(Hit::Mode(unit, pair)), _) => a.normal_mode_status(*unit, *pair),
                 (Some(Hit::Relation(pair)), _) => format!(
                     "{} / {} / {} cordons",
-                    a.doc.alias(pair.0),
-                    a.doc.alias(pair.1),
-                    a.rear_links[pair].len()
+                    a.doc.alias(pair.units().0),
+                    a.doc.alias(pair.units().1),
+                    a.relation_ids(*pair).map_or(0, std::collections::BTreeSet::len)
                 ),
                 (_, Some(id)) => a.cable_label(id),
                 (Some(Hit::Unit(u)), _) => format!("{} / {}", a.doc.alias(*u), a.doc.name(*u)),

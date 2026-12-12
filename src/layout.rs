@@ -10,6 +10,12 @@ pub const SCENE_TITLE_PIXEL: f64 = 3.;
 pub const SCENE_BITMAP_VISIBLE: f64 = 0.75;
 pub const SCENE_CELL_WIDTH: f64 = 5.;
 pub const SCENE_CELL_HEIGHT: f64 = 7.;
+pub const SCENE_DETAIL_WIDTH: f64 = 6.;
+pub const SCENE_DETAIL_HEIGHT: f64 = 12.;
+
+pub fn logical_stroke(width: f64, zoom: f64, minimum: u32) -> u32 {
+    ((width * zoom).round() as u32).max(minimum)
+}
 
 pub fn connector_icon_fits(enabled: bool, pitch: f64) -> bool {
     enabled && pitch >= f64::from(CONNECTOR_SIZE + 4)

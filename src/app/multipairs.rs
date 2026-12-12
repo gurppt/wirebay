@@ -1,8 +1,8 @@
-use super::{App, Selection, TablePanel, View};
-use crate::layout::p;
+use super::{cords, rear::segment_distance, App, Hit, Selection, TablePanel, View};
 use crate::{
     commands::{Chord, CTRL, ENTER, ESC},
-    layout::{Viewport, P},
+    layout::{p, Camera, Viewport, P},
+    selection::Rect,
     text_input::{TextField, TextInput},
 };
 use wirebay::document::{
@@ -128,7 +128,7 @@ pub(crate) struct RibbonTransition {
 
 impl RibbonTransition {
     pub fn progress(&self) -> f64 {
-        let t = self.start.elapsed().as_secs_f64().min(0.3) / 0.3;
+        let t = (self.start.elapsed().as_secs_f64() / 0.3).min(1.);
         let smooth = t * t * (3. - 2. * t);
         if self.releasing {
             1. - smooth
@@ -144,11 +144,13 @@ impl App {
     }
 
     pub(crate) fn selected_multipair(&self) -> Option<(u32, &Multipair)> {
-        let selected = self.selected_ids();
+        let selected = match &self.sel {
+            Selection::Cable(id) => return self.doc.multipair_for(*id),
+            Selection::Group(ids) => ids,
+            _ => return None,
+        };
         let (id, pair) = self.doc.multipair_for(*selected.first()?)?;
-        selected
-            .iter()
-            .all(|id| pair.member_ids().any(|member| member == *id))
+        (pair.member_ids().filter(|id| selected.contains(id)).count() == selected.len())
             .then_some((id, pair))
     }
 
@@ -170,19 +172,28 @@ impl App {
     }
 
     pub(super) fn dissolve_selection(&mut self) {
-        if let Some((id, pair)) = self.selected_multipair() {
-            let pair = pair.clone();
-            if let Err(error) = self.edit_multipair(id, None) {
+        if let Some((id, _)) = self.selected_multipair() {
+            if let Err(error) = self.dissolve_multipair(id) {
                 self.status = error;
-                return;
             }
-            self.start_ribbon_transition(id, pair, true);
-            self.status = format!("MP{id:02} dissocié / voies toujours câblées");
         }
     }
 
+    fn dissolve_multipair(&mut self, id: u32) -> Result<(), String> {
+        let pair = self
+            .doc
+            .multipairs()
+            .get(&id)
+            .ok_or("Multipaire absent")?
+            .clone();
+        self.edit_multipair(id, None)?;
+        self.start_ribbon_transition(id, pair, true);
+        self.status = format!("MP{id:02} dissocié / voies toujours câblées");
+        Ok(())
+    }
+
     fn start_ribbon_transition(&mut self, id: u32, pair: Multipair, releasing: bool) {
-        if cfg!(unix) && self.preferences.effects {
+        if self.preferences.effects {
             let start = std::time::Instant::now();
             self.ribbon_transition = Some(RibbonTransition {
                 start,
@@ -191,6 +202,8 @@ impl App {
                 pair,
                 id,
             });
+        } else {
+            self.ribbon_transition = None;
         }
     }
 
@@ -244,14 +257,14 @@ impl App {
                 if action == 3 && !self.doc.multipairs().contains_key(&id) {
                     return;
                 }
-                let result = if action == 4 {
-                    editor.finish().map(Some)
+                let result = if action == 3 {
+                    self.dissolve_multipair(id)
                 } else {
-                    Ok(None)
+                    editor
+                        .finish()
+                        .map_err(str::to_owned)
+                        .and_then(|pair| self.edit_multipair(id, Some(pair)))
                 };
-                let result = result
-                    .map_err(str::to_owned)
-                    .and_then(|pair| self.edit_multipair(id, pair));
                 match result {
                     Ok(()) if action == 4 => {
                         let state = self.multipair_panel.as_mut().unwrap();
@@ -260,7 +273,6 @@ impl App {
                     Ok(()) => {
                         self.multipair_panel = None;
                         self.reset_edit();
-                        self.status = "Multipaire dissocié / voies toujours câblées".into();
                     }
                     Err(error) => self.multipair_panel.as_mut().unwrap().notice = error,
                 }
@@ -270,26 +282,44 @@ impl App {
     }
 
     pub(super) fn focus_multipair(&mut self, id: u32) {
-        self.multipair_panel = None;
-        self.matrix = None;
-        self.activate(View::Rear);
-        self.reset_edit();
-        let pair = &self.doc.multipairs()[&id];
-        let selected = pair
-            .member_ids()
-            .filter(|id| self.doc.cables.contains_key(id))
-            .collect();
-        self.sel = Selection::Group(selected);
+        let Some(pair) = self.doc.multipairs().get(&id) else {
+            return;
+        };
         for cable in pair.member_ids().filter_map(|id| self.doc.cables.get(&id)) {
             self.unfolded.insert(cable.a.unit);
             self.unfolded.insert(cable.b.unit);
         }
-        self.status = format!(
-            "M{id:03} / {} / {} sur {} voies",
+        self.multipair_panel = None;
+        self.matrix = None;
+        if self.view != View::Rear {
+            if let Some(pane) = self
+                .split
+                .and_then(|_| self.panes.iter().position(|&face| face == View::Rear))
+            {
+                self.activate_pane(pane);
+            } else {
+                self.activate(View::Rear);
+            }
+        }
+        self.select_multipair(id);
+    }
+
+    pub(super) fn select_multipair(&mut self, id: u32) {
+        let Some(pair) = self.doc.multipairs().get(&id) else {
+            return;
+        };
+        let selected = pair
+            .member_ids()
+            .filter(|id| self.doc.cables.contains_key(id))
+            .collect();
+        let status = format!(
+            "MP{id:02} / {} / {} sur {} voies / F3 : propriétés",
             pair.name,
             pair.connected(&self.doc),
             pair.lanes.len()
         );
+        self.set_cables(selected, false);
+        self.status = status;
     }
 
     pub(super) fn multipair_press(&mut self, button: u8, at: P, extend: bool) {
@@ -353,17 +383,90 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn ribbons(&self) -> impl Iterator<Item = Ribbon> + '_ {
+        self.ribbons_for_camera(self.camera_for(View::Rear))
+    }
+
+    pub(crate) fn ribbons_for_camera<'a>(
+        &'a self,
+        camera: &'a Camera,
+    ) -> impl Iterator<Item = Ribbon> + 'a {
         let releasing = self.ribbon_transition.as_ref().filter(|t| t.releasing);
         self.doc
             .multipairs()
             .iter()
             .map(|(&id, pair)| (id, pair))
             .chain(releasing.map(|t| (t.id, &t.pair)))
-            .filter_map(|(id, pair)| self.ribbon_for(id, pair))
+            .filter_map(move |(id, pair)| self.ribbon_for(id, pair, camera))
     }
 
-    fn ribbon_for(&self, id: u32, pair: &Multipair) -> Option<Ribbon> {
+    pub(super) fn multipair_hit(&self, at: P, camera: &Camera) -> Option<Hit> {
+        if !camera.viewport.contains(at) {
+            return None;
+        }
+        let selected = self.selected_multipair().map(|(id, _)| id);
+        let mut trunk: Option<(u32, f64)> = None;
+        let mut branch: Option<(u32, f64)> = None;
+        let nearest = |best: &mut Option<(u32, f64)>, id, distance, radius| {
+            if distance <= radius && best.is_none_or(|(_, previous)| distance < previous) {
+                *best = Some((id, distance));
+            }
+        };
+        // The hit region includes the displayed outline and selected halo.
+        let edge = camera.zoom.round().max(1.);
+        let lane_radius = ((2. * camera.zoom).round().max(1.) / 2. + 2. * edge).max(5.);
+        for ribbon in self.ribbons_for_camera(camera) {
+            if let Some(transition) = self
+                .ribbon_transition
+                .as_ref()
+                .filter(|t| t.id == ribbon.id && t.progress() < 1.)
+            {
+                for lane in &ribbon.branches {
+                    let path = ribbon.animated_lane_path(
+                        lane.2,
+                        camera,
+                        self.preferences.cable_slack,
+                        transition.progress(),
+                    );
+                    for pair in path.windows(2) {
+                        nearest(
+                            &mut branch,
+                            lane.0,
+                            segment_distance(at, pair[0], pair[1]),
+                            lane_radius,
+                        );
+                    }
+                }
+                continue;
+            }
+            let picked = selected == Some(ribbon.id);
+            let edge = (camera.zoom.round() as u32).max(1);
+            let radius = f64::from(Ribbon::trunk_width(camera.zoom, picked)) / 2.
+                + f64::from(edge * if picked { 2 } else { 1 });
+            let distance = segment_distance(at, ribbon.start, ribbon.end);
+            nearest(&mut trunk, ribbon.id, distance, radius);
+            if trunk.is_none() {
+                for (id, _, left, right) in ribbon.fanouts() {
+                    for line in [left, right] {
+                        for pair in line.windows(2) {
+                            nearest(
+                                &mut branch,
+                                id,
+                                segment_distance(at, pair[0], pair[1]),
+                                lane_radius,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        trunk
+            .map(|(id, _)| Hit::Ribbon(id))
+            .or_else(|| branch.map(|(id, _)| Hit::Cable(id)))
+    }
+
+    fn ribbon_for(&self, id: u32, pair: &Multipair, camera: &Camera) -> Option<Ribbon> {
         let blocks = &self.layout.blocks;
         let mut center_a = p(0., 0.);
         let mut center_b = p(0., 0.);
@@ -404,7 +507,7 @@ impl App {
                 .iter()
                 .filter(|(unit, _)| Some(**unit) != own_panel)
                 .any(|(_, block)| {
-                    let rect = crate::selection::Rect {
+                    let rect = Rect {
                         a: block.pos + p(0.5, 0.5),
                         b: block.pos + block.size - p(0.5, 0.5),
                     };
@@ -417,43 +520,52 @@ impl App {
         } else {
             p(1., 0.)
         };
-        let (start, end) = [0., 24., -24., 48., -48., 96., -96., 144., -144.]
-            .into_iter()
-            .map(|offset| (dock(0.30) + normal * offset, dock(0.70) + normal * offset))
-            .find(|&(start, end)| {
-                (end - start).x.hypot((end - start).y) >= 1.
-                    && clear(start, end, None)
-                    && branches
-                        .iter()
-                        .all(|(id, reversed, [a, exit_a, exit_b, b])| {
-                            let cable = &self.doc.cables[id];
-                            let (left, right) = if *reversed {
-                                (cable.b.unit, cable.a.unit)
-                            } else {
-                                (cable.a.unit, cable.b.unit)
-                            };
-                            clear(*a, *exit_a, Some(left))
-                                && clear(*exit_a, start, Some(left))
-                                && clear(end, *exit_b, Some(right))
-                                && clear(*exit_b, *b, Some(right))
-                        })
-            })?;
+        let (mut start, mut end) = (dock(0.30), dock(0.70));
+        if (end - start).x.hypot((end - start).y) < 1. {
+            let center = dock(0.50);
+            start = center - p(24., 0.);
+            end = center + p(24., 0.);
+        }
+        // Prefer a fully clear placement, then a clear trunk, then the
+        // central placement. A valid assembly always retains its fan-out.
+        let mut clear_trunk = None;
+        let mut clear_fanout = None;
+        for offset in [0., 24., -24., 48., -48., 96., -96., 144., -144.] {
+            let (start, end) = (start + normal * offset, end + normal * offset);
+            if !clear(start, end, None) {
+                continue;
+            }
+            clear_trunk.get_or_insert((start, end));
+            if branches
+                .iter()
+                .all(|(id, reversed, [a, exit_a, exit_b, b])| {
+                    let cable = &self.doc.cables[id];
+                    let (left, right) = if *reversed {
+                        (cable.b.unit, cable.a.unit)
+                    } else {
+                        (cable.a.unit, cable.b.unit)
+                    };
+                    clear(*a, *exit_a, Some(left))
+                        && clear(*exit_a, start, Some(left))
+                        && clear(end, *exit_b, Some(right))
+                        && clear(*exit_b, *b, Some(right))
+                })
+            {
+                clear_fanout = Some((start, end));
+                break;
+            }
+        }
+        let (start, end) = clear_fanout.or(clear_trunk).unwrap_or((start, end));
         Some(Ribbon {
             id,
             color: pair.color,
             capacity: pair.lanes.len(),
             branches: branches
                 .into_iter()
-                .map(|(id, reversed, points)| {
-                    (
-                        id,
-                        reversed,
-                        points.map(|at| self.camera_for(View::Rear).screen(at)),
-                    )
-                })
+                .map(|(id, reversed, points)| (id, reversed, points.map(|at| camera.screen(at))))
                 .collect(),
-            start: self.camera_for(View::Rear).screen(start),
-            end: self.camera_for(View::Rear).screen(end),
+            start: camera.screen(start),
+            end: camera.screen(end),
         })
     }
 
@@ -527,6 +639,50 @@ pub(crate) struct Ribbon {
     pub end: P,
 }
 
+impl Ribbon {
+    pub fn trunk_width(zoom: f64, selected: bool) -> u32 {
+        let width = if selected { 10. } else { 8. };
+        ((width * zoom).round() as u32).max(5)
+    }
+
+    pub fn fanouts(&self) -> impl Iterator<Item = (u32, bool, [P; 3], [P; 3])> + '_ {
+        self.branches
+            .iter()
+            .map(|&(id, reversed, [a, exit_a, exit_b, b])| {
+                (id, reversed, [a, exit_a, self.start], [self.end, exit_b, b])
+            })
+    }
+
+    pub fn animated_lane_path(
+        &self,
+        [from, exit_a, exit_b, to]: [P; 4],
+        camera: &Camera,
+        slack: u8,
+        progress: f64,
+    ) -> [P; cords::SAMPLES] {
+        let direction = |exit: P, at: P| (exit - at) * (1. / (12. * camera.zoom));
+        let original = cords::cord_world(
+            camera.world(from),
+            direction(exit_a, from),
+            camera.world(to),
+            direction(exit_b, to),
+            slack,
+        )
+        .map(|point| camera.screen(point));
+        let ribbon = [from, exit_a, self.start, self.end, exit_b, to];
+        let (_, length) = cords::on_path(&ribbon, 0., false);
+        std::array::from_fn(|i| {
+            let target = cords::on_path(
+                &ribbon,
+                length * i as f64 / (cords::SAMPLES - 1) as f64,
+                false,
+            )
+            .0;
+            original[i] + (target - original[i]) * progress
+        })
+    }
+}
+
 #[test]
 fn direct_conversion_and_dissociation_keep_connections_and_stock() {
     use crate::{
@@ -552,6 +708,9 @@ fn direct_conversion_and_dissociation_keep_connections_and_stock() {
     app.set_cables(ids, false);
     app.execute(Command::AssembleMultipair);
     assert_eq!(app.doc.multipairs().len(), 1);
+    if app.preferences.effects {
+        assert!(app.ribbon_transition.as_ref().is_some_and(|t| !t.releasing));
+    }
     assert!(matches!(
         app.doc.multipairs().values().next().unwrap().spec().ends,
         wirebay::document::inventory::CableEnds::MixedMultipair(_)
@@ -568,6 +727,9 @@ fn direct_conversion_and_dissociation_keep_connections_and_stock() {
         1
     );
     app.execute(Command::DissolveMultipair);
+    if app.preferences.effects {
+        assert!(app.ribbon_transition.as_ref().is_some_and(|t| t.releasing));
+    }
     assert_eq!(
         app.doc
             .inventory()
@@ -579,6 +741,7 @@ fn direct_conversion_and_dissociation_keep_connections_and_stock() {
     );
     assert_eq!(app.doc.cables, links);
     app.undo(false);
+    assert!(app.ribbon_transition.is_none());
     assert_eq!(app.doc.multipairs().len(), 1);
     app.undo(false);
     assert!(app.doc.multipairs().is_empty());
@@ -587,8 +750,10 @@ fn direct_conversion_and_dissociation_keep_connections_and_stock() {
 #[test]
 fn two_deployed_multipairs_keep_their_own_ribbons_after_selection_and_reopen() {
     use crate::{
+        app::BoxSelection,
         commands::Command,
         document::{Document, End},
+        selection::Rect,
     };
     let mut doc = Document::empty();
     let units: Vec<_> = (0..4).map(|_| doc.install_patchbay(3).unwrap()).collect();
@@ -622,8 +787,30 @@ fn two_deployed_multipairs_keep_their_own_ribbons_after_selection_and_reopen() {
         app.execute(Command::AssembleMultipair);
     }
     app.sel = Selection::None;
-    app.ribbon_transition = None;
     assert_eq!(app.ribbons().count(), 2);
+    let ribbon = app.ribbons().last().unwrap();
+    let ribbon_ids: std::collections::BTreeSet<_> =
+        ribbon.branches.iter().map(|lane| lane.0).collect();
+    let center = (ribbon.start + ribbon.end) * 0.5;
+    app.finish_canvas_box(
+        Rect {
+            a: center - p(4., 4.),
+            b: center + p(4., 4.),
+        },
+        BoxSelection::Replace,
+    );
+    assert_eq!(app.selected_ids(), ribbon_ids);
+    app.sel = Selection::None;
+    let ribbon = app.ribbons().last().unwrap();
+    let camera = app.camera_for(View::Rear);
+    let lane = ribbon.branches[0].2;
+    let initial = ribbon.animated_lane_path(lane, camera, app.preferences.cable_slack, 0.);
+    let final_path = ribbon.animated_lane_path(lane, camera, app.preferences.cable_slack, 1.);
+    assert_eq!(initial[0], lane[0]);
+    assert_eq!(initial[cords::SAMPLES - 1], lane[3]);
+    assert_eq!(final_path[0], lane[0]);
+    assert_eq!(final_path[cords::SAMPLES - 1], lane[3]);
+    assert_ne!(initial[cords::SAMPLES / 2], final_path[cords::SAMPLES / 2]);
     assert!(app.rear_geometry().paths.is_empty());
     app.undo(false);
     assert_eq!(app.rear_geometry().paths.len(), 2);
@@ -635,4 +822,26 @@ fn two_deployed_multipairs_keep_their_own_ribbons_after_selection_and_reopen() {
     reopened.unfolded.remove(&units[0]);
     reopened.unfolded.remove(&units[1]);
     assert_eq!(reopened.ribbons().count(), 1);
+    let remaining: std::collections::BTreeSet<_> = reopened
+        .ribbons()
+        .next()
+        .unwrap()
+        .branches
+        .iter()
+        .map(|lane| lane.0)
+        .collect();
+    reopened.preferences.effects = false;
+    reopened.set_cables(remaining.clone(), false);
+    reopened.execute(Command::DissolveMultipair);
+    assert!(reopened.ribbon_transition.is_none());
+    assert_eq!(reopened.doc.multipairs().len(), 1);
+    reopened.undo(false);
+    assert_eq!(reopened.doc.multipairs().len(), 2);
+    reopened.set_cables(
+        std::collections::BTreeSet::from([*remaining.iter().next().unwrap()]),
+        false,
+    );
+    reopened.execute(Command::AssembleMultipair);
+    assert_eq!(reopened.doc.multipairs().len(), 2);
+    assert!(reopened.ribbon_transition.is_none());
 }

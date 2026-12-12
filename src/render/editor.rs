@@ -542,8 +542,7 @@ impl Surface<'_> {
                     .zip(anchors.get(route.to.as_str()))
                 {
                     let points =
-                        crate::app::cord_curve(from, source_direction, to, destination_direction)
-                            .map(point);
+                        crate::app::cord_curve(from, source_direction, to, destination_direction);
                     let ink = if routes.selected == Some(index) {
                         PICKED
                     } else if !route.enabled {
@@ -553,7 +552,13 @@ impl Surface<'_> {
                     } else {
                         TEAL
                     };
-                    self.line(&points, ink)?;
+                    self.canvas_cord(
+                        points,
+                        &camera,
+                        ink,
+                        routes.selected == Some(index),
+                        [true, true],
+                    )?;
                 }
             }
         }

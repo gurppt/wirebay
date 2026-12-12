@@ -1,16 +1,50 @@
-use super::{App, View};
+use super::{
+    cords::{viewport_bounds, CROSS_STUB},
+    App, View,
+};
 use crate::{
     document::{Cable, Document},
     instance::UnitId,
-    layout::{p, P, SCENE_BITMAP_VISIBLE, SCENE_TITLE_PIXEL},
+    layout::{p, Camera, P, SCENE_BITMAP_VISIBLE, SCENE_TITLE_PIXEL},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use wirebay::simulation::{Contact, Signal};
 
 pub type DevicePair = (UnitId, UnitId);
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RelationKey {
+    Rear(DevicePair),
+    Front(DevicePair),
+    Cross { rear: UnitId, front: UnitId },
+}
+
+impl RelationKey {
+    pub fn units(self) -> DevicePair {
+        match self {
+            Self::Rear(pair) | Self::Front(pair) => pair,
+            Self::Cross { rear, front } => (rear, front),
+        }
+    }
+
+    fn shows_on(self, face: View) -> bool {
+        matches!(
+            (self, face),
+            (Self::Rear(_), View::Rear) | (Self::Front(_), View::Front)
+        ) || matches!(self, Self::Cross { .. })
+    }
+}
+
+pub(crate) struct RelationBadge {
+    pub key: RelationKey,
+    pub start: P,
+    pub end: P,
+    pub anchor: P,
+    pub center: P,
+}
+
 pub struct RelationPicker {
-    pub pairs: Vec<DevicePair>,
+    pub pairs: Vec<RelationKey>,
     pub area: crate::layout::Viewport,
     pub selected: usize,
 }
@@ -46,17 +80,58 @@ pub fn groups(doc: &Document) -> BTreeMap<DevicePair, BTreeSet<u32>> {
         }
         let a = cable.a.unit;
         let neighbors = std::iter::once(cable.b.unit).chain(cable.third_end().map(|end| end.unit));
-        for b in neighbors.filter(|&b| b != a) {
+        for b in neighbors {
             groups.entry((a.min(b), a.max(b))).or_default().insert(id);
         }
     }
     groups
 }
 
+pub fn other_groups(doc: &Document) -> BTreeMap<RelationKey, BTreeSet<u32>> {
+    let mut groups = BTreeMap::<_, BTreeSet<_>>::new();
+    for (&id, cable) in &doc.cables {
+        let pair = (cable.a.unit, cable.b.unit);
+        let key = match (cable.a.is_front(), cable.b.is_front()) {
+            (false, false) => continue,
+            (true, true) => RelationKey::Front((pair.0.min(pair.1), pair.0.max(pair.1))),
+            (false, true) => RelationKey::Cross {
+                rear: pair.0,
+                front: pair.1,
+            },
+            (true, false) => RelationKey::Cross {
+                rear: pair.1,
+                front: pair.0,
+            },
+        };
+        groups.entry(key).or_default().insert(id);
+    }
+    groups
+}
+
 impl App {
+    pub fn relation_ids(&self, key: RelationKey) -> Option<&BTreeSet<u32>> {
+        match key {
+            RelationKey::Rear(pair) => self.rear_links.get(&pair),
+            _ => self.other_links.get(&key),
+        }
+    }
+
+    pub(crate) fn connection_unfolded(&self, (a, b): DevicePair) -> bool {
+        self.unfolded.contains(&a) || self.unfolded.contains(&b)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toggle_relation(&mut self, pair: DevicePair) {
+        self.toggle_relation_key(RelationKey::Rear(pair));
+    }
+
     /// Unfold both devices of a synthetic relation, or fold them back when
     /// both are already unfolded.
-    pub(crate) fn toggle_relation(&mut self, pair: DevicePair) {
+    fn toggle_relation_key(&mut self, key: RelationKey) {
+        let Some(count) = self.relation_ids(key).map(BTreeSet::len) else {
+            return;
+        };
+        let pair = key.units();
         let units = [pair.0, pair.1];
         let unfold = units.iter().any(|unit| !self.unfolded.contains(unit));
         for &unit in &units {
@@ -70,7 +145,7 @@ impl App {
             "{} / {} / {} câbles / {}",
             self.doc.alias(pair.0),
             self.doc.alias(pair.1),
-            self.rear_links[&pair].len(),
+            count,
             if unfold { "Déployés" } else { "Repliés" }
         );
     }
@@ -99,34 +174,51 @@ impl App {
     }
 
     pub(crate) fn rear_badges(&self) -> Vec<(DevicePair, P)> {
-        let area = self.camera_for(View::Rear).viewport;
-        let step = self.rear_badge_height() + 6;
+        self.relation_badges(View::Rear)
+            .into_iter()
+            .filter_map(|badge| match badge.key {
+                RelationKey::Rear(pair) => Some((pair, badge.center)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn relation_badges(&self, face: View) -> Vec<RelationBadge> {
+        self.relation_badges_for(face, self.camera_for(face))
+    }
+
+    pub(crate) fn relation_badges_for(&self, face: View, camera: &Camera) -> Vec<RelationBadge> {
+        let area = camera.viewport;
+        let bounds = viewport_bounds(camera);
+        let pixel = camera.zoom * SCENE_TITLE_PIXEL;
+        let step = Self::badge_height(pixel) + 6;
         let mut result = Vec::new();
-        for &pair in self.rear_links.keys() {
-            if self.unfolded.contains(&pair.0) || self.unfolded.contains(&pair.1) {
+        let rear = self.rear_links.keys().copied().map(RelationKey::Rear);
+        let others = self.other_links.keys().copied();
+        for key in rear.chain(others).filter(|key| key.shows_on(face)) {
+            if self.connection_unfolded(key.units()) {
                 continue;
             }
-            if self.folded_owner(pair.0).is_some() || self.folded_owner(pair.1).is_some() {
+            let Some((start, end)) = self.relation_line(key, face, camera) else {
                 continue;
-            }
+            };
+            let Some([visible_start, visible_end]) = bounds.clip_segment(start, end) else {
+                continue;
+            };
+            let center = (visible_start + visible_end) * 0.5;
+            let width = self.badge_width(key, pixel);
             let room = |candidate: P| {
                 area.contains(candidate)
-                    && result.iter().all(|(other, pos): &(DevicePair, P)| {
-                        let gap = self
-                            .rear_badge_width(pair)
-                            .max(self.rear_badge_width(*other));
-                        (pos.x - candidate.x).abs() >= f64::from(gap + 9)
-                            || (pos.y - candidate.y).abs() >= f64::from(step)
+                    && result.iter().all(|other: &RelationBadge| {
+                        let gap = width.max(self.badge_width(other.key, pixel));
+                        (other.center.x - candidate.x).abs() >= f64::from(gap + 9)
+                            || (other.center.y - candidate.y).abs() >= f64::from(step)
                     })
             };
-            let (_, _, center) = self.rear_line(pair);
-            if !area.contains(center) {
-                continue;
-            }
             let point = std::iter::once(center)
                 .chain((1..=3).flat_map(|i| {
                     let dy = f64::from(i * step);
-                    let dx = f64::from(self.rear_badge_width(pair) + 10);
+                    let dx = f64::from(width + 10);
                     [
                         center + p(0., dy),
                         center - p(0., dy),
@@ -136,23 +228,33 @@ impl App {
                 }))
                 .find(|&at| room(at))
                 .unwrap_or(center);
-            result.push((pair, point));
+            result.push(RelationBadge {
+                key,
+                start,
+                end,
+                anchor: center,
+                center: point,
+            });
         }
         result
     }
 
-    pub(crate) fn rear_badge_width(&self, pair: DevicePair) -> i32 {
-        let pixel = self.camera_for(View::Rear).zoom * SCENE_TITLE_PIXEL;
+    fn badge_width(&self, key: RelationKey, pixel: f64) -> i32 {
         if pixel < SCENE_BITMAP_VISIBLE {
             5
         } else {
-            let chars = self.rear_links[&pair].len().max(1).ilog10() + 2;
+            let chars = self.relation_ids(key).unwrap().len().max(1).ilog10() + 2;
+            let chars = chars
+                + if matches!(key, RelationKey::Cross { .. }) {
+                    3
+                } else {
+                    0
+                };
             ((5. * f64::from(chars) + 4.) * pixel).ceil() as i32
         }
     }
 
-    pub(crate) fn rear_badge_height(&self) -> i32 {
-        let pixel = self.camera_for(View::Rear).zoom * SCENE_TITLE_PIXEL;
+    fn badge_height(pixel: f64) -> i32 {
         if pixel < SCENE_BITMAP_VISIBLE {
             5
         } else {
@@ -160,8 +262,9 @@ impl App {
         }
     }
 
-    pub(crate) fn rear_cable_signal(&self, pair: DevicePair, cable: &Cable) -> Option<&Signal> {
+    pub(crate) fn relation_cable_signal(&self, key: RelationKey, cable: &Cable) -> Option<&Signal> {
         let simulation = self.signal.as_ref()?;
+        let pair = key.units();
         let joins = |unit: UnitId| (cable.a.unit.min(unit), cable.a.unit.max(unit)) == pair;
         if let Some(insert) = &cable.insert_y {
             [
@@ -189,9 +292,61 @@ impl App {
         }
     }
 
-    pub fn rear_line(&self, pair: DevicePair) -> (P, P, P) {
-        let a = &self.layout.blocks[&pair.0];
-        let b = &self.layout.blocks[&pair.1];
+    pub(crate) fn relation_signal(&self, key: RelationKey) -> Option<&Signal> {
+        self.signal.as_ref()?;
+        self.relation_ids(key)?
+            .iter()
+            .filter_map(|id| self.relation_cable_signal(key, &self.doc.cables[id]))
+            .max_by_key(|s| (s.conflict, s.confirmed.len(), s.possible.len()))
+    }
+
+    pub(crate) fn rear_line(&self, pair: DevicePair) -> (P, P, P) {
+        let camera = self.camera_for(View::Rear);
+        let (start, end) = self
+            .relation_line(RelationKey::Rear(pair), View::Rear, camera)
+            .unwrap_or((p(0., 0.), p(0., 0.)));
+        (start, end, (start + end) * 0.5)
+    }
+
+    pub(crate) fn rear_cable_signal(&self, pair: DevicePair, cable: &Cable) -> Option<&Signal> {
+        self.relation_cable_signal(RelationKey::Rear(pair), cable)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relation_badge_width(&self, key: RelationKey, face: View) -> i32 {
+        self.badge_width(key, self.camera_for(face).zoom * SCENE_TITLE_PIXEL)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rear_badge_width(&self, pair: DevicePair) -> i32 {
+        self.relation_badge_width(RelationKey::Rear(pair), View::Rear)
+    }
+
+    fn relation_line(&self, key: RelationKey, face: View, camera: &Camera) -> Option<(P, P)> {
+        let layout = self.layout_for(face);
+        let pair = key.units();
+        if matches!(key, RelationKey::Cross { .. }) || pair.0 == pair.1 {
+            let id = self.relation_ids(key)?.first()?;
+            let cable = &self.doc.cables[id];
+            let local = if cable.a.is_front() == (face == View::Front) {
+                &cable.a
+            } else {
+                &cable.b
+            };
+            if self.hidden_in(local.unit, face) {
+                return None;
+            }
+            let (start, direction) = layout.terminal(local);
+            return Some((
+                camera.screen(start),
+                camera.screen(start + direction * CROSS_STUB),
+            ));
+        }
+        if self.hidden_in(pair.0, face) || self.hidden_in(pair.1, face) {
+            return None;
+        }
+        let a = layout.blocks.get(&pair.0)?;
+        let b = layout.blocks.get(&pair.1)?;
         let (ax, bx) = if a.pos.x + a.size.x <= b.pos.x {
             (a.size.x, 0.)
         } else if b.pos.x + b.size.x <= a.pos.x {
@@ -199,44 +354,51 @@ impl App {
         } else {
             (a.size.x / 2., b.size.x / 2.)
         };
-        let camera = self.camera_for(View::Rear);
         let start = camera.screen(a.pos + p(ax, a.size.y / 2.));
         let end = camera.screen(b.pos + p(bx, b.size.y / 2.));
-        (
-            start,
-            end,
-            p((start.x + end.x) / 2., (start.y + end.y) / 2.),
-        )
+        Some((start, end))
     }
 
-    pub(super) fn rear_hit_in(&self, screen: P, face: View) -> Option<DevicePair> {
-        self.rear_badge_candidates(screen, face).first().copied()
+    pub(super) fn relation_hit_in(&self, screen: P, face: View) -> Option<RelationKey> {
+        self.relation_badge_candidates(screen, face)
+            .first()
+            .copied()
     }
 
-    fn rear_badge_candidates(&self, screen: P, face: View) -> Vec<DevicePair> {
-        if face != View::Rear {
+    fn relation_badge_candidates(&self, screen: P, face: View) -> Vec<RelationKey> {
+        let camera = self.camera_at(screen, face);
+        if !camera.viewport.contains(screen) {
             return Vec::new();
         }
+        let pixel = camera.zoom * SCENE_TITLE_PIXEL;
         let mut candidates: Vec<_> = self
-            .rear_badges()
+            .relation_badges_for(face, camera)
             .into_iter()
-            .filter(|(key, center)| {
-                (screen.x - center.x).abs() <= f64::from(self.rear_badge_width(*key)) / 2. + 4.
-                    && (screen.y - center.y).abs() <= f64::from(self.rear_badge_height()) / 2. + 3.
+            .filter(|badge| {
+                (screen.x - badge.center.x).abs()
+                    <= f64::from(self.badge_width(badge.key, pixel)) / 2. + 4.
+                    && (screen.y - badge.center.y).abs()
+                        <= f64::from(Self::badge_height(pixel)) / 2. + 3.
             })
-            .map(|(key, center)| (key, (screen.x - center.x).hypot(screen.y - center.y)))
+            .map(|badge| {
+                (
+                    badge.key,
+                    (screen.x - badge.center.x).hypot(screen.y - badge.center.y),
+                )
+            })
             .collect();
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
         candidates.into_iter().map(|(pair, _)| pair).collect()
     }
 
-    pub(super) fn click_relation(&mut self, screen: P, fallback: DevicePair) {
-        let pairs = self.rear_badge_candidates(screen, View::Rear);
+    pub(super) fn click_relation(&mut self, screen: P, fallback: RelationKey) {
+        let face = self.view_at(screen).unwrap_or(self.view);
+        let pairs = self.relation_badge_candidates(screen, face);
         if pairs.len() <= 1 {
-            self.toggle_relation(fallback);
+            self.toggle_relation_key(fallback);
             return;
         }
-        let viewport = self.camera_for(View::Rear).viewport;
+        let viewport = self.camera_at(screen, face).viewport;
         let width = viewport.width.clamp(1, 268);
         let height =
             (24 + pairs.len() as i32 * RelationPicker::ROW as i32).min(viewport.height.max(1));
@@ -268,7 +430,7 @@ impl App {
                 .pairs
                 .get(picker.first() + row as usize / RelationPicker::ROW)
             {
-                self.toggle_relation(pair);
+                self.toggle_relation_key(pair);
             }
         }
     }
@@ -280,7 +442,7 @@ impl App {
             crate::commands::ENTER => {
                 let pair = picker.pairs[picker.selected];
                 self.relation_picker = None;
-                self.toggle_relation(pair);
+                self.toggle_relation_key(pair);
             }
             0xff52 | 0xff54 => {
                 picker.selected = picker
@@ -319,6 +481,34 @@ mod tests {
         app.toggle_relation((a, b));
         assert!(!app.unfolded.contains(&a) && !app.unfolded.contains(&b));
         assert_eq!(app.rear_badges().len(), 1);
+    }
+
+    #[test]
+    fn front_and_cross_relations_are_presentation_only_and_selectable() {
+        let mut doc = Document::empty();
+        let a = doc.install_patchbay(4).unwrap();
+        let b = doc.install_patchbay(4).unwrap();
+        let front_id = doc
+            .connect(End::new(a, "front-top-1"), End::new(b, "front-bottom-1"))
+            .unwrap();
+        let cross_id = doc
+            .connect(End::new(a, "rear-top-2"), End::new(a, "front-bottom-2"))
+            .unwrap();
+        let before = doc.cables.clone();
+        let mut app = App::with_document(1024, 600, doc);
+        let front = RelationKey::Front((a.min(b), a.max(b)));
+        let cross = RelationKey::Cross { rear: a, front: a };
+        assert!(app.relation_ids(front).unwrap().contains(&front_id));
+        assert!(app.relation_ids(cross).unwrap().contains(&cross_id));
+        assert_eq!(app.front_paths().count(), 0);
+        assert_eq!(app.cross_paths(View::Rear).count(), 0);
+        app.toggle_relation_key(front);
+        assert_eq!(app.front_paths().count(), 1);
+        assert_eq!(app.cross_paths(View::Rear).count(), 1);
+        app.toggle_relation_key(front);
+        assert_eq!(app.front_paths().count(), 0);
+        assert_eq!(app.cross_paths(View::Rear).count(), 0);
+        assert_eq!(app.doc.cables, before);
     }
 
     #[test]

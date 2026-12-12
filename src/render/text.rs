@@ -41,12 +41,21 @@ impl BitmapFont {
         }
     }
 
-    pub(super) fn small_runs(text: &str, count: usize, mut run: impl FnMut(usize, usize, usize)) {
-        let font = include_bytes!("../../gfx/font/5x7.bin");
+    pub(super) fn scene_glyph_runs(
+        text: &str,
+        count: usize,
+        detail: bool,
+        mut run: impl FnMut(usize, usize, usize),
+    ) {
+        let (font, width, height): (&[u8], _, _) = if detail {
+            (include_bytes!("../../gfx/font/6x12.bin"), 6, 12)
+        } else {
+            (include_bytes!("../../gfx/font/5x7.bin"), 5, 7)
+        };
         for (index, ch) in text.chars().take(count).enumerate() {
-            let start = Self::bitmap_code(ch) * 7;
-            for (row, &bits) in font[start..start + 7].iter().enumerate() {
-                Self::row_runs(bits, |x, len| run(index * 5 + x, row, len));
+            let start = Self::bitmap_code(ch) * height;
+            for (row, &bits) in font[start..start + height].iter().enumerate() {
+                Self::row_runs(bits, |x, len| run(index * width + x, row, len));
             }
         }
     }

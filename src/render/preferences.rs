@@ -76,9 +76,37 @@ impl Surface<'_> {
                 tr("ui.update_weekly", "Vérifier au démarrage (7 j)")
             ),
         )?;
+        let slack = PreferencesDialog::cable_slack_slider(b);
+        let value = i32::from(d.draft.cable_slack);
         self.text_fit(
             x + 9,
-            y + 218,
+            slack.y + 12,
+            slack.x - x - 15,
+            MUTED,
+            &tr("ui.cable_slack", "Mou des câbles"),
+        )?;
+        if d.field == PreferencesDialog::SLACK_FIELD {
+            self.rim(
+                Viewport {
+                    x: slack.x - 3,
+                    width: slack.width + 6,
+                    ..slack
+                },
+                ACTIVE,
+            )?;
+        }
+        self.rect(slack.x, slack.y + 5, slack.width, 6, PANEL)?;
+        let marker = slack.x + ((slack.width - 1) * value + 50) / 100;
+        self.rect(marker - 2, slack.y + 1, 5, 14, TEAL)?;
+        self.text(
+            slack.right() + 8,
+            slack.y + 12,
+            MUTED,
+            &format!("{value} %"),
+        )?;
+        self.text_fit(
+            x + 9,
+            y + 241,
             b.width - 18,
             if d.error.is_empty() && a.theme_issue.is_none() {
                 MUTED
@@ -86,9 +114,9 @@ impl Surface<'_> {
                 AMBER
             },
             if d.error.is_empty() {
-                a.theme_issue.as_deref().unwrap_or(
-                    "Tab : champ   /   Cliquer sur R, V, B ou saisir le code hexadécimal",
-                )
+                a.theme_issue
+                    .as_deref()
+                    .unwrap_or("Tab : champ   /   Mou : flèches   /   Palette : RGB ou hexadécimal")
             } else {
                 &d.error
             },
@@ -98,8 +126,8 @@ impl Surface<'_> {
             (x + 125, tr("ui.reset", "Réinitialiser"), PANEL),
             (b.right() - 112, tr("ui.apply", "Appliquer"), TEAL_DARK),
         ] {
-            self.rect(at, y + 232, 104, 24, fill)?;
-            self.text(at + 6, y + 248, WHITE, &label)?;
+            self.rect(at, y + 255, 104, 24, fill)?;
+            self.text(at + 6, y + 271, WHITE, &label)?;
         }
         let theme = PreferencesDialog::theme_button(b);
         self.rect(theme.x, theme.y, theme.width, theme.height, PANEL)?;

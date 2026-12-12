@@ -99,17 +99,15 @@ impl Surface<'_> {
             return Ok(());
         }
         let centered_text = |area: Viewport, top, bottom, ink, text: &str| {
-            self.scene_text(
+            self.scene_detail(
                 Viewport {
                     y: top,
                     height: bottom - top,
                     ..area
                 },
-                camera.viewport,
-                z * super::scene_text::DETAIL_PIXEL,
+                camera,
                 ink,
                 text,
-                true,
             )
         };
 
@@ -137,7 +135,7 @@ impl Surface<'_> {
             let (left_edge, right_edge) = block.pair_span(column);
             let left = x(left_edge + 1.);
             let top = y(pin.offset.y - 24.);
-            let bottom = y(pin.offset.y + if block.single_row { 26. } else { 19. });
+            let bottom = y(pin.offset.y + if block.single_row { 26. } else { 20. });
             let cell = Viewport {
                 x: left,
                 y: top,
@@ -180,14 +178,14 @@ impl Surface<'_> {
                     },
                 )
             });
-            let text_top = y(pin.offset.y + 10.);
-            let text_bottom = cell.bottom() - 1;
+            let text_top = y(pin.offset.y + 8.);
+            let text_bottom = cell.bottom();
             let name = if role.is_empty() { group } else { role };
             let group_top = (text_top + text_bottom) / 2;
             if !role.is_empty()
                 && !group.is_empty()
                 && f64::from((text_bottom - group_top).min(group_top - text_top))
-                    >= super::scene_text::CELL_HEIGHT * z
+                    >= super::scene_text::DETAIL_HEIGHT * z
             {
                 centered_text(cell, text_top, group_top, WHITE, role)?;
                 centered_text(cell, group_top, text_bottom, MUTED, group)?;

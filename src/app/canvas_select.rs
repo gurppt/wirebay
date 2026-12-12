@@ -1,6 +1,6 @@
-use super::{rear::segment_distance, App, Selection, View};
+use super::{cords::viewport_bounds, rear::segment_distance, App, Selection, View};
 use crate::{document::End, instance::UnitId, layout::P, selection::Rect};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(crate) enum BoxSelection {
@@ -96,67 +96,68 @@ impl App {
     }
 
     pub(super) fn cable_hit_in(&self, screen: P, face: View) -> Option<u32> {
-        let distance = |line: &[P]| {
-            line.windows(2)
-                .map(|p| segment_distance(screen, p[0], p[1]))
-                .min_by(f64::total_cmp)
-                .unwrap_or(f64::INFINITY)
-        };
-        let best = |choices: &mut dyn Iterator<Item = (u32, f64)>| {
-            choices
-                .filter(|(_, d)| *d <= 5.)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-        };
-        let detailed = if face == View::Rear {
-            best(
-                &mut self
-                    .rear_geometry_at(screen)
-                    .paths
-                    .iter()
-                    .map(|path| (path.id, path.distance(screen))),
-            )
-        } else {
-            best(
-                &mut self
-                    .front_paths()
-                    .map(|path| (path.id, distance(&path.points))),
-            )
-        };
-        self.cross_paths(face)
-            .map(|path| (path.id, distance(&path.points)))
-            .filter(|(_, d)| *d <= 5.)
-            .chain(detailed)
+        self.cable_distances(screen, face)
+            .into_iter()
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
     }
 
-    pub(super) fn cycle_rear_cable_at(&self, at: P, closest: u32) -> u32 {
+    fn cable_distances(&self, screen: P, face: View) -> BTreeMap<u32, f64> {
+        let camera = self.camera_at(screen, face);
+        let mut hits = BTreeMap::<u32, f64>::new();
+        if !camera.viewport.contains(screen) {
+            return hits;
+        }
+        let distance = |line: &[P]| {
+            line.windows(2)
+                .map(|points| segment_distance(screen, points[0], points[1]))
+                .min_by(f64::total_cmp)
+                .unwrap_or(f64::INFINITY)
+        };
+        let mut record = |id, d| {
+            if d <= 5. {
+                hits.entry(id)
+                    .and_modify(|prior| *prior = prior.min(d))
+                    .or_insert(d);
+            }
+        };
+        if face == View::Rear {
+            for path in &self.rear_geometry_at(screen).paths {
+                record(path.id, path.distance(screen));
+            }
+        } else {
+            for path in self.front_paths_for(camera) {
+                record(path.id, distance(&path.points));
+            }
+        }
+        for path in self.cross_paths_for(face, camera) {
+            record(path.id, distance(&path.points));
+        }
+        hits
+    }
+
+    pub(super) fn cycle_cable_at(&self, at: P, face: View, closest: u32) -> u32 {
         let Selection::Cable(selected) = self.sel else {
             return closest;
         };
-        let geometry = self.rear_geometry_at(at);
-        let distance = |path: &super::rear_geometry::RearTrace| path.distance(at);
-        let limit = geometry
-            .paths
-            .iter()
-            .filter(|path| path.id == closest)
-            .map(distance)
-            .reduce(f64::min)
-            .unwrap_or(0.)
-            + 1.;
-        let hits = || {
-            geometry
-                .paths
-                .iter()
-                .filter(|path| distance(path) <= limit.min(5.))
+        let distances = self.cable_distances(at, face);
+        let Some(&nearest) = distances.get(&closest) else {
+            return closest;
         };
-        if !hits().any(|path| path.id == selected) {
+        let limit = nearest + 1.;
+        if !distances.get(&selected).is_some_and(|&d| d <= limit) {
             return closest;
         }
+        let hits = || {
+            distances
+                .iter()
+                .filter(|(_, d)| **d <= limit)
+                .map(|(&id, _)| id)
+        };
         hits()
-            .find(|path| path.id > selected)
+            .find(|&id| id > selected)
             .or_else(|| hits().next())
-            .map_or(closest, |path| path.id)
+            .unwrap_or(closest)
     }
 
     pub(crate) fn finish_canvas_box(&mut self, screen: Rect, mode: BoxSelection) {
@@ -207,9 +208,11 @@ impl App {
             self.set_ports(mode.combine(previous, pins).into_iter().collect());
             return;
         }
+        let bounds = viewport_bounds(&camera);
         let crosses = |path: &[P]| {
             path.windows(2)
-                .any(|line| screen.intersects_segment(line[0], line[1]))
+                .filter_map(|line| bounds.clip_segment(line[0], line[1]))
+                .any(|[a, b]| screen.intersects_segment(a, b))
         };
         let mut cables: BTreeSet<_> = if self.view == View::Rear {
             self.rear_geometry_for_active_pane()
@@ -219,13 +222,26 @@ impl App {
                 .map(|path| path.id)
                 .collect()
         } else {
-            self.front_paths()
+            self.front_paths_for(&camera)
                 .filter(|path| crosses(&path.points))
                 .map(|path| path.id)
                 .collect()
         };
+        if self.view == View::Rear {
+            for ribbon in self.ribbons_for_camera(&camera) {
+                if crosses(&[ribbon.start, ribbon.end]) {
+                    cables.extend(ribbon.branches.iter().map(|lane| lane.0));
+                } else {
+                    for (id, _, left, right) in ribbon.fanouts() {
+                        if crosses(&left) || crosses(&right) {
+                            cables.insert(id);
+                        }
+                    }
+                }
+            }
+        }
         cables.extend(
-            self.cross_paths(self.view)
+            self.cross_paths_for(self.view, &camera)
                 .filter(|path| crosses(&path.points))
                 .map(|path| path.id),
         );

@@ -5,7 +5,8 @@ use x11rb::protocol::xproto::{ConnectionExt, Rectangle};
 
 pub(super) use crate::layout::{
     SCENE_BITMAP_VISIBLE as MIN_PIXEL, SCENE_CELL_HEIGHT as CELL_HEIGHT,
-    SCENE_CELL_WIDTH as CELL_WIDTH, SCENE_TITLE_PIXEL as TITLE_PIXEL,
+    SCENE_CELL_WIDTH as CELL_WIDTH, SCENE_DETAIL_HEIGHT as DETAIL_HEIGHT,
+    SCENE_DETAIL_WIDTH as DETAIL_WIDTH, SCENE_TITLE_PIXEL as TITLE_PIXEL,
 };
 pub(super) const DETAIL_PIXEL: f64 = 1.;
 
@@ -62,7 +63,44 @@ impl Surface<'_> {
         text: &str,
         centered: bool,
     ) -> Result<()> {
-        let height = CELL_HEIGHT * pixel;
+        self.scene_bitmap(area, clip, pixel, ink, text, centered, false)
+    }
+
+    pub(super) fn scene_detail(
+        &self,
+        area: Viewport,
+        camera: &crate::layout::Camera,
+        ink: u32,
+        text: &str,
+    ) -> Result<()> {
+        self.scene_bitmap(
+            area,
+            camera.viewport,
+            camera.zoom * DETAIL_PIXEL,
+            ink,
+            text,
+            true,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene_bitmap(
+        &self,
+        area: Viewport,
+        clip: Viewport,
+        pixel: f64,
+        ink: u32,
+        text: &str,
+        centered: bool,
+        detail: bool,
+    ) -> Result<()> {
+        let (cell_width, cell_height) = if detail {
+            (DETAIL_WIDTH, DETAIL_HEIGHT)
+        } else {
+            (CELL_WIDTH, CELL_HEIGHT)
+        };
+        let height = cell_height * pixel;
         if pixel < MIN_PIXEL
             || height > f64::from(area.height)
             || area.right() <= clip.x
@@ -72,7 +110,7 @@ impl Surface<'_> {
         {
             return Ok(());
         }
-        let advance = CELL_WIDTH * pixel;
+        let advance = cell_width * pixel;
         let max_cells = (f64::from(area.width) / advance).floor() as usize;
         let cells = text.chars().take(max_cells.min(250)).count();
         if cells == 0 {
@@ -88,7 +126,7 @@ impl Surface<'_> {
         let top = f64::from(area.y) + (f64::from(area.height) - height) / 2.;
         let mut batch = self.scene_runs.borrow_mut();
         batch.clear();
-        BitmapFont::small_runs(text, cells, |x, y, len| {
+        BitmapFont::scene_glyph_runs(text, cells, detail, |x, y, len| {
             let projected = |x: usize, y: usize| p(left + x as f64 * pixel, top + y as f64 * pixel);
             let start = projected(x, y);
             let end = projected(x + len, y + 1);

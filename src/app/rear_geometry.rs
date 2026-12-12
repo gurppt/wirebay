@@ -72,10 +72,11 @@ impl App {
                 coord.to_bits().hash(&mut hash);
             }
         }
+        self.preferences.cable_slack.hash(&mut hash);
         self.ribbon_transition
             .as_ref()
-            .filter(|transition| transition.releasing)
-            .map(|transition| transition.id)
+            .filter(|t| t.releasing)
+            .map(|t| t.id)
             .hash(&mut hash);
         [area.x, area.y, area.width, area.height].hash(&mut hash);
         [camera.origin.x, camera.origin.y, camera.zoom]
@@ -97,7 +98,7 @@ impl App {
             b: p(area.right().into(), area.bottom().into()),
         };
         let covered: BTreeSet<_> = self
-            .ribbons()
+            .ribbons_for_camera(camera)
             .flat_map(|ribbon| ribbon.branches.into_iter().map(|(id, _, _)| id))
             .collect();
         let mut paths = Vec::new();
@@ -121,7 +122,8 @@ impl App {
                     }
                     let (a, out) = self.layout.terminal(&cable.a);
                     let (b, into) = self.layout.terminal(to);
-                    let points = cords::curve(camera.screen(a), out, camera.screen(b), into);
+                    let points = cords::cord_world(a, out, b, into, self.preferences.cable_slack)
+                        .map(|at| camera.screen(at));
                     if points
                         .windows(2)
                         .any(|line| bounds.intersects_segment(line[0], line[1]))

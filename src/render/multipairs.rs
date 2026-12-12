@@ -1,5 +1,5 @@
 use super::{
-    p, App, Hit, Result, Surface, View, AMBER, BG, DARK, MUTED, PANEL, PICKED, RIM, SELECTED, TEAL,
+    App, Hit, Result, Surface, View, AMBER, BG, DARK, MUTED, PANEL, PICKED, RIM, SELECTED, TEAL,
     WHITE,
 };
 use crate::app::{MultPanel, TablePanel, MULTIPAIR_ACTIONS, MULTIPAIR_WIDTH};
@@ -175,7 +175,7 @@ impl Surface<'_> {
 
     pub(super) fn multipair_fanout(&self, a: &App) -> Result<()> {
         let mut marker_budget = 32;
-        for ribbon in a.ribbons() {
+        for ribbon in a.ribbons_for_camera(a.camera_for(View::Rear)) {
             self.multipair_ribbon(a, &ribbon, &mut marker_budget)?;
         }
         Ok(())
@@ -187,41 +187,47 @@ impl Surface<'_> {
         ribbon: &crate::app::Ribbon,
         marker_budget: &mut usize,
     ) -> Result<()> {
-        let selected = a.hover == Some(Hit::Ribbon(ribbon.id));
-        let color = if selected {
-            PICKED
-        } else {
-            ribbon
-                .color
-                .map_or(TEAL, |n| a.device_palette()[[0, 3, 2, 1][n]])
-        };
+        let selected = a
+            .selected_multipair()
+            .is_some_and(|(id, _)| id == ribbon.id)
+            || a.hover == Some(Hit::Ribbon(ribbon.id))
+            || ribbon
+                .branches
+                .iter()
+                .any(|lane| a.hover == Some(Hit::Cable(lane.0)));
+        let color = ribbon
+            .color
+            .map_or(TEAL, |n| a.device_palette()[[0, 3, 2, 1][n]]);
         let (start, end) = (ribbon.start, ribbon.end);
         let camera = a.camera_for(View::Rear);
         let viewport = camera.viewport;
-        let horizontal = (end.x - start.x).abs() >= (end.y - start.y).abs();
         let phase = a
             .ribbon_transition
             .as_ref()
             .filter(|t| t.id == ribbon.id)
             .map_or(1., |t| t.progress());
-        for (_, _, [a, exit_a, exit_b, b]) in &ribbon.branches {
-            let plain_a = *exit_a + (*exit_b - *exit_a) * 0.3;
-            let plain_b = *exit_a + (*exit_b - *exit_a) * 0.7;
-            let join_a = plain_a + (start - plain_a) * phase;
-            let join_b = plain_b + (end - plain_b) * phase;
-            self.canvas_line([*a, *exit_a, join_a], viewport, color, 0)?;
-            if phase < 1. {
-                self.canvas_line([join_a, join_b], viewport, color, 0)?;
+        if phase < 1. {
+            for &(id, _, lane) in &ribbon.branches {
+                let ink = self.cord_ink(
+                    super::cable_color(a, &a.doc.cables[&id]),
+                    a.selected_multipair().is_some() && !selected,
+                );
+                let path =
+                    ribbon.animated_lane_path(lane, camera, a.preferences.cable_slack, phase);
+                self.canvas_cord(path, camera, ink, selected, [true, true])?;
             }
-            self.canvas_line([join_b, *exit_b, *b], viewport, color, 0)?;
-        }
-        if phase < 0.6 {
             return Ok(());
         }
-        let side = if horizontal { p(0., 1.) } else { p(1., 0.) };
-        for offset in [p(0., 0.), side, side * -1.] {
-            self.canvas_line([start + offset, end + offset], viewport, color, 0)?;
+        for (id, _, left, right) in ribbon.fanouts() {
+            let ink = self.cord_ink(
+                super::cable_color(a, &a.doc.cables[&id]),
+                a.selected_multipair().is_some() && !selected,
+            );
+            self.canvas_cord(left, camera, ink, selected, [true, false])?;
+            self.canvas_cord(right, camera, ink, selected, [false, true])?;
         }
+        let trunk_width = crate::app::Ribbon::trunk_width(camera.zoom, selected);
+        self.physical_stroke([start, end], camera, color, trunk_width, selected)?;
         if let Some(simulation) = &a.signal {
             for &(id, reversed, [from, exit_a, exit_b, to]) in &ribbon.branches {
                 if *marker_budget == 0 {
@@ -249,6 +255,11 @@ impl Surface<'_> {
             ribbon.branches.len(),
             ribbon.capacity
         );
-        self.scene_label((start + end) * 0.5, camera, color, &label)
+        self.scene_label(
+            (start + end) * 0.5,
+            camera,
+            if selected { PICKED } else { color },
+            &label,
+        )
     }
 }

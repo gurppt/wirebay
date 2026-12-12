@@ -33,7 +33,7 @@ pub use table_panel::TablePanel;
 mod rear;
 pub use connect_to::ConnectTo;
 pub use patchbay::{BayDialog, BayPanel, BayTab, BAY_FIELDS};
-pub use rear::{DevicePair, RelationPicker};
+pub use rear::{DevicePair, RelationKey, RelationPicker};
 #[cfg(test)]
 mod instance_tests;
 mod shortcuts;
@@ -153,7 +153,7 @@ pub enum Hit {
     Pin(End),
     Unit(UnitId),
     Mode(UnitId, usize),
-    Relation(DevicePair),
+    Relation(rear::RelationKey),
     Cable(u32),
     Ribbon(u32),
 }
@@ -172,7 +172,7 @@ pub enum Drag {
         area: Viewport,
         field: TextField,
     },
-    PreferenceColor(usize),
+    PreferenceSlider(preferences::PreferenceSlider),
     FileChoice(LeaveChoice),
     MatrixBox {
         start: (usize, usize),
@@ -301,6 +301,7 @@ pub struct App {
     /// Devices whose individual rear connections are unfolded.
     pub unfolded: BTreeSet<UnitId>,
     pub rear_links: std::collections::BTreeMap<DevicePair, BTreeSet<u32>>,
+    pub other_links: std::collections::BTreeMap<rear::RelationKey, BTreeSet<u32>>,
     pub context_menu: Option<ModuleMenu>,
     pub cable_context: Option<P>,
     pub module_colors: std::collections::BTreeMap<UnitId, usize>,
@@ -314,6 +315,7 @@ impl App {
         let front_layout = layout.front(&doc);
         let viewport = Viewport::studio(width, height);
         let rear_links = rear::groups(&doc);
+        let other_links = rear::other_groups(&doc);
         let mut a = Self {
             frames: Default::default(),
             rack_bounds: Default::default(),
@@ -376,6 +378,7 @@ impl App {
             label_editor: None,
             files: files::Files::default(),
             rear_links,
+            other_links,
             relation_picker: None,
             routes: Default::default(),
             rear_geometry_cache: Default::default(),
@@ -1083,10 +1086,11 @@ impl App {
     pub(crate) fn update_rear_links(&mut self) {
         self.invalidate_rear_paths();
         self.rear_links = rear::groups(&self.doc);
+        self.other_links = rear::other_groups(&self.doc);
         self.unfolded
             .retain(|unit| self.doc.instance(*unit).is_some());
         self.refresh_signal();
-        if matches!(self.hover, Some(Hit::Relation(pair)) if !self.rear_links.contains_key(&pair)) {
+        if matches!(self.hover, Some(Hit::Relation(pair)) if self.relation_ids(pair).is_none()) {
             self.hover = None;
         }
     }
@@ -1523,7 +1527,10 @@ impl App {
                     }
                     Some(Hit::Ribbon(id)) => self.focus_multipair(id),
                     Some(Hit::Relation(pair)) if self.selected_ids().is_empty() => {
-                        self.set_cables(self.rear_links[&pair].clone(), false);
+                        self.set_cables(
+                            self.relation_ids(pair).cloned().unwrap_or_default(),
+                            false,
+                        );
                     }
                     _ => (),
                 }
@@ -1584,7 +1591,9 @@ impl App {
                 Some(Hit::Unit(unit)) => self.toggle_unit(unit),
                 Some(Hit::Pin(end)) => self.toggle_port(end),
                 Some(Hit::Cable(id)) => self.set_cables(BTreeSet::from([id]), true),
-                Some(Hit::Relation(pair)) => self.set_cables(self.rear_links[&pair].clone(), true),
+                Some(Hit::Relation(pair)) => {
+                    self.set_cables(self.relation_ids(pair).cloned().unwrap_or_default(), true)
+                }
                 _ => {
                     self.drag = Some(Drag::Box {
                         rect: Rect { a: s, b: s },
@@ -1668,11 +1677,7 @@ impl App {
             Some(Hit::Mode(unit, pair)) => self.cycle_normal_mode(unit, pair),
             Some(Hit::Relation(pair)) => self.click_relation(s, pair),
             Some(Hit::Cable(id)) => {
-                let id = if self.view == View::Rear {
-                    self.cycle_rear_cable_at(s, id)
-                } else {
-                    id
-                };
+                let id = self.cycle_cable_at(s, self.view_at(s).unwrap_or(self.view), id);
                 self.select_cable(id);
             }
             Some(Hit::Ribbon(id)) => self.focus_multipair(id),
@@ -1705,13 +1710,11 @@ impl App {
             return Some(Hit::Pin(end));
         }
         if face == View::Rear {
-            for ribbon in self.ribbons() {
-                if rear::segment_distance(s, ribbon.start, ribbon.end) <= 8. {
-                    return Some(Hit::Ribbon(ribbon.id));
-                }
+            if let Some(hit) = self.multipair_hit(s, camera) {
+                return Some(hit);
             }
         }
-        if let Some(pair) = self.rear_hit_in(s, face) {
+        if let Some(pair) = self.relation_hit_in(s, face) {
             return Some(Hit::Relation(pair));
         }
         if let Some(id) = self.cable_hit_in(s, face) {
@@ -1733,8 +1736,8 @@ impl App {
         if let Some(Drag::Text { area, field }) = self.drag {
             return self.select_text_at(field, area, s, true);
         }
-        if let Some(Drag::PreferenceColor(channel)) = self.drag {
-            return self.preference_color_motion(channel, s);
+        if let Some(Drag::PreferenceSlider(slider)) = self.drag {
+            return self.preference_slider_motion(slider, s);
         }
         if let Some(previous) = self.source_picker {
             if let Some(row) = self.source_at(s).filter(|&row| row != previous) {
@@ -1816,7 +1819,7 @@ impl App {
             Some(
                 Drag::Plug { .. }
                 | Drag::Text { .. }
-                | Drag::PreferenceColor(_)
+                | Drag::PreferenceSlider(_)
                 | Drag::FileChoice(_),
             ) => {
                 unreachable!()
@@ -2095,6 +2098,12 @@ mod tests {
         let id = app.doc.attached(&rear).unwrap();
         assert_eq!(app.doc.attached(&front), Some(id));
         assert!(app.doc.cables[&id].is_cross_face());
+        assert_eq!(
+            app.cross_paths(View::Rear).count(),
+            0,
+            "relation initially folded"
+        );
+        app.unfolded.insert(bay);
         assert_eq!(app.cross_paths(View::Rear).count(), 1);
         assert_eq!(app.cross_paths(View::Front).count(), 1);
 
@@ -2239,7 +2248,7 @@ mod tests {
         assert_eq!(total, 116);
         let (&pair, ids) = a.rear_links.first_key_value().unwrap();
         a.sel = Selection::Group(ids.clone());
-        a.hover = Some(Hit::Relation(pair));
+        a.hover = Some(Hit::Relation(RelationKey::Rear(pair)));
         a.delete();
         assert!(!a.rear_links.contains_key(&pair));
         assert!(a.hover.is_none());

@@ -24,6 +24,7 @@ pub const LABEL_SLOTS: [u32; 4] = [0x8dd3c1, 0xffbc66, 0xc6abcd, 0x9ebde3];
 pub struct Preferences {
     pub lengths: Vec<u32>,
     pub effects: bool,
+    pub cable_slack: u8,
     pub language: String,
     pub check_updates: bool,
     pub matrix_density: u8,
@@ -42,6 +43,7 @@ impl Default for Preferences {
         Self {
             lengths: vec![500, 1500, 3000, 6000],
             effects: true,
+            cable_slack: 50,
             language: "fr".into(),
             check_updates: false,
             matrix_density: 1,
@@ -89,6 +91,13 @@ impl Preferences {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.cable_slack > 100 {
+            return Err(crate::locale::text(
+                "ui.cable_slack_range",
+                "Mou des câbles : de 0 à 100 %",
+            )
+            .into_owned());
+        }
         if self.lengths.len() > 6 || self.lengths.contains(&0) {
             return Err("Indiquer au maximum six longueurs positives".into());
         }
@@ -129,6 +138,12 @@ impl Preferences {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum PreferenceSlider {
+    Color(usize),
+    CableSlack,
+}
+
 pub struct PreferencesDialog {
     pub draft: Preferences,
     pub(crate) lengths: [TextInput; 4],
@@ -140,20 +155,23 @@ pub struct PreferencesDialog {
 }
 
 impl PreferencesDialog {
+    pub(crate) const SLACK_FIELD: usize = 5;
+
     pub fn bounds(width: i32, height: i32) -> Viewport {
         let w = (width - 24).clamp(1, 500);
+        let h = 290;
         Viewport {
             x: (width - w) / 2,
-            y: (height - 267) / 2,
+            y: (height - h) / 2,
             width: w,
-            height: 267,
+            height: h,
         }
     }
 
     pub(crate) fn theme_button(b: Viewport) -> Viewport {
         Viewport {
             x: b.x + 242,
-            y: b.y + 232,
+            y: b.y + 255,
             width: (b.width - 354).clamp(0, 128),
             height: 24,
         }
@@ -172,6 +190,22 @@ impl PreferencesDialog {
             width: (bounds.width - 177).max(1),
             height: 17,
         })
+    }
+
+    pub(crate) fn cable_slack_slider(bounds: Viewport) -> Viewport {
+        Viewport {
+            y: bounds.y + 210,
+            ..Self::channels(bounds)[0]
+        }
+    }
+
+    fn set_cable_slack(&mut self, value: u8) -> bool {
+        if self.draft.cable_slack == value {
+            return false;
+        }
+        self.draft.cable_slack = value;
+        self.error.clear();
+        true
     }
 
     fn set_channel(&mut self, channel: usize, value: u32) {
@@ -302,7 +336,19 @@ impl App {
             ESC => self.preferences_dialog = None,
             ENTER => self.apply_preferences(),
             0xff09 | 0xfe20 => {
-                d.field = (d.field + if chord.modifiers() & SHIFT == 0 { 1 } else { 4 }) % 5;
+                let count = PreferencesDialog::SLACK_FIELD + 1;
+                let forward = chord.key() == 0xff09 && chord.modifiers() & SHIFT == 0;
+                d.field = (d.field + if forward { 1 } else { count - 1 }) % count;
+            }
+            _ if d.field == PreferencesDialog::SLACK_FIELD => {
+                let value = match chord.key() {
+                    0xff50 => 0,
+                    0xff51 => d.draft.cable_slack.saturating_sub(1),
+                    0xff53 => (d.draft.cable_slack + 1).min(100),
+                    0xff57 => 100,
+                    _ => return,
+                };
+                d.set_cable_slack(value);
             }
             _ if d.field < 4 => {
                 if d.lengths[d.field].key(chord, sym) {
@@ -388,40 +434,79 @@ impl App {
                     .iter()
                     .position(|slider| slider.contains(at))
                 {
-                    self.drag = Some(super::Drag::PreferenceColor(channel));
-                    self.preference_color_motion(channel, at);
+                    let slider = PreferenceSlider::Color(channel);
+                    self.drag = Some(super::Drag::PreferenceSlider(slider));
+                    self.preference_slider_motion(slider, at);
                 }
             }
-            (8..118, 232..257) => self.preferences_dialog = None,
+            _ if PreferencesDialog::cable_slack_slider(b).contains(at) => {
+                d.field = PreferencesDialog::SLACK_FIELD;
+                let slider = PreferenceSlider::CableSlack;
+                self.drag = Some(super::Drag::PreferenceSlider(slider));
+                self.preference_slider_motion(slider, at);
+            }
+            (8..118, 255..280) => self.preferences_dialog = None,
             _ if PreferencesDialog::theme_button(b).contains(at) => self.reload_theme(),
-            (125..245, 232..257) => {
+            (125..245, 255..280) => {
                 d.draft = Preferences::default();
                 d.lengths = PreferencesDialog::length_fields(&d.draft);
                 d.set_slot(0);
             }
-            (_, 232..257) if x >= b.width - 110 => self.apply_preferences(),
+            (_, 255..280) if x >= b.width - 110 => self.apply_preferences(),
             _ => (),
         }
     }
 
-    pub(super) fn preference_color_motion(&mut self, channel: usize, at: P) -> bool {
+    pub(super) fn preference_slider_motion(&mut self, slider: PreferenceSlider, at: P) -> bool {
         let Some(dialog) = &mut self.preferences_dialog else {
             return false;
         };
-        let slider =
-            PreferencesDialog::channels(PreferencesDialog::bounds(self.width, self.height))
-                [channel];
-        let span = (slider.width - 1).max(1);
-        let value = (255 * (at.x as i32 - slider.x).clamp(0, span) / span) as u32;
-        let previous = dialog.draft.devices[dialog.slot];
-        dialog.set_channel(channel, value);
-        previous != dialog.draft.devices[dialog.slot]
+        let bounds = PreferencesDialog::bounds(self.width, self.height);
+        let area = match slider {
+            PreferenceSlider::Color(channel) => PreferencesDialog::channels(bounds)[channel],
+            PreferenceSlider::CableSlack => PreferencesDialog::cable_slack_slider(bounds),
+        };
+        let span = (area.width - 1).max(1);
+        let position = (at.x as i32 - area.x).clamp(0, span);
+        match slider {
+            PreferenceSlider::Color(channel) => {
+                let previous = dialog.draft.devices[dialog.slot];
+                dialog.set_channel(channel, (255 * position / span) as u32);
+                previous != dialog.draft.devices[dialog.slot]
+            }
+            PreferenceSlider::CableSlack => {
+                dialog.set_cable_slack(((100 * position + span / 2) / span) as u8)
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cable_slack_defaults_for_old_preferences_and_validates_on_decode() {
+        let old = Preferences::decode(br#"{"effects":false}"#).unwrap();
+        assert_eq!(old.cable_slack, 50);
+        assert!(!old.effects);
+
+        for cable_slack in [0, 37, 100] {
+            let prefs = Preferences {
+                cable_slack,
+                ..Preferences::default()
+            };
+            let saved = serde_json::to_vec(&prefs).unwrap();
+            assert_eq!(
+                Preferences::decode(&saved).unwrap().cable_slack,
+                cable_slack
+            );
+        }
+        for invalid in [101, 255, 256, -1] {
+            let json = format!(r#"{{"cable_slack":{invalid}}}"#);
+            assert!(Preferences::decode(json.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn preferences_keep_the_historical_palette_when_editable_defaults_change() {
