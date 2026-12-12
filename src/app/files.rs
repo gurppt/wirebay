@@ -488,7 +488,7 @@ impl App {
                         self.doc
                             .cables
                             .get(id)
-                            .is_some_and(|c| !c.is_front() && (!ret || c.third_end().is_some()))
+                            .is_some_and(|c| !ret || c.third_end().is_some())
                     })
                     .map(|(&key, value)| (key, value.clone()))
                     .collect(),

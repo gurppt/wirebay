@@ -172,11 +172,21 @@ impl Block {
     }
 
     pub(crate) fn rack(doc: &Document, unit: UnitId, pos: P, size: P, front: bool) -> Self {
-        let mut block = Self::new(doc, unit, pos, true, front);
+        let horizontal = !doc
+            .instance(unit)
+            .unwrap()
+            .library_key
+            .starts_with("pedal-");
+        let mut block = Self::new(doc, unit, pos, horizontal, front);
         for pin in &mut block.pins {
-            pin.offset.x = 8. + (pin.offset.x - 8.) * (size.x - 16.) / (block.size.x - 16.);
-            if pin.far_side {
-                pin.offset.y = size.y;
+            if horizontal {
+                pin.offset.x = 8. + (pin.offset.x - 8.) * (size.x - 16.) / (block.size.x - 16.);
+                if pin.far_side {
+                    pin.offset.y = size.y;
+                }
+            } else {
+                pin.offset.x = if pin.far_side { size.x } else { 0. };
+                pin.offset.y = 36. + (pin.slot as f64 + 0.5) * (size.y - 44.) / pin.count as f64;
             }
         }
         block.size = size;
@@ -366,7 +376,10 @@ impl Layout {
             })
             .collect();
         let mut layout = Self { blocks };
-        for unit in doc.units().filter(|&unit| doc.front_source(unit)) {
+        for unit in doc
+            .units()
+            .filter(|&unit| doc.has_front_block(unit) && !doc.is_bay(unit))
+        {
             layout.append(doc, unit, true);
         }
         layout

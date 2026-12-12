@@ -90,17 +90,20 @@ impl Document {
     }
 
     /// [R:|F:]<alias de baie><T|B><numéro>, avec espaces et tirets facultatifs.
-    pub fn resolve_patch_address(&self, input: &str, front: bool) -> Result<End, &'static str> {
+    pub fn resolve_patch_address(
+        &self,
+        input: &str,
+        default_front: bool,
+    ) -> Result<End, &'static str> {
         let value = compact(input);
-        let value = if let Some((face, rest)) = value.split_once(':') {
+        let (value, front) = if let Some((face, rest)) = value.split_once(':') {
             match face {
-                "F" if front => rest,
-                "R" if !front => rest,
-                "F" | "R" => return Err("L'adresse doit viser la meme face"),
+                "F" => (rest, true),
+                "R" => (rest, false),
                 _ => return Err("Face invalide : R: ou F:"),
             }
         } else {
-            value.as_str()
+            (value.as_str(), default_front)
         };
         let digits = value.trim_end_matches(|c: char| c.is_ascii_digit());
         let point: usize = value[digits.len()..]
@@ -160,7 +163,10 @@ fn address_uses_physical_pair_and_rejects_ambiguous_names() {
             "front-bottom-24"
         ))
     );
-    assert!(doc.resolve_patch_address("F:PB01T04", false).is_err());
+    assert!(doc
+        .resolve_patch_address("F:PB01T04", false)
+        .unwrap()
+        .is_front());
     assert!(doc.resolve_patch_address("PB01T25", false).is_err());
     doc.rename(crate::document::reference_unit("PB-01"), "Mixée")
         .unwrap();

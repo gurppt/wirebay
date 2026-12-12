@@ -43,7 +43,7 @@ impl App {
                     };
                     let camera = self.camera_for(face);
                     (face == self.view || self.split.is_some())
-                        && (face == View::Front || self.folded_owner(source.end.unit).is_none())
+                        && !self.hidden_in(source.end.unit, face)
                         && simulation.is_active_source(source)
                         && self
                             .layout_for(face)
@@ -71,6 +71,18 @@ impl App {
                     }
                     intersects && length >= 12.
                 };
+                if [View::Rear, View::Front]
+                    .into_iter()
+                    .filter(|&face| face == self.view || self.split.is_some())
+                    .any(|face| {
+                        self.cross_paths(face).any(|path| {
+                            simulation.front_flows_from_a(path.id).is_some()
+                                && visible(face, &path.points)
+                        })
+                    })
+                {
+                    return true;
+                }
                 if (self.view == View::Front || self.split.is_some())
                     && self.front_paths().any(|path| {
                         simulation.front_flows_from_a(path.id).is_some()

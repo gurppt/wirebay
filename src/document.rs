@@ -266,7 +266,11 @@ pub struct Cable {
 impl Cable {
     pub const COLOR_COUNT: usize = 4;
     pub fn is_front(&self) -> bool {
-        self.a.is_front()
+        self.a.is_front() || self.b.is_front()
+    }
+
+    pub fn is_cross_face(&self) -> bool {
+        self.a.is_front() != self.b.is_front()
     }
 
     pub fn ends(&self) -> impl Iterator<Item = &End> {
@@ -707,9 +711,6 @@ impl Document {
     fn validate_link_shape(&self, a: &End, b: &End) -> Result<(), &'static str> {
         let first = self.socket(a).ok_or("Prise inconnue")?;
         let second = self.socket(b).ok_or("Prise inconnue")?;
-        if a.is_front() != b.is_front() {
-            return Err("Relier deux prises de la meme face");
-        }
         if a == b {
             return Err("Meme prise");
         }
@@ -719,27 +720,20 @@ impl Document {
         Ok(())
     }
     pub fn validate_drop(&self, from: &End, to: &End) -> Result<(), &'static str> {
-        if from.is_front() != to.is_front() {
-            return Err("Conserver la face du cordon");
-        }
         if let Some(id) = self.attached(from) {
             if from != to && self.occupied(to) {
                 return Err("Prise occupee");
             }
-            self.validate_repatch_shape(&self.cables[&id], from, to)
+            self.validate_repatch_shape(id, from, to)
         } else {
             self.validate_link(from, to, None)
         }
     }
 
-    fn validate_repatch_shape(
-        &self,
-        cable: &Cable,
-        from: &End,
-        to: &End,
-    ) -> Result<(), &'static str> {
-        if from.is_front() != to.is_front() {
-            return Err("Conserver la face du cordon");
+    fn validate_repatch_shape(&self, id: u32, from: &End, to: &End) -> Result<(), &'static str> {
+        let cable = &self.cables[&id];
+        if to.is_front() && self.multipair_for(id).is_some() {
+            return Err("Les voies de multipaire restent à l’arrière");
         }
         if from == to {
             return Err("Prise d'origine");
@@ -785,7 +779,7 @@ impl Document {
             if current.occupied(to) && !sources.contains(to) {
                 return Err("Prise occupée");
             }
-            self.validate_repatch_shape(&self.cables[&id], from, to)?;
+            self.validate_repatch_shape(id, from, to)?;
             plan.push(id);
         }
         for ((from, to), id) in moves.iter().zip(&plan) {

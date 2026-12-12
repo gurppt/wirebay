@@ -29,7 +29,7 @@ enum Change {
     Cables(Saved, Drawings),
     Drawing(RouteKey, Option<RouteDrawing>),
     Mode(UnitId, usize, Option<NormalMode>),
-    Patch(PatchState),
+    Patch(PatchState, Drawings),
     Presets(Vec<(String, Option<PatchState>)>),
     Stock(CableSpec, u32),
     Label(End, Option<PatchLabelOverride>),
@@ -84,7 +84,7 @@ impl History {
                 .iter()
                 .flat_map(|(unit, _)| unit.cables())
                 .all(compatible),
-            Change::Patch(state) => state.compatible_routes(u, def),
+            Change::Patch(state, _) => state.compatible_routes(u, def),
             _ => true,
         })
     }
@@ -164,6 +164,17 @@ impl App {
         self.layout.rebuild_device(&self.doc, unit);
         if self.rack_for(unit).is_some() {
             self.sync_racks();
+        } else if self.doc.has_front_block(unit) {
+            let pos = self
+                .front_layout
+                .blocks
+                .get(&unit)
+                .map_or(self.layout.blocks[&unit].pos, |block| block.pos);
+            self.front_layout
+                .blocks
+                .insert(unit, Block::new(&self.doc, unit, pos, true, true));
+        } else {
+            self.front_layout.blocks.remove(&unit);
         }
         self.update_rear_links();
         Ok(Change::Definition(unit, Box::new(old), previous_color))
@@ -307,8 +318,9 @@ impl App {
 
     pub(crate) fn recall_patch(&mut self, state: PatchState) -> Result<(), String> {
         if let Some(inverse) = self.doc.apply_patch(state)? {
-            self.history.push_change(Change::Patch(inverse));
-            self.refresh_signal();
+            let drawings = self.take_removed_drawings();
+            self.history.push_change(Change::Patch(inverse, drawings));
+            self.update_rear_links();
             self.reset_edit();
         }
         Ok(())
@@ -528,15 +540,16 @@ impl App {
                 self.refresh_signal();
                 Change::Mode(unit, pair, current)
             }
-            Change::Patch(state) => match self.doc.apply_patch(state.clone()) {
-                Ok(inverse) => {
-                    if inverse.is_some() {
-                        self.refresh_signal();
-                    }
-                    Change::Patch(inverse.unwrap_or(state))
+            Change::Patch(state, drawings) => match self.doc.apply_patch(state.clone()) {
+                Ok(Some(inverse)) => {
+                    let removed = self.take_removed_drawings();
+                    self.routes.extend(drawings);
+                    self.update_rear_links();
+                    Change::Patch(inverse, removed)
                 }
+                Ok(None) => Change::Patch(state, drawings),
                 Err(error) => {
-                    let change = Change::Patch(state);
+                    let change = Change::Patch(state, drawings);
                     if redo {
                         self.history.redo.push(change);
                     } else {

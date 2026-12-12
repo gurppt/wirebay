@@ -81,12 +81,10 @@ impl PatchState {
         for (&id, cable) in &self.cords {
             doc.validate_cable_properties(id, cable)?;
             if cable.third_end().is_some()
-                || cable.ends().any(|end| {
-                    !end.is_front()
-                        || !issued(end.unit)
-                        || !port_id(&end.socket)
-                        || !occupied.insert(end)
-                })
+                || !cable.is_front()
+                || cable
+                    .ends()
+                    .any(|end| !issued(end.unit) || !port_id(&end.socket) || !occupied.insert(end))
             {
                 return Err(format!("Positions invalides pour C{id:03}"));
             }
@@ -106,11 +104,26 @@ impl PatchState {
 
     pub fn check(&self, doc: &Document) -> Result<(), String> {
         self.check_structure(doc)?;
+        let permanent: BTreeSet<_> = doc
+            .cables
+            .values()
+            .filter(|cable| !cable.is_front())
+            .flat_map(Cable::ends)
+            .collect();
         for (&id, cable) in &self.cords {
+            if doc.multipair_for(id).is_some() {
+                return Err(format!("C{id:03} est réservé par un multipaire"));
+            }
             if doc.cables.get(&id).is_some_and(|cable| !cable.is_front()) {
                 return Err(format!("C{id:03} est utilisé à l’arrière"));
             }
             for end in [&cable.a, &cable.b] {
+                if permanent.contains(end) {
+                    return Err(format!(
+                        "Prise occupée par un câble permanent / {}",
+                        port_name(doc, end)
+                    ));
+                }
                 let socket = doc
                     .socket(end)
                     .ok_or_else(|| format!("Prise absente / {}", port_name(doc, end)))?;
@@ -371,10 +384,62 @@ mod tests {
         assert_eq!(doc.capture_patch(), before);
 
         let mut malformed = saved;
-        malformed.cords.first_entry().unwrap().get_mut().b.socket = "rear-bottom-2".into();
+        let mut entry = malformed.cords.first_entry().unwrap();
+        entry.get_mut().a.socket = "rear-top-1".into();
+        entry.get_mut().b.socket = "rear-bottom-2".into();
         assert!(malformed
             .check_structure(&doc)
             .unwrap_err()
             .contains("Positions invalides"));
+    }
+
+    #[test]
+    fn mixed_cord_is_a_single_front_patch_and_recall_preserves_permanent_wiring() {
+        let mut doc = Document::empty();
+        let bay = doc.install_patchbay(4).unwrap();
+        let other = doc.install_patchbay(4).unwrap();
+        let rear = End::new(bay, "rear-top-1");
+        let front = End::new(other, "front-bottom-1");
+        let id = doc.connect(rear.clone(), front.clone()).unwrap();
+        assert!(doc.cables[&id].is_cross_face());
+        assert!(doc.cables[&id].is_front());
+        let saved = doc.capture_patch();
+        doc.cables.remove(&id);
+        let fixed = doc.connect(rear, End::new(other, "rear-top-1")).unwrap();
+        let before = doc.cables.clone();
+        assert!(doc
+            .apply_patch(saved.clone())
+            .unwrap_err()
+            .contains("permanent"));
+        assert_eq!(doc.cables, before);
+        doc.cables.remove(&fixed);
+        let inverse = doc.apply_patch(saved).unwrap().unwrap();
+        assert_eq!(doc.cables[&id].b, front);
+        doc.apply_patch(inverse).unwrap();
+        assert!(doc.cables.is_empty());
+    }
+
+    #[test]
+    fn recall_does_not_restore_a_front_cord_in_a_reserved_multipair_lane() {
+        let mut doc = Document::empty();
+        let a = doc.install_patchbay(4).unwrap();
+        let b = doc.install_patchbay(4).unwrap();
+        let front = End::new(b, "front-bottom-1");
+        let id = doc
+            .connect(End::new(a, "rear-top-1"), front.clone())
+            .unwrap();
+        let saved = doc.capture_patch();
+        doc.drop_end(&front, End::new(b, "rear-bottom-1")).unwrap();
+        let other = doc
+            .connect(End::new(a, "rear-top-2"), End::new(b, "rear-bottom-2"))
+            .unwrap();
+        let mut pair = doc.propose_multipair(&BTreeSet::from([id, other])).unwrap();
+        pair.name = "Multipaire de recette".into();
+        let pair_id = doc.next_multipair().unwrap();
+        doc.swap_multipair(pair_id, Some(pair)).unwrap();
+        doc.cables.remove(&id);
+        assert!(doc.apply_patch(saved).unwrap_err().contains("multipaire"));
+        assert!(doc.cables.contains_key(&other));
+        assert!(!doc.cables.contains_key(&id));
     }
 }

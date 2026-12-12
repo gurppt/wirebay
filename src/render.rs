@@ -281,19 +281,30 @@ impl<'a> Surface<'a> {
         self.raster_text(x, y, color, MAIN_CELL, s)
     }
     fn text_fit(&self, x: i32, y: i32, room: i32, color: u32, s: &str) -> Result<()> {
-        let count = (room.max(0) / i32::from(MAIN_CELL)) as usize;
+        self.text_fit_at_size(x, y, room, color, s, MAIN_CELL)
+    }
+    fn text_fit_at_size(
+        &self,
+        x: i32,
+        y: i32,
+        room: i32,
+        color: u32,
+        s: &str,
+        advance: u8,
+    ) -> Result<()> {
+        let count = (room.max(0) / i32::from(advance)) as usize;
         if count == 0 {
             return Ok(());
         }
         if s.chars().count() <= count {
-            return self.text(x, y, color, s);
+            return self.raster_text(x, y, color, advance, s);
         }
         let label: String = s
             .chars()
             .take(count.saturating_sub(1))
             .chain(['…'])
             .collect();
-        self.text(x, y, color, &label)
+        self.raster_text(x, y, color, advance, &label)
     }
     fn small_text(&self, x: i32, y: i32, color: u32, s: &str) -> Result<()> {
         self.raster_text(x, y, color, SMALL_CELL, s)
@@ -706,34 +717,40 @@ impl<'a> Surface<'a> {
                     self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
                 }
                 self.rim(bounds, color)?;
-                self.rect(bounds.x, bounds.y, bounds.width, 16, DARK)?;
-                self.text_fit(
-                    bounds.x + 5,
-                    bounds.y + 12,
-                    bounds.width - 10,
-                    if a.frame_target == Some(id) {
+                let height = a.frame_header_height(id, face);
+                self.rect(bounds.x, bounds.y, bounds.width, height, DARK)?;
+                if height >= 8 {
+                    let cell = if height >= 13 { MAIN_CELL } else { SMALL_CELL };
+                    let ink = if a.frame_target == Some(id) {
                         WHITE
                     } else {
                         color
-                    },
-                    &format!(
+                    };
+                    let title = format!(
                         "{} {}  {}{}",
                         if frame.folded { "+" } else { "-" },
                         frame.name,
                         frame.members.len(),
                         if frame.locked { "  [fixe]" } else { "" }
-                    ),
-                )?;
+                    );
+                    if let Some(baseline) = self.text_baseline(bounds.y, bounds.y + height, cell) {
+                        self.text_fit_at_size(
+                            bounds.x + 5,
+                            baseline,
+                            bounds.width - 10,
+                            ink,
+                            &title,
+                            cell,
+                        )?;
+                    }
+                }
             }
         }
-        let trace = a
-            .trace()
-            .filter(|id| a.doc.cables[id].is_front() == (face == View::Front));
-        let selected = if input {
-            a.selected_ids()
-        } else {
-            Default::default()
-        };
+        let trace = a.trace().filter(|id| {
+            let cable = &a.doc.cables[id];
+            cable.is_cross_face() || cable.is_front() == (face == View::Front)
+        });
+        let selected = a.selected_ids();
         let z = camera.zoom;
         let scale = |units: f64| (units * z).round() as i32;
         let cell = i32::from(MAIN_CELL);
@@ -825,19 +842,13 @@ impl<'a> Surface<'a> {
                         Some(Hit::Pin(end)) if a.validate_draft_end(end).is_ok() => Some(end),
                         _ => None,
                     };
-                    let at = camera.screen(layout.anchor(common));
+                    let (at, out) = layout.terminal(common);
                     for end in draft.ends.iter().skip(1).chain(hover) {
-                        let to = camera.screen(layout.anchor(end));
-                        let mid = (at.x + to.x) * 0.5;
-                        self.line(
-                            &[
-                                point(at),
-                                point(p(mid, at.y)),
-                                point(p(mid, to.y)),
-                                point(to),
-                            ],
-                            PENDING,
-                        )?;
+                        let (to, into) = layout.terminal(end);
+                        let points =
+                            crate::app::cord_curve(camera.screen(at), out, camera.screen(to), into)
+                                .map(point);
+                        self.stroke_line(&points, PENDING, 2)?;
                     }
                 }
             }
@@ -1245,14 +1256,54 @@ impl<'a> Surface<'a> {
                 }
             }
         }
+        for path in a.cross_paths(face) {
+            let cable = &a.doc.cables[&path.id];
+            let selected = selected.contains(&path.id) || trace == Some(path.id);
+            let points = path.points.map(point);
+            let width = if camera.zoom >= 0.65 { 3 } else { 1 };
+            if selected {
+                self.stroke_line(&points, PICKED, width + 4)?;
+            }
+            self.draw_cord(&points, cable_color(a, cable), width)?;
+            if marker_budget > 0 {
+                if let Some((flow, signal)) = a.signal.as_ref().and_then(|sim| {
+                    Some((sim.front_flows_from_a(path.id)?, a.signal_at(&cable.a)?))
+                }) {
+                    marker_budget -= 1;
+                    self.signal_marks(
+                        &path.points,
+                        flow == path.starts_at_a,
+                        signal.confirmed.iter().copied(),
+                        a.signal_frame,
+                        viewport,
+                    )?;
+                }
+            }
+            let end = path.points[1];
+            let label = format!(
+                "C{:03} {}",
+                path.id,
+                if face == View::Rear { "AV" } else { "AR" }
+            );
+            let width = small_width(&label);
+            let x = (end.x.round() as i32 - width / 2)
+                .clamp(viewport.x, (viewport.right() - width - 4).max(viewport.x));
+            let y = (end.y.round() as i32 - 6)
+                .clamp(viewport.y, (viewport.bottom() - 11).max(viewport.y));
+            self.rect(x, y, width + 4, 11, DARK)?;
+            self.small_text(x + 2, y + 8, if selected { PICKED } else { MUTED }, &label)?;
+        }
         if face == View::Rear && input && a.dock.ids {
             self.virtual_tags(a, &selected, trace)?;
         }
         if let Some(id) = trace {
             let label = format!("C{id:03}");
-            for end in a.doc.cables[&id].ends() {
+            let cable = &a.doc.cables[&id];
+            for end in cable.ends() {
                 self.endpoint_ring(a, end, 8)?;
-                self.endpoint_tag(a, end, &label, AMBER)?;
+                if !cable.is_cross_face() {
+                    self.endpoint_tag(a, end, &label, AMBER)?;
+                }
             }
         }
         if input {
@@ -1268,8 +1319,8 @@ impl<'a> Surface<'a> {
                 }
             }
         }
-        match input.then_some(&a.drag).and_then(Option::as_ref) {
-            Some(Drag::Box { rect, .. }) => {
+        match &a.drag {
+            Some(Drag::Box { rect, .. }) if input => {
                 let (lo, hi) = (rect.a, rect.b);
                 let points = [
                     point(lo),
@@ -1285,6 +1336,7 @@ impl<'a> Surface<'a> {
                 from,
                 cursor,
                 target,
+                error,
                 moved: true,
                 ..
             }) => {
@@ -1296,22 +1348,37 @@ impl<'a> Surface<'a> {
                         &cable.a
                     }
                 });
-                if face == View::Rear {
-                    let start = camera.screen(layout.anchor(fixed));
-                    self.c.poly_line(
-                        CoordMode::ORIGIN,
-                        self.buf,
-                        self.dashed,
-                        &[point(start), point(*cursor)],
-                    )?;
-                } else {
-                    let (start, direction) = a.front_pin(fixed);
-                    let (end, incoming) = target
-                        .as_ref()
-                        .map_or((*cursor, p(0., 0.)), |to| a.front_pin(to));
+                let fixed_here = fixed.is_front() == (face == View::Front);
+                let cursor_here = viewport.contains(*cursor);
+                if fixed_here || cursor_here {
+                    let (end, incoming) = target.as_ref().filter(|_| cursor_here).map_or(
+                        (*cursor, p(0., 0.)),
+                        |to| {
+                            let (pos, dir) = layout.terminal(to);
+                            (camera.screen(pos), dir)
+                        },
+                    );
+                    let (start, direction) = if fixed_here {
+                        let (pos, dir) = layout.terminal(fixed);
+                        (camera.screen(pos), dir)
+                    } else {
+                        (end + p(-32., 24.), p(0., 0.))
+                    };
+                    let (end, incoming) = if cursor_here {
+                        (end, incoming)
+                    } else {
+                        (start + direction * 34., p(0., 0.))
+                    };
                     let points = crate::app::cord_curve(start, direction, end, incoming).map(point);
-                    self.c
-                        .poly_line(CoordMode::ORIGIN, self.buf, self.dashed, &points)?;
+                    let color = if error.is_some() {
+                        ERROR
+                    } else if target.is_some() {
+                        READY
+                    } else {
+                        PENDING
+                    };
+                    self.stroke_line(&points, 0x000000, 4)?;
+                    self.stroke_line(&points, color, 2)?;
                 }
             }
             _ => (),
@@ -2058,7 +2125,7 @@ impl<'a> Surface<'a> {
             .doc
             .cables
             .values()
-            .filter(|c| c.is_front() == front)
+            .filter(|c| c.is_cross_face() || c.is_front() == front)
             .count();
         let summary = if front {
             format!("FRONT | {count} CORDONS")

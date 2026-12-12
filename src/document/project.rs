@@ -243,6 +243,24 @@ impl From<&Project> for Stored {
                 .frames
                 .values()
                 .any(|frame| frame.rack.is_some())
+                || doc.instances.values().any(|instance| {
+                    matches!(instance.kind, UnitKind::Hardware)
+                        && instance
+                            .definition
+                            .sockets
+                            .iter()
+                            .any(|socket| socket.id.starts_with("front-"))
+                })
+                || doc
+                    .cables
+                    .values()
+                    .chain(doc.presets.values().flat_map(|preset| preset.front_cords()))
+                    .any(Cable::is_cross_face)
+                || project
+                    .layout
+                    .routes
+                    .keys()
+                    .any(|&(id, _)| doc.cables.get(&id).is_some_and(Cable::is_front))
             {
                 VERSION
             } else if version_eight {
@@ -354,7 +372,7 @@ impl Project {
                 UnitKind::Hardware => instance.definition.validate()?,
                 UnitKind::Source { front, instrument } => {
                     let model = &instance.definition;
-                    model.validate_ports(front)?;
+                    model.validate_ports(Some(front))?;
                     if model.sockets.len() != instrument.channels()
                         || !model.relations.is_empty()
                         || !model.series_inserts.is_empty()
@@ -566,7 +584,7 @@ impl ProjectLayout {
         if self.routes.iter().any(|(&(id, ret), route)| {
             doc.cables
                 .get(&id)
-                .is_none_or(|c| c.is_front() || ret && c.third_end().is_none())
+                .is_none_or(|c| ret && c.third_end().is_none())
                 || route.guides.len() > MAX_ROUTE_GUIDES
                 || route.guides.iter().any(|&(pos, _)| !point(pos))
                 || route.label.is_some_and(|t| !(0.0..=1.0).contains(&t))

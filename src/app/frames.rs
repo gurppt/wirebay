@@ -283,12 +283,21 @@ impl App {
         self.frames.keys().rev().find_map(|&id| {
             let bounds = self.frame_bounds(id, self.view)?;
             Viewport {
-                height: 16,
+                height: self.frame_header_height(id, self.view),
                 ..bounds
             }
             .contains(s)
             .then_some(id)
         })
+    }
+
+    pub(crate) fn frame_header_height(&self, id: u32, face: View) -> i32 {
+        let frame = &self.frames[&id];
+        if frame.rack.is_none() || frame.folded {
+            16
+        } else {
+            ((RACK_HEADER * self.camera_for(face).zoom).floor() as i32 - 4).clamp(0, 16)
+        }
     }
     pub(crate) fn select_frame_membership(&mut self, id: u32) {
         self.reset_edit();

@@ -73,7 +73,12 @@ impl Document {
     }
 
     pub fn has_front_block(&self, id: UnitId) -> bool {
-        self.is_bay(id) || self.front_source(id)
+        self.device(id).is_some_and(|definition| {
+            definition
+                .sockets
+                .iter()
+                .any(|socket| socket.id.starts_with("front-"))
+        })
     }
 
     pub fn install_source(

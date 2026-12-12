@@ -1378,7 +1378,11 @@ impl App {
         let Some(view) = self.view_at(s) else {
             return;
         };
+        let pending = self.pending.clone();
         self.activate(view);
+        if button == 1 && pending.is_some() && self.pick_pin(s, None).ok().flatten().is_some() {
+            self.pending = pending;
+        }
         if button == 1 && self.paths.draft.is_some() {
             if !matches!(self.pick_pin(s, None), Ok(None)) {
                 self.capture_path(s, shift);
@@ -1680,7 +1684,8 @@ impl App {
         {
             let moved = *moved || (s.x - start.x).hypot(s.y - start.y) >= 4.;
             let pick = if moved {
-                self.pick_pin(s, Some(from))
+                self.view_at(s)
+                    .map_or(Ok(None), |face| self.pick_pin_in(face, s, Some(from)))
             } else {
                 Ok(None)
             };
@@ -1959,6 +1964,53 @@ impl App {
 mod tests {
     use super::*;
     use crate::commands::{Chord, Command, CTRL, ENTER, ESC};
+
+    #[test]
+    fn split_drag_patches_and_repatches_one_physical_cord_across_faces() {
+        let mut doc = Document::empty();
+        let bay = doc.install_patchbay(4).unwrap();
+        let rear = End::new(bay, "rear-top-2");
+        let front = End::new(bay, "front-bottom-2");
+        let alternate = End::new(bay, "front-top-3");
+        let mut app = App::with_document(1024, 600, doc);
+        app.execute(Command::SplitSide);
+        let screen = |app: &App, face, end| {
+            app.camera_for(face)
+                .screen(app.layout_for(face).anchor(end))
+        };
+        let drag = |app: &mut App, from, to| {
+            app.press(1, from, false, false);
+            app.motion(to);
+            app.release();
+        };
+        let (a, b) = (
+            screen(&app, View::Rear, &rear),
+            screen(&app, View::Front, &front),
+        );
+        drag(&mut app, a, b);
+        let id = app.doc.attached(&rear).unwrap();
+        assert_eq!(app.doc.attached(&front), Some(id));
+        assert!(app.doc.cables[&id].is_cross_face());
+        assert_eq!(app.cross_paths(View::Rear).count(), 1);
+        assert_eq!(app.cross_paths(View::Front).count(), 1);
+
+        let area = app.front_camera.viewport;
+        drag(&mut app, a, p(f64::from(area.x + 2), f64::from(area.y + 2)));
+        assert_eq!(
+            app.doc.attached(&rear),
+            Some(id),
+            "empty other pane cancels"
+        );
+        let c = screen(&app, View::Front, &alternate);
+        drag(&mut app, a, c);
+        assert_eq!(app.doc.attached(&alternate), Some(id));
+        assert_eq!(app.doc.attached(&rear), None);
+        app.undo(false);
+        assert_eq!(app.doc.attached(&rear), Some(id));
+        assert_eq!(app.doc.attached(&front), Some(id));
+        app.undo(false);
+        assert!(app.doc.cables.is_empty());
+    }
 
     #[test]
     fn dropping_a_plug_in_empty_space_unplugs_and_is_undoable() {

@@ -1,5 +1,5 @@
 //! Screen projection shared by drawing, hit-testing and flow markers.
-use super::App;
+use super::{App, View};
 use crate::{
     document::{Cable, End, Role},
     instance::UnitId,
@@ -12,6 +12,12 @@ pub(super) const SAMPLES: usize = 25;
 pub(crate) struct FrontTrace {
     pub id: u32,
     pub points: [P; SAMPLES],
+}
+
+pub(crate) struct CrossTrace {
+    pub id: u32,
+    pub points: [P; 2],
+    pub starts_at_a: bool,
 }
 
 pub(crate) fn curve(a: P, dir_a: P, b: P, dir_b: P) -> [P; SAMPLES] {
@@ -71,6 +77,7 @@ impl App {
         };
         self.doc.cables.iter().filter_map(move |(&id, cable)| {
             if !cable.is_front()
+                || cable.is_cross_face()
                 || cable
                     .ends()
                     .any(|end| self.hidden_in(end.unit, super::View::Front))
@@ -90,6 +97,28 @@ impl App {
             Some(FrontTrace {
                 id,
                 points: curve(a, dir_a, b, dir_b),
+            })
+        })
+    }
+
+    pub(crate) fn cross_paths(&self, face: View) -> impl Iterator<Item = CrossTrace> + '_ {
+        let camera = self.camera_for(face);
+        let area = camera.viewport;
+        self.doc.cables.iter().filter_map(move |(&id, cable)| {
+            if !cable.is_cross_face() {
+                return None;
+            }
+            let starts_at_a = cable.a.is_front() == (face == View::Front);
+            let end = if starts_at_a { &cable.a } else { &cable.b };
+            if self.hidden_in(end.unit, face) {
+                return None;
+            }
+            let (at, direction) = self.layout_for(face).terminal(end);
+            let at = camera.screen(at);
+            area.contains(at).then_some(CrossTrace {
+                id,
+                points: [at, at + direction * 34.],
+                starts_at_a,
             })
         })
     }

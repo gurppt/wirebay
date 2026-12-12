@@ -102,19 +102,30 @@ impl App {
                 .min_by(f64::total_cmp)
                 .unwrap_or(f64::INFINITY)
         };
-        if self.view == View::Rear {
-            return self
-                .rear_geometry()
-                .paths
-                .iter()
-                .map(|path| (path.id, distance(&path.points)))
+        let best = |choices: &mut dyn Iterator<Item = (u32, f64)>| {
+            choices
                 .filter(|(_, d)| *d <= 5.)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(id, _)| id);
-        }
-        self.front_paths()
+        };
+        let detailed = if self.view == View::Rear {
+            best(
+                &mut self
+                    .rear_geometry()
+                    .paths
+                    .iter()
+                    .map(|path| (path.id, path.distance(screen))),
+            )
+        } else {
+            best(
+                &mut self
+                    .front_paths()
+                    .map(|path| (path.id, distance(&path.points))),
+            )
+        };
+        self.cross_paths(self.view)
             .map(|path| (path.id, distance(&path.points)))
             .filter(|(_, d)| *d <= 5.)
+            .chain(detailed)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
     }
@@ -159,7 +170,7 @@ impl App {
             .blocks
             .iter()
             .filter(|(unit, block)| {
-                (self.view == View::Front || self.folded_owner(**unit).is_none())
+                !self.hidden_in(**unit, self.view)
                     && world.contains(block.pos)
                     && world.contains(block.pos + block.size)
             })
@@ -177,7 +188,7 @@ impl App {
         let pins: BTreeSet<_> = layout
             .blocks
             .iter()
-            .filter(|(u, _)| self.view == View::Front || self.folded_owner(**u).is_none())
+            .filter(|(u, _)| !self.hidden_in(**u, self.view))
             .map(|(_, block)| block)
             .filter(|block| block.ports_visible(&camera))
             .flat_map(|block| {
@@ -200,7 +211,7 @@ impl App {
             path.windows(2)
                 .any(|line| screen.intersects_segment(line[0], line[1]))
         };
-        let cables: BTreeSet<_> = if self.view == View::Rear {
+        let mut cables: BTreeSet<_> = if self.view == View::Rear {
             self.rear_geometry()
                 .paths
                 .iter()
@@ -213,6 +224,11 @@ impl App {
                 .map(|path| path.id)
                 .collect()
         };
+        cables.extend(
+            self.cross_paths(self.view)
+                .filter(|path| crosses(&path.points))
+                .map(|path| path.id),
+        );
         if !cables.is_empty() || matches!(mode, BoxSelection::Replace) {
             self.set_cables(mode.combine(self.selected_ids(), cables), false);
         }

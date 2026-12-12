@@ -1,4 +1,4 @@
-# Reprise de Wirebay — phase A
+# Reprise de Wirebay — du diagnostic au studio physique
 
 ## Reprise fonctionnelle : racks
 
@@ -45,6 +45,48 @@ réparation orthogonale, l'espacement des rails, les ponts et les commandes
 de poignées sont retirés. Les anciens boutons restent interprétables dans
 les profils de raccourcis pour que leur lecture ne perde pas les autres
 affectations. Le déplacement du label le long du dessin reste possible.
+
+## Reprise fonctionnelle : brassage entre faces et studio Lab
+
+- En Split, glisser une fiche entre les deux panneaux relie les vraies
+  prises, quel que soit le sens du geste. Un même ID est affiché par une
+  terminaison repérée dans chacun des panneaux. Pendant le drag, la couleur
+  indique l'état du dépôt. Le lâcher dans le vide de l'autre panneau annule ;
+  le lâcher dans sa propre vue débranche. Le repatch conserve l'ID, les fiches
+  et les propriétés du câble. `F:` ou `R:` permet aussi de désigner l'autre
+  face dans Connecter ; sans préfixe, la face de départ reste la valeur
+  implicite.
+- Le document, la simulation et l'inventaire partagent ce même cordon.
+  Un cordon touchant la façade relève de l'exploitation ; une liaison
+  entièrement arrière est permanente. Les presets ne prennent pas une
+  prise utilisée par un câble permanent ni un ID réservé par un multipaire.
+  Les voies de multipaire et les deux types de Y restent Rear.
+- [Fixture native et provenance](../fixtures/WIREBAY_LAB.md) : 33 modules,
+  489 prises, 125 câbles Rear, 72 modes de normalisation et six racks.
+  L'application ouvre le studio en Rear ; `Fichier → Ouvrir` ou
+  `wirebay --open fixtures/wirebay-lab-base.wirebay.json`.
+
+**Recette.** En X11 réel à 1024 × 600, sur Ryzen 7 2700X, profil isolé :
+la recette indépendante des racks a couvert création vide/sélection,
+transfert, déplacement, renommage, undo/redo et réouverture ; les trois
+cordons de la fixture n'ont changé dans aucun des 14 instantanés. Sur une
+Samson en Split, drag Rear T1 → Front B2, annulation sur fond de l'autre
+panneau, débranchement sur fond du panneau d'origine, undo et repatch vers
+Front T4 : vérifiés par les JSON écrits. Sur le studio Lab : Rear, relation
+PB3/Drawmer déployée, Front, Split et sauvegarde ; les 125 câbles sauvegardés
+sont identiques à la fixture. Deux secondes observées au repos : zéro tick
+CPU client et RSS de 7 120 Kio sur ce poste. Ce relevé court ne mesure ni les
+réveils système ni le comportement sur eCafé.
+
+**Reste ouvert.** En Split, les caméras sont indépendantes et le
+séparateur est redimensionnable dans les deux orientations ; les panneaux
+sont encore assignés à Rear et Front. Il faut découpler l'identité du
+panneau et sa caméra de la face affichée pour choisir les deux faces
+indépendamment. La géométrie commune est déployée pour les membres d'un
+rack ; les placements libres hérités restent distincts. Restent aussi le
+réglage du mou visuel, la recette des rubans et signaux en charge, les états
+Lab non convertis, puis les chantiers d'édition et de simulation listés dans
+le mandat. Ce checkpoint n'est pas une clôture de la refonte.
 
 ## Audit initial et correctif du catalogue
 
