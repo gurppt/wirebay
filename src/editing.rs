@@ -1047,7 +1047,7 @@ mod tests {
             (a, app.layout.blocks[&a].pos),
             (b, app.layout.blocks[&b].pos),
         ];
-        app.begin_block_move(crate::app::Drag::Blocks {
+        app.drag = Some(crate::app::Drag::Blocks {
             start,
             origins: origins.clone(),
         });

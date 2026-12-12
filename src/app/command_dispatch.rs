@@ -129,14 +129,7 @@ impl App {
             }
             GoCableSource | GoCableDestination => self.selected_ids().len() == 1,
             FoldLinks => true,
-            AddCableGuide | RemoveCableGuide | ResetCableDrawing => {
-                self.view == View::Rear
-                    && matches!(self.sel, Selection::Cable(id) if self.detailed_route(id).is_some_and(|key| match command {
-                        AddCableGuide | ResetCableDrawing => true,
-                        RemoveCableGuide => self.cable_cursor.is_some_and(|at| self.guide_hit(key, at).is_some()),
-                        _ => false,
-                    }))
-            }
+            AddCableGuide | RemoveCableGuide | ResetCableDrawing | ToggleBridges => false,
             EditRouting => device,
             Duplicate => self.view == View::Rear && matches!(self.sel, Selection::Unit(_)),
             SaveModel => {
@@ -260,7 +253,7 @@ impl App {
             }
             ModuleMenu => self.toggle_menu(Menu::Module),
             CycleColor => self.cycle_module_color(),
-            AddCableGuide | RemoveCableGuide | ResetCableDrawing => self.edit_route_action(command),
+            AddCableGuide | RemoveCableGuide | ResetCableDrawing | ToggleBridges => (),
             FoldLinks => {
                 if let Some(mut all) = self.suspended_relations.take() {
                     all.append(&mut self.open_relations);
@@ -334,7 +327,6 @@ impl App {
             }
             ToggleFrontFocus => self.dock.front_focus = !self.dock.front_focus,
             ToggleGrid => self.dock.grid = !self.dock.grid,
-            ToggleBridges => self.dock.bridges = !self.dock.bridges,
             ToggleIds => self.dock.ids = !self.dock.ids,
             ToggleLinks => self.show_rear_links = !self.show_rear_links,
             ToggleConnectorIcons => {

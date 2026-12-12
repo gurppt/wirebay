@@ -124,9 +124,7 @@ impl App {
             return closest;
         };
         let geometry = self.rear_geometry();
-        let distance = |path: &super::rear_geometry::RearTrace| {
-            path.nearest(at, false).map_or(f64::INFINITY, |p| p.2)
-        };
+        let distance = |path: &super::rear_geometry::RearTrace| path.distance(at);
         let limit = geometry
             .paths
             .iter()

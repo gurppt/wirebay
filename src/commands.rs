@@ -345,6 +345,10 @@ impl Command {
                 | Self::CableColor2
                 | Self::CableColor3
                 | Self::CableColor4
+                | Self::AddCableGuide
+                | Self::RemoveCableGuide
+                | Self::ResetCableDrawing
+                | Self::ToggleBridges
         )
     }
 

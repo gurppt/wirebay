@@ -43,7 +43,6 @@ impl App {
             DockTab::View => &[
                 ToggleGrid,
                 ToggleLinks,
-                ToggleBridges,
                 ToggleIds,
                 ToggleConnectorIcons,
                 FoldLinks,

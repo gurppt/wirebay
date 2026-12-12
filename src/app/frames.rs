@@ -316,7 +316,7 @@ impl App {
         let movable = !frame.locked;
         self.select_frame_membership(id);
         if movable {
-            self.begin_block_move(Drag::Blocks { start, origins });
+            self.drag = Some(Drag::Blocks { start, origins });
         }
     }
     pub(crate) fn change_frame(&mut self, cmd: Command) {

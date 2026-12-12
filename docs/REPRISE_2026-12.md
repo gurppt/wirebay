@@ -29,6 +29,23 @@ souple ; elles ne sont plus un critère du lot physique.
   membres. Les appareils non rangés gardent pour l'instant leur présentation
   historique. Les commandes de pliage et de renommage restent disponibles.
 
+## Reprise fonctionnelle : cordons Rear
+
+En Rear, cliquer un lien ×N déploie les courbes plutôt que des trajets
+orthogonaux. La géométrie échantillonnée est commune au dessin, au pointage,
+aux labels et aux marqueurs de circulation. Les extrémités suivent les
+ancrages et leur orientation ; Front et Rear partagent le contour et les
+petits embouts. Les rubans ne masquent les voies que lorsqu'ils sont
+effectivement dessinés.
+
+Les guides des installations existantes restent lus, stockés sans
+modification et sauvegardés avec le câble et son label. Le nouveau dessin
+ignore leurs coordonnées ; aucun effet sur le câble physique. La
+réparation orthogonale, l'espacement des rails, les ponts et les commandes
+de poignées sont retirés. Les anciens boutons restent interprétables dans
+les profils de raccourcis pour que leur lecture ne perde pas les autres
+affectations. Le déplacement du label le long du dessin reste possible.
+
 ## Audit initial et correctif du catalogue
 
 Base `16d88b47e78d10a899cbae72dd350ae08bdf8382`, branche `main`. Les commits

@@ -94,7 +94,6 @@ impl Surface<'_> {
                     Command::ToggleGrid => a.dock.grid,
                     Command::ToggleLinks => a.show_rear_links,
                     Command::ToggleIds => a.dock.ids,
-                    Command::ToggleBridges => a.dock.bridges,
                     Command::ToggleConnectorIcons => a.show_connector_icons,
                     _ => false,
                 };

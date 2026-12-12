@@ -44,21 +44,3 @@ impl Rect {
         low <= high
     }
 }
-
-impl Rect {
-    /// An exact axis-aligned segment test which permits tangent contact with a
-    /// rectangle perimeter. A path through an object's interior is invalid.
-    pub(crate) fn intersects_interior(self, a: P, b: P) -> bool {
-        if a.x == b.x {
-            self.a.x < a.x
-                && a.x < self.b.x
-                && a.y.min(b.y).max(self.a.y) < a.y.max(b.y).min(self.b.y)
-        } else if a.y == b.y {
-            self.a.y < a.y
-                && a.y < self.b.y
-                && a.x.min(b.x).max(self.a.x) < a.x.max(b.x).min(self.b.x)
-        } else {
-            false
-        }
-    }
-}

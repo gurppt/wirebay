@@ -8,8 +8,6 @@ mod cords;
 pub(crate) mod dock;
 pub(crate) use cords::{curve as cord_curve, on_path};
 mod rear_geometry;
-mod rear_lanes;
-mod rear_stability;
 pub(crate) use rear_geometry::RearGeometry;
 mod files;
 mod frames;
@@ -122,11 +120,8 @@ pub struct ModuleMenu {
     pub x: i32,
     pub y: i32,
 }
-pub const CABLE_ACTIONS: [Command; 10] = [
+pub const CABLE_ACTIONS: [Command; 7] = [
     Command::CableProps,
-    Command::AddCableGuide,
-    Command::RemoveCableGuide,
-    Command::ResetCableDrawing,
     Command::GoCableSource,
     Command::GoCableDestination,
     Command::AssembleMultipair,
@@ -148,12 +143,6 @@ pub enum Hit {
 pub enum Drag {
     Divider(f64),
     Dock(i32),
-    Guide {
-        key: wirebay::document::project::RouteKey,
-        index: usize,
-        on_axis: bool,
-        draft: wirebay::document::project::RouteDrawing,
-    },
     CableLabel {
         key: wirebay::document::project::RouteKey,
         draft: wirebay::document::project::RouteDrawing,
@@ -283,15 +272,12 @@ pub struct App {
         wirebay::document::project::RouteKey,
         wirebay::document::project::RouteDrawing,
     >,
-    pub(crate) world_before_move: Option<rear_geometry::WorldCache>,
-    pub(crate) rear_world: std::cell::RefCell<rear_geometry::WorldCache>,
     pub(crate) rear_geometry_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<RearGeometry>)>>,
     pub open_relations: BTreeSet<DevicePair>,
     pub suspended_relations: Option<BTreeSet<DevicePair>>,
     pub rear_links: std::collections::BTreeMap<DevicePair, BTreeSet<u32>>,
     pub context_menu: Option<ModuleMenu>,
     pub cable_context: Option<P>,
-    pub(crate) cable_cursor: Option<P>,
     pub module_colors: std::collections::BTreeMap<UnitId, usize>,
 }
 impl App {
@@ -366,13 +352,10 @@ impl App {
             relation_picker: None,
             routes: Default::default(),
             rear_geometry_cache: Default::default(),
-            rear_world: Default::default(),
-            world_before_move: None,
             open_relations: BTreeSet::new(),
             suspended_relations: None,
             context_menu: None,
             cable_context: None,
-            cable_cursor: None,
             module_colors: std::collections::BTreeMap::new(),
             view: View::Rear,
             matrix: None,
@@ -838,7 +821,6 @@ impl App {
         self.range_start = None;
         self.range_targets.clear();
         self.drag = None;
-        self.world_before_move = None;
         self.hover = None;
         self.y_draft = None;
         self.port_context = None;
@@ -854,14 +836,6 @@ impl App {
         } else {
             p(0., 0.)
         }
-    }
-
-    pub(crate) fn begin_block_move(&mut self, drag: Drag) {
-        if self.view == View::Rear && !self.open_relations.is_empty() {
-            self.rear_geometry();
-            self.world_before_move = Some(self.rear_world.borrow().clone());
-        }
-        self.drag = Some(drag);
     }
 
     pub fn abort_pointer_gesture(&mut self) {
@@ -887,9 +861,6 @@ impl App {
                 }
             }
             Drag::Rack { id, origin, .. } => self.preview_rack_move(id, origin),
-            Drag::Guide { .. } => {
-                self.invalidate_rear_paths();
-            }
             Drag::Divider(ratio) => {
                 self.split_ratio = ratio;
                 self.update_viewports();
@@ -914,10 +885,6 @@ impl App {
             }
             Drag::Pan { origin, .. } => self.active_camera_mut().origin = origin,
             _ => (),
-        }
-        if let Some(world) = self.world_before_move.take() {
-            *self.rear_world.get_mut() = world;
-            self.rear_geometry_cache.get_mut().take();
         }
         self.hover = None;
         self.status = "Geste annulé".into();
@@ -1435,7 +1402,6 @@ impl App {
                 return;
             }
             3 => {
-                self.cable_cursor = Some(s);
                 if self.y_draft.is_none() {
                     if let Ok(Some(end)) = self.pick_pin(s, None) {
                         self.port_context = Some(end);
@@ -1454,17 +1420,11 @@ impl App {
                     }
                     _ => (),
                 }
-                let on_guide = self
-                    .selected_ids()
-                    .first()
-                    .and_then(|&id| self.detailed_route(id))
-                    .is_some_and(|key| self.guide_hit(key, s).is_some());
                 if !self.selected_ids().is_empty()
-                    && (on_guide
-                        || matches!(
-                            hit,
-                            Some(Hit::Cable(_) | Hit::Ribbon(_) | Hit::Relation(_)) | None
-                        ))
+                    && matches!(
+                        hit,
+                        Some(Hit::Cable(_) | Hit::Ribbon(_) | Hit::Relation(_)) | None
+                    )
                 {
                     let height = CABLE_MENU_TOP
                         + (self.cable_menu_actions().count() + self.cable_lengths().len()) as i32
@@ -1583,7 +1543,7 @@ impl App {
                         .iter()
                         .map(|&u| (u, self.layout.blocks[&u].pos))
                         .collect();
-                    self.begin_block_move(Drag::Blocks { start: w, origins });
+                    self.drag = Some(Drag::Blocks { start: w, origins });
                     return;
                 }
                 self.select_unit(unit);
@@ -1592,7 +1552,7 @@ impl App {
                         || self.doc.front_source(unit)
                         || self.rack_for(unit).is_some())
                 {
-                    self.begin_block_move(Drag::Block {
+                    self.drag = Some(Drag::Block {
                         unit,
                         start: w,
                         origin: self.active_layout().blocks[&unit].pos,
@@ -1756,25 +1716,6 @@ impl App {
                 unreachable!()
             }
             Some(Drag::MatrixBox { .. } | Drag::MatrixPatch { .. }) => unreachable!(),
-            Some(Drag::Guide {
-                index,
-                ref mut draft,
-                on_axis,
-                ..
-            }) => {
-                let (pos, vertical) = &mut draft.guides[index];
-                let snapped = w.snap();
-                let mut next = [snapped.x, snapped.y];
-                if on_axis {
-                    let axial_coordinate = usize::from(*vertical);
-                    next[axial_coordinate] = pos[axial_coordinate];
-                }
-                if next == *pos {
-                    return false;
-                }
-                *pos = next;
-                self.invalidate_rear_paths();
-            }
             Some(Drag::CableLabel { key, .. }) => {
                 let value = self
                     .rear_geometry()
@@ -1928,15 +1869,9 @@ impl App {
     }
 
     pub fn release(&mut self) {
-        if matches!(&self.drag, Some(Drag::Guide { key, .. }) if self.invalid_rear_drawing(*key)) {
-            self.abort_pointer_gesture();
-            self.status = "Tracé bloqué par un module / poignée remise en place".into();
-            return;
-        }
-        self.world_before_move = None;
         match self.drag.take() {
             Some(Drag::FileChoice(choice)) => self.release_file_choice(choice),
-            Some(Drag::Guide { key, draft, .. } | Drag::CableLabel { key, draft }) => {
+            Some(Drag::CableLabel { key, draft }) => {
                 let value = (draft != Default::default()).then_some(draft);
                 self.edit_drawing(key, value);
                 self.status = "Tracé graphique modifié / Ctrl+Z : annuler".into();

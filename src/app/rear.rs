@@ -100,14 +100,9 @@ impl App {
                     .get(&pair)
                     .into_iter()
                     .flatten()
-                    .flat_map(|path| path.points.windows(2))
-                    .map(|w| {
-                        let delta = w[1] - w[0];
-                        ((w[0] + w[1]) * 0.5, delta.x.abs() + delta.y.abs())
-                    })
-                    .filter(|(at, length)| *length >= 24. && room(*at))
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(at, _)| at);
+                    .flat_map(|path| [12, 8, 16, 5, 19].map(|index| path.points[index]))
+                    .find(|&at| room(at))
+                    .or_else(|| room(self.rear_line(pair).2).then(|| self.rear_line(pair).2));
                 if let Some(at) = center {
                     result.push((pair, at));
                 }
@@ -315,7 +310,7 @@ mod tests {
         assert_eq!(pair, (a, b));
         assert_eq!(app.rear_badge_width(pair), 13);
         let routes = app.rear_geometry();
-        assert_eq!(routes.paths[0].nearest(at, false).unwrap().2, 0.);
+        assert!(routes.paths[0].distance(at) < f64::EPSILON);
         assert_eq!(app.rear_hit(at), Some(pair));
         app.click_relation(at, pair);
         assert!(app.open_relations.is_empty());
@@ -385,7 +380,7 @@ fn contextual_geometry_does_not_change_module_selection_or_the_document() {
         assert!(trace
             .points
             .windows(2)
-            .all(|p| p[0].x == p[1].x || p[0].y == p[1].y));
+            .any(|p| p[0].x != p[1].x && p[0].y != p[1].y));
     }
     assert!(matches!(a.sel, Selection::Units(_)));
     assert!(selection == a.sel);

@@ -114,7 +114,6 @@ pub struct Surface<'a> {
     bold_gcs: BTreeMap<u32, u32>,
     size: (u16, u16),
     dashed: u32,
-    blocked_route: u32,
     stroke: u32,
     stroke_style: std::cell::Cell<(u32, u32)>,
     custom: u32,
@@ -199,14 +198,6 @@ impl<'a> Surface<'a> {
             dashed,
             &ChangeGCAux::new().line_style(LineStyle::ON_OFF_DASH),
         )?;
-        let blocked_route = c.generate_id()?;
-        c.create_gc(
-            blocked_route,
-            win,
-            &CreateGCAux::new()
-                .foreground(bitmap::true_color(ERROR, masks))
-                .line_style(LineStyle::ON_OFF_DASH),
-        )?;
         let custom = c.generate_id()?;
         c.create_gc(custom, win, &CreateGCAux::new().graphics_exposures(0))?;
         let stroke = c.generate_id()?;
@@ -225,7 +216,6 @@ impl<'a> Surface<'a> {
             custom_style: std::cell::Cell::new((u32::MAX, None)),
             win,
             dashed,
-            blocked_route,
             buf,
             depth: screen.root_depth,
             gcs,
@@ -653,7 +643,7 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed, self.blocked_route, self.custom, self.stroke])
+            .chain([self.dashed, self.custom, self.stroke])
         {
             self.c
                 .set_clip_rectangles(ClipOrdering::UNSORTED, gc, 0, 0, &[rect])?;
@@ -668,7 +658,7 @@ impl<'a> Surface<'a> {
             .chain(self.small_gcs.values())
             .chain(self.bold_gcs.values())
             .copied()
-            .chain([self.dashed, self.blocked_route, self.custom, self.stroke])
+            .chain([self.dashed, self.custom, self.stroke])
         {
             self.c.change_gc(gc, &ChangeGCAux::new().clip_mask(0u32))?;
         }
@@ -777,36 +767,12 @@ impl<'a> Surface<'a> {
                     if (selected.contains(&path.id) || trace == Some(path.id)) != emphasis {
                         continue;
                     }
-                    let points: Vec<_> = path.points.iter().copied().map(point).collect();
+                    let points = path.points.map(point);
                     if emphasis {
-                        self.stroke_line(&points, PICKED, 4)?;
+                        self.stroke_line(&points, PICKED, cable_width + 4)?;
                     }
-                    if path.degraded {
-                        self.c.poly_line(
-                            CoordMode::ORIGIN,
-                            self.buf,
-                            self.blocked_route,
-                            &points,
-                        )?;
-                    } else {
-                        self.stroke_line(&points, color(path.id), cable_width)?;
-                    }
+                    self.draw_cord(&points, color(path.id), cable_width)?;
                 }
-            }
-            for jump in geometry.jumps.iter().filter(|_| a.dock.bridges) {
-                let route = &geometry.paths[jump.over];
-                let coords = |x, y| point(jump.at + if jump.vertical { p(y, x) } else { p(x, y) });
-                self.stroke_line(&[coords(-4., 0.), coords(4., 0.)], BG, 4)?;
-                self.stroke_line(
-                    &[
-                        coords(-4., 0.),
-                        coords(-2., -3.),
-                        coords(2., -3.),
-                        coords(4., 0.),
-                    ],
-                    color(route.id),
-                    2,
-                )?;
             }
             for path in &geometry.paths {
                 if let Some((flow, signal)) = a
@@ -849,42 +815,6 @@ impl<'a> Surface<'a> {
                     let x = at.x as i32 - width / 2;
                     self.rect(x, at.y as i32 - 6, width, 13, DARK)?;
                     self.small_text(x + 3, at.y as i32 + 3, color(path.id), &label)?;
-                }
-                if picked {
-                    for &([x, y], _) in drawing.into_iter().flat_map(|d| &d.guides) {
-                        let at = camera.screen(p(x, y));
-                        self.rect(at.x as i32 - 4, at.y as i32 - 4, 8, 8, PICKED)?;
-                        self.rect(at.x as i32 - 2, at.y as i32 - 2, 4, 4, DARK)?;
-                    }
-                }
-            }
-            let mut first_legs = std::collections::BTreeMap::new();
-            for path in &geometry.paths {
-                if path.degraded || a.doc.cables[&path.id].distribution_y.is_none() {
-                    continue;
-                }
-                let [common, first, ..] = path.points.as_slice() else {
-                    continue;
-                };
-                if !path.ret {
-                    first_legs.insert(path.id, *first);
-                } else if let Some(&other) = first_legs.get(&path.id) {
-                    let d = *first - *common;
-                    let e = other - *common;
-                    if d.x * e.y == d.y * e.x && d.x * e.x + d.y * e.y > 0. {
-                        let junction = if d.x.abs() + d.y.abs() < e.x.abs() + e.y.abs() {
-                            *first
-                        } else {
-                            other
-                        };
-                        self.rect(
-                            junction.x.round() as i32 - 2,
-                            junction.y.round() as i32 - 2,
-                            5,
-                            5,
-                            color(path.id),
-                        )?;
-                    }
                 }
             }
             if input {
@@ -1287,14 +1217,11 @@ impl<'a> Surface<'a> {
                         cable_color(a, &a.doc.cables[&path.id])
                     };
                     let points = path.points.map(point);
+                    let width = if camera.zoom >= 0.65 { 3 } else { 1 };
                     if emphasized {
-                        self.stroke_line(&points, PICKED, 5)?;
+                        self.stroke_line(&points, PICKED, width + 4)?;
                     }
-                    if camera.zoom >= 0.65 {
-                        self.stroke_line(&points, color, 3)?;
-                    } else {
-                        self.line(&points, color)?;
-                    }
+                    self.draw_cord(&points, color, width)?;
                     if let Some((from_a, signal)) = a
                         .signal
                         .as_ref()
@@ -1393,6 +1320,27 @@ impl<'a> Surface<'a> {
             self.draw_connector(center, frame, viewport)?;
         }
         self.path_marker(a, face)
+    }
+
+    fn draw_cord(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
+        self.stroke_line(points, 0x000000, width + 2)?;
+        self.stroke_line(points, color, width)?;
+        let plug = |tip: Point, next: Point| {
+            let dx = f64::from(next.x) - f64::from(tip.x);
+            let dy = f64::from(next.y) - f64::from(tip.y);
+            let scale = (6. / dx.hypot(dy)).min(1.);
+            [
+                tip,
+                Point {
+                    x: tip.x + i(dx * scale),
+                    y: tip.y + i(dy * scale),
+                },
+            ]
+        };
+        let first = points[0];
+        let last = points[points.len() - 1];
+        self.stroke_line(&plug(first, points[1]), RIM, width + 1)?;
+        self.stroke_line(&plug(last, points[points.len() - 2]), RIM, width + 1)
     }
 
     fn stroke_line(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
@@ -2214,9 +2162,6 @@ impl<'a> Surface<'a> {
                         None => "Viser une prise libre / Relâcher ici : annuler".into(),
                     })
             }),
-            Some(Drag::Guide { key, .. }) if a.invalid_rear_drawing(*key) => {
-                "Tracé bloqué / Relâcher pour remettre la poignée en place".into()
-            }
             Some(Drag::Box { .. }) => "Cadre / Modules entiers, prises, puis câbles".into(),
             _ if matches!(a.sel, Selection::Group(_) | Selection::Ports(_)) => a.status.clone(),
             _ => message,
