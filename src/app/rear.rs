@@ -2,7 +2,7 @@ use super::{App, View};
 use crate::{
     document::{Cable, Document},
     instance::UnitId,
-    layout::{p, P},
+    layout::{p, P, SCENE_BITMAP_VISIBLE, SCENE_TITLE_PIXEL},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use wirebay::simulation::{Contact, Signal};
@@ -100,6 +100,7 @@ impl App {
 
     pub(crate) fn rear_badges(&self) -> Vec<(DevicePair, P)> {
         let area = self.camera_for(View::Rear).viewport;
+        let step = self.rear_badge_height() + 6;
         let mut result = Vec::new();
         for &pair in self.rear_links.keys() {
             if self.unfolded.contains(&pair.0) || self.unfolded.contains(&pair.1) {
@@ -115,7 +116,7 @@ impl App {
                             .rear_badge_width(pair)
                             .max(self.rear_badge_width(*other));
                         (pos.x - candidate.x).abs() >= f64::from(gap + 9)
-                            || (pos.y - candidate.y).abs() >= 19.
+                            || (pos.y - candidate.y).abs() >= f64::from(step)
                     })
             };
             let (_, _, center) = self.rear_line(pair);
@@ -124,12 +125,13 @@ impl App {
             }
             let point = std::iter::once(center)
                 .chain((1..=3).flat_map(|i| {
-                    let dy = f64::from(i * 19);
+                    let dy = f64::from(i * step);
+                    let dx = f64::from(self.rear_badge_width(pair) + 10);
                     [
                         center + p(0., dy),
                         center - p(0., dy),
-                        center + p(34., dy),
-                        center + p(-34., -dy),
+                        center + p(dx, dy),
+                        center + p(-dx, -dy),
                     ]
                 }))
                 .find(|&at| room(at))
@@ -140,7 +142,22 @@ impl App {
     }
 
     pub(crate) fn rear_badge_width(&self, pair: DevicePair) -> i32 {
-        badge_width(self.rear_links[&pair].len())
+        let pixel = self.camera_for(View::Rear).zoom * SCENE_TITLE_PIXEL;
+        if pixel < SCENE_BITMAP_VISIBLE {
+            5
+        } else {
+            let chars = self.rear_links[&pair].len().max(1).ilog10() + 2;
+            ((5. * f64::from(chars) + 4.) * pixel).ceil() as i32
+        }
+    }
+
+    pub(crate) fn rear_badge_height(&self) -> i32 {
+        let pixel = self.camera_for(View::Rear).zoom * SCENE_TITLE_PIXEL;
+        if pixel < SCENE_BITMAP_VISIBLE {
+            5
+        } else {
+            (11. * pixel).ceil() as i32
+        }
     }
 
     pub(crate) fn rear_cable_signal(&self, pair: DevicePair, cable: &Cable) -> Option<&Signal> {
@@ -205,7 +222,7 @@ impl App {
             .into_iter()
             .filter(|(key, center)| {
                 (screen.x - center.x).abs() <= f64::from(self.rear_badge_width(*key)) / 2. + 4.
-                    && (screen.y - center.y).abs() <= 9.
+                    && (screen.y - center.y).abs() <= f64::from(self.rear_badge_height()) / 2. + 3.
             })
             .map(|(key, center)| (key, (screen.x - center.x).hypot(screen.y - center.y)))
             .collect();
@@ -276,10 +293,6 @@ impl App {
     }
 }
 
-fn badge_width(count: usize) -> i32 {
-    (count.max(1).ilog10() as i32 + 2) * 5 + 6
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +311,7 @@ mod tests {
         app.activate(View::Rear);
         app.overview();
 
-        assert_eq!(app.rear_badge_width((a, b)), badge_width(1));
+        assert!(app.rear_badge_width((a, b)) >= 5);
         app.toggle_relation((a, b));
         assert!(app.unfolded.contains(&a) && app.unfolded.contains(&b));
         assert!(app.rear_badges().is_empty());

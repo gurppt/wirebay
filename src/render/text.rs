@@ -27,6 +27,40 @@ pub(super) struct BitmapFont {
 }
 
 impl BitmapFont {
+    fn bitmap_code(ch: char) -> usize {
+        match ch {
+            ' '..='~' => ch as usize - 32,
+            '\u{a0}'..='ÿ' => ch as usize - 160 + 95,
+            'Œ' => 191,
+            'œ' => 192,
+            'Ÿ' => 193,
+            '’' => 194,
+            '…' => 195,
+            '←'..='↓' => ch as usize - '←' as usize + 196,
+            _ => '?' as usize - 32,
+        }
+    }
+
+    pub(super) fn small_runs(text: &str, count: usize, mut run: impl FnMut(usize, usize, usize)) {
+        let font = include_bytes!("../../gfx/font/5x7.bin");
+        for (index, ch) in text.chars().take(count).enumerate() {
+            let start = Self::bitmap_code(ch) * 7;
+            for (row, &bits) in font[start..start + 7].iter().enumerate() {
+                Self::row_runs(bits, |x, len| run(index * 5 + x, row, len));
+            }
+        }
+    }
+
+    fn row_runs(mut bits: u8, mut run: impl FnMut(usize, usize)) {
+        while bits != 0 {
+            let start = bits.trailing_zeros();
+            let length = (bits >> start).trailing_ones();
+            let span = ((1u16 << length) - 1) << start;
+            bits &= !(span as u8);
+            run(start as usize, length as usize);
+        }
+    }
+
     pub fn open(c: &RustConnection, face: Face) -> Result<Self> {
         if std::env::var_os("WIREBAY_EMBEDDED_FONT").is_some() {
             return Ok(Self::embedded(face));
@@ -114,34 +148,19 @@ impl BitmapFont {
         let height = (self.ascent + self.descent) as usize;
         let mut pixels = Vec::new();
         for (i, ch) in text.chars().take(250).enumerate() {
-            let code = match ch {
-                ' '..='~' => ch as usize - 32,
-                '\u{a0}'..='ÿ' => ch as usize - 160 + 95,
-                'Œ' => 191,
-                'œ' => 192,
-                'Ÿ' => 193,
-                '’' => 194,
-                '…' => 195,
-                '←'..='↓' => ch as usize - '←' as usize + 196,
-                _ => '?' as usize - 32,
-            };
+            let code = Self::bitmap_code(ch);
             for (row, &bits) in self.bitmap[code * height..(code + 1) * height]
                 .iter()
                 .enumerate()
             {
-                let mut tail = bits;
-                while tail != 0 {
-                    let start = tail.trailing_zeros();
-                    let length = (tail >> start).trailing_ones();
-                    let span = ((1u8 << length) - 1) << start;
-                    tail &= !span;
+                Self::row_runs(bits, |start, length| {
                     pixels.push(Rectangle {
                         x: (x + i as i32 * i32::from(advance) + start as i32) as i16,
                         y: (y - i32::from(self.ascent) + row as i32) as i16,
                         width: length as u16,
                         height: 1,
                     });
-                }
+                });
             }
         }
         pixels

@@ -80,9 +80,15 @@ impl Surface<'_> {
             x + 9,
             y + 218,
             b.width - 18,
-            if d.error.is_empty() { MUTED } else { AMBER },
+            if d.error.is_empty() && a.theme_issue.is_none() {
+                MUTED
+            } else {
+                AMBER
+            },
             if d.error.is_empty() {
-                "Tab : champ   /   Cliquer sur R, V, B ou saisir le code hexadécimal"
+                a.theme_issue.as_deref().unwrap_or(
+                    "Tab : champ   /   Cliquer sur R, V, B ou saisir le code hexadécimal",
+                )
             } else {
                 &d.error
             },
@@ -94,6 +100,17 @@ impl Surface<'_> {
         ] {
             self.rect(at, y + 232, 104, 24, fill)?;
             self.text(at + 6, y + 248, WHITE, &label)?;
+        }
+        let theme = PreferencesDialog::theme_button(b);
+        self.rect(theme.x, theme.y, theme.width, theme.height, PANEL)?;
+        if let Some(y) = self.text_baseline(theme.y, theme.bottom(), MAIN_CELL) {
+            self.text_fit(
+                theme.x + 6,
+                y,
+                theme.width - 12,
+                WHITE,
+                "Recharger le thème",
+            )?;
         }
         Ok(())
     }

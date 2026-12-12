@@ -110,7 +110,7 @@ impl App {
         let detailed = if face == View::Rear {
             best(
                 &mut self
-                    .rear_geometry()
+                    .rear_geometry_at(screen)
                     .paths
                     .iter()
                     .map(|path| (path.id, path.distance(screen))),
@@ -134,7 +134,7 @@ impl App {
         let Selection::Cable(selected) = self.sel else {
             return closest;
         };
-        let geometry = self.rear_geometry();
+        let geometry = self.rear_geometry_at(at);
         let distance = |path: &super::rear_geometry::RearTrace| path.distance(at);
         let limit = geometry
             .paths
@@ -212,7 +212,7 @@ impl App {
                 .any(|line| screen.intersects_segment(line[0], line[1]))
         };
         let mut cables: BTreeSet<_> = if self.view == View::Rear {
-            self.rear_geometry()
+            self.rear_geometry_for_active_pane()
                 .paths
                 .iter()
                 .filter(|path| crosses(&path.points))

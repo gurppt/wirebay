@@ -1,11 +1,9 @@
-use super::{
-    device_color, hardware::muted_fill, App, Result, Surface, DARK, MUTED, PANEL, SMALL_CELL, WHITE,
-};
+use super::{device_color, hardware::muted_fill, App, Result, Surface, DARK, MUTED, PANEL, WHITE};
 use crate::{
     app::{BayDialog, Hit, View},
     document::{CabledPorts, PatchBadge},
     instance::UnitId,
-    layout::{Block, Camera, Viewport, FRONT_MODES_BOTTOM, FRONT_MODES_TOP},
+    layout::{p, Block, Camera, Viewport},
 };
 
 pub(super) struct BayGraphic<'a> {
@@ -86,19 +84,12 @@ impl Surface<'_> {
             title,
             draft,
         } = graphic;
-        let screen = camera.screen(block.pos);
         let z = camera.zoom;
-        let x = |v: f64| (screen.x + v * z).round() as i32;
-        let y = |v: f64| (screen.y + v * z).round() as i32;
-        let panel = Viewport {
-            x: x(0.),
-            y: y(0.),
-            width: x(block.size.x) - x(0.),
-            height: y(block.size.y) - y(0.),
-        };
+        let x = |v: f64| camera.pixel(block.pos + p(v, 0.)).x as i32;
+        let y = |v: f64| camera.pixel(block.pos + p(0., v)).y as i32;
         self.module_panel(
-            panel,
-            z,
+            block,
+            camera,
             accent,
             draft.is_none() && a.unit_selected(unit),
             title,
@@ -107,6 +98,20 @@ impl Surface<'_> {
         if !block.ports_visible(camera) {
             return Ok(());
         }
+        let centered_text = |area: Viewport, top, bottom, ink, text: &str| {
+            self.scene_text(
+                Viewport {
+                    y: top,
+                    height: bottom - top,
+                    ..area
+                },
+                camera.viewport,
+                z * super::scene_text::DETAIL_PIXEL,
+                ink,
+                text,
+                true,
+            )
+        };
 
         let badge = |pin: &crate::layout::Pin| {
             if let Some(editor) = draft {
@@ -124,14 +129,19 @@ impl Surface<'_> {
             cabled.patch_badge(&pin.end)
         };
         for pin in &block.pins {
-            let half_pitch = block.pin_pitch(pin) * 0.5;
-            let left = x(pin.offset.x - half_pitch) + 1;
+            let column = if face == View::Front {
+                pin.slot + 1
+            } else {
+                block.patch_pairs - pin.slot
+            };
+            let (left_edge, right_edge) = block.pair_span(column);
+            let left = x(left_edge + 1.);
             let top = y(pin.offset.y - 24.);
             let bottom = y(pin.offset.y + if block.single_row { 26. } else { 19. });
             let cell = Viewport {
                 x: left,
                 y: top,
-                width: x(pin.offset.x + half_pitch) - left - 1,
+                width: x(right_edge - 1.) - left,
                 height: bottom - top,
             };
             if cell.x >= camera.viewport.right()
@@ -148,18 +158,17 @@ impl Surface<'_> {
                 } else {
                     super::label_color(a, label.color)
                 };
-                muted_fill(color, DARK)
+                muted_fill(self.theme.rgb(color), self.theme.rgb(DARK))
             });
             self.rect(cell.x, cell.y, cell.width, cell.height, fill)?;
-            let jack = y(pin.offset.y);
-            let number_bottom = y(pin.offset.y - 8.).min(jack - 6);
-            let number = format!(
-                "{}{:02}",
-                if pin.far_side { 'B' } else { 'T' },
-                pin.slot + 1
-            );
-            if number.len() as i32 * i32::from(SMALL_CELL) + 2 <= cell.width {
-                self.centered_bay_text(cell, cell.y + 1, number_bottom, MUTED, &number)?;
+            let number_bottom = y(pin.offset.y - 9.);
+            if z >= super::scene_text::MIN_PIXEL {
+                let number = format!(
+                    "{}{:02}",
+                    if pin.far_side { 'B' } else { 'T' },
+                    pin.slot + 1
+                );
+                centered_text(cell, cell.y + 1, number_bottom, MUTED, &number)?;
             }
             let (role, group) = label.map_or(("", ""), |label| {
                 (
@@ -171,23 +180,19 @@ impl Surface<'_> {
                     },
                 )
             });
-            let text_top = y(pin.offset.y + 7.).max(jack + 6);
+            let text_top = y(pin.offset.y + 10.);
             let text_bottom = cell.bottom() - 1;
             let name = if role.is_empty() { group } else { role };
             let group_top = (text_top + text_bottom) / 2;
             if !role.is_empty()
                 && !group.is_empty()
-                && self
-                    .text_baseline(text_top, group_top, SMALL_CELL)
-                    .is_some()
-                && self
-                    .text_baseline(group_top, text_bottom, SMALL_CELL)
-                    .is_some()
+                && f64::from((text_bottom - group_top).min(group_top - text_top))
+                    >= super::scene_text::CELL_HEIGHT * z
             {
-                self.centered_bay_text(cell, text_top, group_top, WHITE, role)?;
-                self.centered_bay_text(cell, group_top, text_bottom, MUTED, group)?;
+                centered_text(cell, text_top, group_top, WHITE, role)?;
+                centered_text(cell, group_top, text_bottom, MUTED, group)?;
             } else {
-                self.centered_bay_text(cell, text_top, text_bottom, WHITE, name)?;
+                centered_text(cell, text_top, text_bottom, WHITE, name)?;
             }
         }
 
@@ -207,13 +212,7 @@ impl Surface<'_> {
             } else {
                 block.patch_pairs + 1 - pair
             };
-            let (left, right) = block.pair_span(column);
-            let cell = Viewport {
-                x: x(left) + 1,
-                y: y(FRONT_MODES_TOP),
-                width: x(right) - x(left) - 2,
-                height: y(FRONT_MODES_BOTTOM) - y(FRONT_MODES_TOP),
-            };
+            let cell = block.mode_cell(camera, column);
             if cell.x >= camera.viewport.right() || cell.right() <= camera.viewport.x {
                 continue;
             }
@@ -261,7 +260,7 @@ impl Surface<'_> {
                     self.rect(cx, cell.bottom() - 2 - dash, 1, dash, ink)?;
                 }
             }
-            self.centered_bay_text(
+            centered_text(
                 label_area,
                 cell.y,
                 cell.bottom(),
@@ -270,35 +269,6 @@ impl Surface<'_> {
             )?;
         }
         Ok(())
-    }
-
-    fn centered_bay_text(
-        &self,
-        area: Viewport,
-        top: i32,
-        bottom: i32,
-        ink: u32,
-        text: &str,
-    ) -> Result<()> {
-        let Some(baseline) = self.text_baseline(top, bottom, SMALL_CELL) else {
-            return Ok(());
-        };
-        let room = area.width - 2;
-        if text.is_empty() || room < i32::from(SMALL_CELL) {
-            return Ok(());
-        }
-        let width = text.chars().count() as i32 * i32::from(SMALL_CELL);
-        if width <= room {
-            self.raster_text(
-                area.x + (area.width - width) / 2,
-                baseline,
-                ink,
-                SMALL_CELL,
-                text,
-            )
-        } else {
-            self.text_fit_at_size(area.x + 1, baseline, room, ink, text, SMALL_CELL)
-        }
     }
 }
 

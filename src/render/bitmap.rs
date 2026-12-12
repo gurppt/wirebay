@@ -181,6 +181,59 @@ pub(super) fn connector_frame(kind: ConnectorKind, rollover: bool) -> Option<Vie
 }
 
 impl Surface<'_> {
+    pub(super) fn scene_connector(
+        &self,
+        center: crate::layout::P,
+        frame: Viewport,
+        camera: &crate::layout::Camera,
+        ink: u32,
+    ) -> Result<()> {
+        use crate::layout::p;
+        let colors = usize::from(CONNECTOR_ATLAS[4]);
+        let (palette, pixels) = CONNECTOR_ATLAS[5..].split_at(colors * 4);
+        let stride = usize::from(u16::from_le_bytes([CONNECTOR_ATLAS[0], CONNECTOR_ATLAS[1]]));
+        let marked = |index: &u8| {
+            let i = usize::from(*index) * 4;
+            palette[i + 3] != 0
+                && u16::from(palette[i]) + u16::from(palette[i + 1]) + u16::from(palette[i + 2])
+                    >= 420
+        };
+        let half = f64::from(CONNECTOR_SIZE) / 2.;
+        let origin = center - p(half, half);
+        let clip = camera.viewport;
+        let mut batch = self.scene_runs.borrow_mut();
+        batch.clear();
+        for (y, row) in pixels.chunks_exact(stride).enumerate() {
+            let mut x = 0;
+            for run in row[frame.x as usize..frame.right() as usize]
+                .chunk_by(|a, b| marked(a) == marked(b))
+            {
+                if marked(&run[0]) {
+                    let area =
+                        camera.pixel_rect(origin + p(x as f64, y as f64), p(run.len() as f64, 1.));
+                    let left = area.x.max(clip.x);
+                    let top = area.y.max(clip.y);
+                    let right = area.right().min(clip.right());
+                    let bottom = area.bottom().min(clip.bottom());
+                    if left < right && top < bottom {
+                        batch.push(Rectangle {
+                            x: left as i16,
+                            y: top as i16,
+                            width: (right - left) as u16,
+                            height: (bottom - top) as u16,
+                        });
+                    }
+                }
+                x += run.len();
+            }
+        }
+        if !batch.is_empty() {
+            let gc = self.color_gc(ink, self.gcs.get(&ink).copied(), None)?;
+            self.c.poly_fill_rectangle(self.buf, gc, &batch)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn draw_connector(
         &self,
         center: Point,

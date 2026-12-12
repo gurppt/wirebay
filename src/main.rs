@@ -13,6 +13,7 @@ mod relations;
 mod render;
 mod selection;
 mod text_input;
+mod theme;
 
 use app::App;
 use commands::{Chord, ALT, CTRL, SHIFT, SUPER};
@@ -243,6 +244,7 @@ fn main() -> Result<()> {
         }
         app.load_shortcuts();
         app.load_preferences();
+        app.reload_theme();
         app.load_file_directories();
     }
     let mut surface = Surface::new(&c, win, screen, w, h)?;

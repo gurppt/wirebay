@@ -500,11 +500,10 @@ impl Surface<'_> {
         self.clip(area)?;
         let accent = ed.color.map_or_else(
             || ed.target.map_or(TEAL, |unit| device_color(a, unit)),
-            |index| a.preferences.devices[index],
+            |index| a.device_palette()[index],
         );
         for (index, &color) in a
-            .preferences
-            .devices
+            .device_palette()
             .iter()
             .enumerate()
             .filter(|_| ed.relations.is_none())

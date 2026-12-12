@@ -7,10 +7,9 @@ mod connect_to;
 mod cords;
 pub(crate) mod dock;
 pub(crate) use cords::{curve as cord_curve, on_path};
-mod rear_geometry;
-pub(crate) use rear_geometry::RearGeometry;
 mod files;
 mod frames;
+mod rear_geometry;
 pub(crate) use frames::ParcRow;
 mod inventory;
 mod matrix;
@@ -27,7 +26,7 @@ mod paths;
 mod preferences;
 mod presets;
 pub use paths::{outcome_label, PathPanel};
-pub use preferences::{Preferences, PreferencesDialog, INTERACTION_COLORS};
+pub use preferences::{Preferences, PreferencesDialog};
 pub use presets::ACTIONS as PRESET_ACTIONS;
 mod table_panel;
 pub use table_panel::TablePanel;
@@ -277,6 +276,9 @@ pub struct App {
     pub about: Option<About>,
     pub flash: Option<ConnectionFlash>,
     pub preferences: Preferences,
+    pub(crate) theme: crate::theme::Theme,
+    pub(crate) theme_issue: Option<String>,
+    pub(crate) project_device_palette: Option<[u32; 10]>,
     pub preferences_dialog: Option<PreferencesDialog>,
     pub source_picker: Option<usize>,
     pub signal_sources: Vec<wirebay::simulation::Terminal>,
@@ -295,7 +297,7 @@ pub struct App {
         wirebay::document::project::RouteKey,
         wirebay::document::project::RouteDrawing,
     >,
-    pub(crate) rear_geometry_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<RearGeometry>)>>,
+    pub(crate) rear_geometry_cache: std::cell::RefCell<Option<rear_geometry::RearProjectionCache>>,
     /// Devices whose individual rear connections are unfolded.
     pub unfolded: BTreeSet<UnitId>,
     pub rear_links: std::collections::BTreeMap<DevicePair, BTreeSet<u32>>,
@@ -357,6 +359,9 @@ impl App {
             about: None,
             flash: None,
             preferences: Preferences::default(),
+            theme: Default::default(),
+            theme_issue: None,
+            project_device_palette: None,
             preferences_dialog: None,
             source_picker: None,
             signal_sources: Vec::new(),
@@ -453,6 +458,28 @@ impl App {
                 crate::document::PatchColor::Palette(n) => usize::from(n),
             }
         })
+    }
+
+    pub(crate) fn device_palette(&self) -> &[u32; 10] {
+        self.project_device_palette
+            .as_ref()
+            .unwrap_or(&self.preferences.devices)
+    }
+
+    pub(crate) fn reload_theme(&mut self) {
+        let Some(dir) = crate::commands::config_directory() else {
+            return;
+        };
+        match crate::theme::Theme::load(&dir.join("theme.json")) {
+            Ok(theme) => {
+                self.theme = theme;
+                self.theme_issue = None;
+            }
+            Err(error) => {
+                self.theme = Default::default();
+                self.theme_issue = Some(format!("Miami / thème externe : {error}"));
+            }
+        }
     }
 
     const MODULE_ACTIONS: [Command; 8] = [
@@ -1664,19 +1691,18 @@ impl App {
         if !self.in_canvas(s) {
             return None;
         }
-        if let Ok(Some(end)) = self.pick_pin_in(face, s, None) {
-            return Some(Hit::Pin(end));
-        }
-        let world = self.camera_at(s, face).world(s);
+        let camera = self.camera_at(s, face);
         if face == View::Front {
-            for (&unit, block) in &self.front_layout.blocks {
-                if let Some(pair) = block
-                    .mode_at(world)
-                    .filter(|_| block.modes_visible(self.camera_at(s, View::Front)))
-                {
-                    return Some(Hit::Mode(unit, pair));
+            for (&unit, block) in self.front_layout.blocks.iter().rev() {
+                if self.doc.has_normalisation(unit) && !self.hidden_in(unit, face) {
+                    if let Some(pair) = block.mode_at(camera, s) {
+                        return Some(Hit::Mode(unit, pair));
+                    }
                 }
             }
+        }
+        if let Ok(Some(end)) = self.pick_pin_in(face, s, None) {
+            return Some(Hit::Pin(end));
         }
         if face == View::Rear {
             for ribbon in self.ribbons() {
@@ -1696,12 +1722,7 @@ impl App {
             .iter()
             .rev()
             .find(|(&unit, b)| {
-                !self.hidden_in(unit, face)
-                    && (Rect {
-                        a: b.pos,
-                        b: b.pos + b.size,
-                    })
-                    .contains(world)
+                !self.hidden_in(unit, face) && camera.pixel_rect(b.pos, b.size).contains(s)
             })
             .map(|(&unit, _)| Hit::Unit(unit))
     }
@@ -1803,7 +1824,7 @@ impl App {
             Some(Drag::MatrixBox { .. } | Drag::MatrixPatch { .. }) => unreachable!(),
             Some(Drag::CableLabel { key, .. }) => {
                 let value = self
-                    .rear_geometry()
+                    .rear_geometry_for_active_pane()
                     .paths
                     .iter()
                     .find(|path| path.key() == key)
@@ -2545,6 +2566,22 @@ mod tests {
             Some(Hit::Mode(..))
         ));
     }
+    #[test]
+    fn visible_front_mode_takes_precedence_over_nearby_pin_tolerance() {
+        let mut doc = Document::empty();
+        let unit = doc.install_patchbay(24).unwrap();
+        let mut a = App::with_document(1024, 600, doc);
+        a.activate(View::Front);
+        let pos = a.front_layout.blocks[&unit].pos;
+        a.front_camera.origin = pos;
+        a.front_camera.zoom = 0.25;
+        let block = &a.front_layout.blocks[&unit];
+        let cell = block.mode_cell(&a.front_camera, 1);
+        let at = p(f64::from(cell.x + cell.width / 2), f64::from(cell.y));
+        assert!(a.pick_pin_in(View::Front, at, None).unwrap().is_some());
+        assert!(a.hit(at) == Some(Hit::Mode(unit, 1)));
+    }
+
     #[test]
     fn rear_identifies_ends_without_changing_cables() {
         let mut a = App::new(1024, 600);

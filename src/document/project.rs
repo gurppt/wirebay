@@ -18,7 +18,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const VERSION: u32 = 12;
+const PALETTE_VERSION: u32 = 13;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub const MODULE_COLOR_COUNT: usize = 10;
@@ -130,6 +130,11 @@ impl Default for DockState {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectLayout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_palette: Option<[u32; MODULE_COLOR_COUNT]>,
+    /// Resolve old palette indices against the desktop's historical preferences.
+    #[serde(skip)]
+    pub legacy_device_palette: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty", with = "rows")]
     pub frames: BTreeMap<u32, StudioFrame>,
     pub dock: DockState,
@@ -163,6 +168,8 @@ pub struct ProjectLayout {
 impl Default for ProjectLayout {
     fn default() -> Self {
         Self {
+            device_palette: None,
+            legacy_device_palette: false,
             frames: Default::default(),
             dock: Default::default(),
             rear: BTreeMap::new(),
@@ -248,13 +255,15 @@ impl From<&Project> for Stored {
                 .keys()
                 .any(|spec| matches!(spec.ends, CableEnds::Distribution { .. }));
         Self {
-            schema_version: if !project.layout.unfolded.is_empty()
+            schema_version: if project.layout.device_palette.is_some() {
+                PALETTE_VERSION
+            } else if !project.layout.unfolded.is_empty()
                 || doc
                     .instances
                     .values()
                     .any(|instance| instance.definition.panel_units.is_some())
             {
-                VERSION
+                12
             } else if project
                 .layout
                 .frames
@@ -318,11 +327,14 @@ impl Project {
         }
         let mut data: Stored = serde_json::from_slice(&bytes)
             .map_err(|error| format!("JSON d’installation illisible ({error})"))?;
-        if !(1..=VERSION).contains(&data.schema_version) {
+        if !(1..=PALETTE_VERSION).contains(&data.schema_version) {
             return Err(format!(
                 "Version d’installation non prise en charge ({})",
                 data.schema_version
             ));
+        }
+        if data.schema_version < PALETTE_VERSION && data.layout.device_palette.is_some() {
+            return Err("La palette d’installation nécessite la version 13".into());
         }
         for instance in data.instances.values_mut() {
             if instance.kind == UnitKind::Hardware {
@@ -348,6 +360,8 @@ impl Project {
             layout: data.layout,
         };
         project.validate()?;
+        project.layout.legacy_device_palette =
+            data.schema_version < PALETTE_VERSION && project.has_indexed_device_colors();
         // Legacy projects opened individual pairs. Carry their active endpoints
         // forward; globally suspended relations were already folded.
         let layout = &mut project.layout;
@@ -372,6 +386,19 @@ impl Project {
             return Err("Fichier d’installation trop volumineux".into());
         }
         atomic_write(path, &bytes, replace).map_err(|error| error.to_string())
+    }
+
+    pub fn has_indexed_device_colors(&self) -> bool {
+        self.layout
+            .rear
+            .values()
+            .any(|placement| placement.color.is_some())
+            || !self.layout.frames.is_empty()
+            || self
+                .document
+                .multipairs
+                .values()
+                .any(|pair| pair.color.is_some())
     }
 
     pub fn revision(&self) -> Result<u64, serde_json::Error> {
@@ -545,6 +572,14 @@ impl Project {
 
 impl ProjectLayout {
     fn validate(&self, doc: &Document) -> Result<(), String> {
+        if self
+            .device_palette
+            .iter()
+            .flatten()
+            .any(|&color| color > 0xffffff)
+        {
+            return Err("Couleur RGB de palette d’installation invalide".into());
+        }
         let point = |coords: [f64; 2]| coords.iter().all(|v| v.abs() <= f64::from(i32::MAX) / 4.);
         if self.rear.iter().any(|(&id, placement)| {
             doc.instance(id).is_none()
@@ -688,6 +723,86 @@ mod tests {
             std::env::temp_dir().join(format!("wirebay-project-{}-{serial}", std::process::id()));
         fs::create_dir(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn indexed_colors_trigger_legacy_resolution_and_round_trip_with_v13_palette() {
+        let directory = test_directory();
+        let path = directory.join("palette.wirebay.json");
+        let mut project = Project {
+            document: Document::empty(),
+            sources: Vec::new(),
+            tests: Vec::new(),
+            layout: ProjectLayout::default(),
+        };
+        let bay = project.document.install_patchbay(4).unwrap();
+        project.save(&path, false).unwrap();
+        assert!(!Project::load(&path).unwrap().layout.legacy_device_palette);
+
+        let placement = Placement {
+            position: [10., 20.],
+            horizontal: true,
+            color: Some(5),
+        };
+        project.layout.rear.insert(bay, placement);
+        project.save(&path, true).unwrap();
+        assert!(Project::load(&path).unwrap().layout.legacy_device_palette);
+        project.layout.rear.clear();
+
+        let mut frame = StudioFrame {
+            folded: false,
+            name: "Régie".into(),
+            members: [bay].into_iter().collect(),
+            color: 7,
+            locked: false,
+            rack: None,
+        };
+        project.layout.frames.insert(1, frame.clone());
+        project.save(&path, true).unwrap();
+        assert!(Project::load(&path).unwrap().layout.legacy_device_palette);
+        frame.rack = Some(RackPlacement {
+            origin: [0, 0],
+            order: vec![bay],
+        });
+        project.layout.frames.insert(1, frame.clone());
+        project.save(&path, true).unwrap();
+        assert!(Project::load(&path).unwrap().layout.legacy_device_palette);
+        project.layout.frames.clear();
+
+        let pair = Multipair {
+            name: "Lignes".into(),
+            length_mm: None,
+            left: crate::document::Plug::Trs,
+            right: crate::document::Plug::Trs,
+            color: Some(2),
+            lanes: vec![None; 2],
+        };
+        project.document.swap_multipair(1, Some(pair)).unwrap();
+        project.save(&path, true).unwrap();
+        let legacy = Project::load(&path).unwrap();
+        assert!(legacy.layout.legacy_device_palette);
+        assert_eq!(legacy.layout.device_palette, None);
+        assert_eq!(legacy.revision().unwrap(), project.revision().unwrap());
+
+        project.layout.rear.insert(bay, placement);
+        project.layout.frames.insert(1, frame);
+        project.layout.device_palette = Some([0x123456; MODULE_COLOR_COUNT]);
+        project.save(&path, true).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["schema_version"], 13);
+        assert!(json["layout"].get("legacy_device_palette").is_none());
+        let saved = Project::load(&path).unwrap();
+        assert!(!saved.layout.legacy_device_palette);
+        assert_eq!(saved.layout.device_palette, project.layout.device_palette);
+        assert_eq!(saved.layout.rear[&bay].color, Some(5));
+        assert_eq!(saved.layout.frames[&1].color, 7);
+        assert_eq!(saved.document.multipairs[&1].color, Some(2));
+
+        json["layout"]["device_palette"][0] = 0x1000000.into();
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(Project::load(&path).is_err());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

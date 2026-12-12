@@ -162,19 +162,18 @@ impl Surface<'_> {
             }
             Member::Unit(id) => {
                 let b = &a.layout.blocks[&id];
-                a.camera.screen(b.pos + b.size * 0.5)
+                a.camera_for(View::Rear).screen(b.pos + b.size * 0.5)
             }
         };
         for ((left, right), (ids, signal)) in groups {
             let from = center(left);
             let to = center(right);
             let col = signal.unwrap_or(RIM);
-            self.line(&[point(from), point(to)], col)?;
+            let camera = a.camera_for(View::Rear);
+            self.canvas_line([from, to], camera.viewport, col, 0)?;
             let at = (from + to) * 0.5;
             let label = format!("×{}", ids.len());
-            let w = label.chars().count() as i32 * 5 + 6;
-            self.rect(at.x as i32 - w / 2, at.y as i32 - 6, w, 12, DARK)?;
-            self.small_text(at.x as i32 - w / 2 + 3, at.y as i32 + 3, col, &label)?;
+            self.scene_label(at, camera, col, &label)?;
         }
         Ok(())
     }

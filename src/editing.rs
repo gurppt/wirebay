@@ -3,10 +3,8 @@ use crate::document::bay::BayConfig;
 use crate::instance::UnitId;
 use crate::{
     app::{App, Selection, View},
-    document::{
-        Cable, ConnectorKind, End, NormalMode, PatchLabelOverride, PatchState, RemovedUnit,
-    },
-    layout::{connector_icon_fits, Block, CONNECTOR_RADIUS, P},
+    document::{Cable, End, NormalMode, PatchLabelOverride, PatchState, RemovedUnit},
+    layout::{Block, P},
 };
 use std::collections::{BTreeSet, VecDeque};
 use wirebay::document::inventory::CableSpec;
@@ -857,12 +855,7 @@ impl App {
             return Ok(None);
         }
         let mut found = Vec::new();
-        let icon_reach = f64::from(CONNECTOR_RADIUS);
-        let reach = if self.show_connector_icons {
-            (icon_reach + 1.).max(8.)
-        } else {
-            8.
-        };
+        let reach = f64::from(camera.jack_radius()).max(8.);
         for (&unit, b) in &self.layout_for(view).blocks {
             if self.hidden_in(unit, view) {
                 continue;
@@ -880,19 +873,11 @@ impl App {
                 continue;
             }
             for pin in &b.pins {
-                let center = camera.screen(b.pos + pin.offset);
+                let center = camera.pixel(b.pos + pin.offset);
                 let delta = s - center;
                 let d = delta.x.hypot(delta.y);
                 let pitch = b.pin_pitch(pin) * camera.zoom;
-                if d <= 8.
-                    || (s.x - center.x.round()).abs() <= icon_reach
-                        && (s.y - center.y.round()).abs() <= icon_reach
-                        && connector_icon_fits(self.show_connector_icons, pitch)
-                        && self
-                            .doc
-                            .socket(&pin.end)
-                            .is_some_and(|socket| socket.connector_kind() != ConnectorKind::Unknown)
-                {
+                if d <= reach {
                     let valid = from.is_none_or(|e| self.doc.validate_drop(e, &pin.end).is_ok());
                     found.push((!valid, d, &pin.end, pitch));
                 }

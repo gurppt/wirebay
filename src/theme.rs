@@ -1,0 +1,136 @@
+//! Resolved sRGB colors for the built-in Miami theme.
+//!
+//! Render and interaction roles describe the interface. Palette slots supply
+//! defaults for document colors; a stored RGB keeps its own value.
+
+use serde::Deserialize;
+use std::{io::Read, path::Path};
+
+// Picked, active, ready, pending, error.
+pub const INTERACTION_COLORS: [u32; 5] = [0xfaf7ff, 0x57e5d2, 0x83eac1, 0xffb266, 0xff4b72];
+
+// Role tokens live above the RGB range; document and custom colors pass through.
+const ROLE_START: u32 = 0x1000000;
+
+macro_rules! roles {
+    ($($name:ident = $variant:ident => $key:literal : $rgb:expr),+ $(,)?) => {
+        #[repr(u32)]
+        enum Role { $($variant),+ }
+        $(pub(crate) const $name: u32 = ROLE_START + Role::$variant as u32;)+
+        pub(crate) const ROLES: &[u32] = &[$($name),+];
+        const KEYS: &[&str] = &[$($key),+];
+        const MIAMI: [u32; ROLES.len()] = [$($rgb),+];
+    };
+}
+
+roles! {
+    BG = Canvas => "canvas": 0x0a0b1e, GRID = Grid => "grid": 0x2c2550,
+    DARK = Chrome => "chrome": 0x141235, PANEL = Panel => "panel": 0x221a47,
+    RIM = Border => "border": 0x76538c, WHITE = Text => "text": 0xe0e4f5, MUTED = MutedText => "muted_text": 0xa59fbd,
+    AMBER = Notice => "notice": 0xffc77b, TEAL = Accent => "accent": 0x00bfa5, TEAL_DARK = AccentFill => "accent_fill": 0x123c46,
+    SELECTED = SelectedFill => "selected_fill": 0x3d1e5a, BLUE = Blue => "blue": 0x7ea7ff,
+    VIOLET = Violet => "violet": 0xae91f2, GREEN = Green => "green": 0x8bda8a, RED = Red => "red": 0xec6387,
+    ORANGE = Orange => "orange": 0xff7a59, CYAN = Cyan => "cyan": 0x6adceb, PINK = Pink => "pink": 0xee95d7, SAND = Sand => "sand": 0xe7cf99,
+    PICKED = Picked => "picked": INTERACTION_COLORS[0], ACTIVE = Active => "active": INTERACTION_COLORS[1],
+    READY = Ready => "ready": INTERACTION_COLORS[2], PENDING = Pending => "pending": INTERACTION_COLORS[3],
+    ERROR = Error => "error": INTERACTION_COLORS[4], CORD_EDGE = CordEdge => "cord_edge": 0x080916,
+}
+
+pub(crate) const DEVICE_COLORS: [u32; 10] = [
+    0xff0066, 0xff4500, 0xff9900, 0xffd700, 0x39ff14, 0x00ffcc, 0x00e5ff, 0x1a75ff, 0x8b00ff,
+    0xff00cc,
+];
+
+// Teal, violet, blue, amber. Cables otherwise inherit their owner’s color.
+pub(crate) const CABLE_COLORS: [u32; 4] = [
+    DEVICE_COLORS[5],
+    DEVICE_COLORS[8],
+    DEVICE_COLORS[7],
+    DEVICE_COLORS[2],
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Theme {
+    roles: [u32; ROLES.len()],
+    pub(crate) devices: [u32; 10],
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ThemeFile {
+    roles: std::collections::BTreeMap<String, String>,
+    devices: Option<[String; 10]>,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            roles: MIAMI,
+            devices: DEVICE_COLORS,
+        }
+    }
+}
+
+#[test]
+fn theme_overrides_roles_without_remapping_rgb() {
+    let theme = Theme::parse(br##"{"roles":{"canvas":"#123456"}}"##).unwrap();
+    assert_eq!(theme.rgb(BG), 0x123456);
+    assert_eq!(theme.rgb(WHITE), Theme::default().rgb(WHITE));
+    assert_eq!(theme.rgb(0x0a0b1e), 0x0a0b1e);
+    assert!(Theme::parse(br##"{"roles":{"canvas":"#zzzzzz"}}"##).is_err());
+    assert!(Theme::parse(br##"{"roles":{"unknown":"#123456"}}"##).is_err());
+}
+
+impl Theme {
+    pub(crate) fn rgb(&self, color: u32) -> u32 {
+        if color >= ROLE_START {
+            self.roles[(color - ROLE_START) as usize]
+        } else {
+            color
+        }
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let file: ThemeFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        let mut theme = Self::default();
+        let rgb = |value: &str| {
+            let digits = value.strip_prefix('#').filter(|digits| {
+                digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+            });
+            digits
+                .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+                .ok_or_else(|| format!("Couleur invalide : {value}"))
+        };
+        for (key, value) in file.roles {
+            let index = KEYS
+                .iter()
+                .position(|name| *name == key)
+                .ok_or_else(|| format!("Rôle inconnu : {key}"))?;
+            theme.roles[index] = rgb(&value)?;
+        }
+        if let Some(colors) = file.devices {
+            for (slot, value) in theme.devices.iter_mut().zip(colors) {
+                *slot = rgb(&value)?;
+            }
+        }
+        Ok(theme)
+    }
+
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut bytes = Vec::new();
+        file.take(16_385)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > 16_384 {
+            return Err("Fichier de thème trop volumineux".into());
+        }
+        Self::parse(&bytes)
+    }
+}

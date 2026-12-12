@@ -13,11 +13,12 @@ mod patchbay;
 mod paths;
 mod preferences;
 mod presets;
+mod scene_text;
 mod shortcuts;
 mod text;
+use crate::theme::*;
 use crate::{
     app::{App, Drag, Hit, ModuleMenu, Selection, View, LIST_START},
-    document::ConnectorKind,
     instance::UnitId,
     layout::*,
 };
@@ -25,12 +26,6 @@ use std::collections::BTreeMap;
 use text::{BitmapFont, Face, TextStyle, MAIN_CELL, SMALL_CELL};
 use x11rb::{connection::Connection, protocol::xproto::*, rust_connection::RustConnection};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const ERROR: u32 = crate::app::INTERACTION_COLORS[4];
-const PICKED: u32 = crate::app::INTERACTION_COLORS[0];
-const ACTIVE: u32 = crate::app::INTERACTION_COLORS[1];
-const READY: u32 = crate::app::INTERACTION_COLORS[2];
-const PENDING: u32 = crate::app::INTERACTION_COLORS[3];
-const CONNECTOR_RING: u16 = CONNECTOR_RADIUS + 2;
 fn bay_color(a: &App, unit: UnitId) -> u32 {
     let number = a
         .doc
@@ -40,27 +35,13 @@ fn bay_color(a: &App, unit: UnitId) -> u32 {
         .unwrap_or(1);
     [TEAL, VIOLET, BLUE, GREEN, AMBER, PINK][number.saturating_sub(1) % 6]
 }
-const BG: u32 = 0x202934;
-const GRID: u32 = 0x374553;
-const DARK: u32 = 0x151d27;
-const PANEL: u32 = 0x3c4956;
-const RIM: u32 = 0x6c7985;
-const WHITE: u32 = 0xeff1df;
-const MUTED: u32 = 0xb3c2c6;
-const AMBER: u32 = 0xffbc66;
-const TEAL: u32 = 0x8dd3c1;
-const TEAL_DARK: u32 = 0x294943;
-const SELECTED: u32 = 0x34495a;
-const BLUE: u32 = 0x9ebde3;
-const VIOLET: u32 = 0xc6abcd;
-const GREEN: u32 = 0x9acb8c;
-const RED: u32 = 0xe47b78;
-const ORANGE: u32 = 0xe49b63;
-const CYAN: u32 = 0x79c7d3;
-const PINK: u32 = 0xd58bad;
-const SAND: u32 = 0xd7c486;
 fn device_color(a: &App, device: UnitId) -> u32 {
-    a.preferences.devices[a.module_color_index(device)]
+    let index = a.module_color_index(device);
+    if a.module_colors.contains_key(&device) {
+        a.device_palette()[index]
+    } else {
+        a.theme.devices[index]
+    }
 }
 fn cable_color(a: &App, cable: &crate::document::Cable) -> u32 {
     a.cable_owner(cable)
@@ -91,12 +72,12 @@ fn signal_color(signal: &wirebay::simulation::Signal) -> u32 {
 fn source_color(source: usize) -> u32 {
     [TEAL, BLUE, VIOLET, GREEN, ORANGE, CYAN, PINK][source % 7]
 }
-fn shade(rgb: u32, amount: u32, scale: u32) -> u32 {
+fn shade(base: u32, rgb: u32, amount: u32, scale: u32) -> u32 {
     [0, 8, 16]
         .into_iter()
         .map(|shift| {
             let channel = |c| (c >> shift) & 255u32;
-            let base = channel(BG);
+            let base = channel(base);
             ((channel(rgb) * amount + base * (scale - amount)) / scale) << shift
         })
         .sum()
@@ -113,6 +94,8 @@ pub struct Surface<'a> {
     small_gcs: BTreeMap<u32, u32>,
     bold_gcs: BTreeMap<u32, u32>,
     size: (u16, u16),
+    scene_runs: std::cell::RefCell<Vec<Rectangle>>,
+    theme: Theme,
     dashed: u32,
     stroke: u32,
     stroke_style: std::cell::Cell<(u32, u32)>,
@@ -148,6 +131,12 @@ fn point(p: P) -> Point {
         y: i(p.y),
     }
 }
+fn encodable(points: &[P]) -> bool {
+    points.iter().all(|p| {
+        // Leave room for stroke caps and fitted plug ends.
+        p.x.abs().max(p.y.abs()) < 32_000.
+    })
+}
 impl<'a> Surface<'a> {
     pub fn new(c: &'a RustConnection, win: u32, screen: &Screen, w: u16, h: u16) -> Result<Self> {
         let visual = screen
@@ -170,11 +159,9 @@ impl<'a> Surface<'a> {
         let mut gcs = BTreeMap::new();
         let mut small_gcs = BTreeMap::new();
         let mut bold_gcs = BTreeMap::new();
-        for color in [
-            BG, GRID, DARK, PANEL, RIM, WHITE, MUTED, AMBER, TEAL, TEAL_DARK, SELECTED, BLUE,
-            VIOLET, GREEN, RED, ORANGE, CYAN, PINK, SAND, ERROR, PICKED, ACTIVE, READY, PENDING,
-        ] {
-            let pixel = bitmap::true_color(color, masks);
+        let theme = Theme::default();
+        for &color in ROLES {
+            let pixel = bitmap::true_color(theme.rgb(color), masks);
             for (font, map) in [
                 (&main_font, &mut gcs),
                 (&small_font, &mut small_gcs),
@@ -225,6 +212,8 @@ impl<'a> Surface<'a> {
             small_gcs,
             bold_gcs,
             size: (w, h),
+            scene_runs: Default::default(),
+            theme,
             masks,
             connectors,
             about_logo: None,
@@ -235,6 +224,7 @@ impl<'a> Surface<'a> {
         if let Some(gc) = registered {
             return Ok(gc);
         }
+        let color = self.theme.rgb(color);
         let (previous_color, previous_font) = self.custom_style.get();
         let mut style = ChangeGCAux::new();
         if previous_color != color {
@@ -252,8 +242,8 @@ impl<'a> Surface<'a> {
     }
 
     fn rect(&self, x: i32, y: i32, w: i32, h: i32, color: u32) -> Result<()> {
-        let x2 = (x + w).min(self.size.0.into());
-        let y2 = (y + h).min(self.size.1.into());
+        let x2 = x.saturating_add(w).min(self.size.0.into());
+        let y2 = y.saturating_add(h).min(self.size.1.into());
         let x = x.max(0);
         let y = y.max(0);
         if x2 > x && y2 > y {
@@ -394,6 +384,22 @@ impl<'a> Surface<'a> {
         Ok(())
     }
     pub fn draw(&mut self, a: &App) -> Result<()> {
+        if self.theme != a.theme {
+            for &role in ROLES {
+                let rgb = a.theme.rgb(role);
+                if self.theme.rgb(role) == rgb {
+                    continue;
+                }
+                let style = ChangeGCAux::new().foreground(bitmap::true_color(rgb, self.masks));
+                for gc in [self.gcs[&role], self.small_gcs[&role], self.bold_gcs[&role]] {
+                    self.c.change_gc(gc, &style)?;
+                }
+                if role == WHITE {
+                    self.c.change_gc(self.dashed, &style)?;
+                }
+            }
+            self.theme = a.theme;
+        }
         let (w, h) = (a.width, a.height);
         let size = (w as u16, h as u16);
         if size != self.size {
@@ -710,15 +716,20 @@ impl<'a> Surface<'a> {
             }
         }
         for (&id, frame) in &a.frames {
-            if let Some(bounds) = a.frame_bounds(id, face) {
-                let color = a.preferences.devices[frame.color];
+            if let Some(bounds) = a.frame_bounds(id, face).filter(|b| {
+                b.x < viewport.right()
+                    && b.right() > viewport.x
+                    && b.y < viewport.bottom()
+                    && b.bottom() > viewport.y
+            }) {
+                let color = a.device_palette()[frame.color];
                 if frame.rack.is_some() {
                     self.rect(
                         bounds.x,
                         bounds.y,
                         bounds.width,
                         bounds.height,
-                        shade(color, 1, 5),
+                        shade(self.theme.rgb(BG), color, 1, 5),
                     )?;
                 } else if frame.folded {
                     self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
@@ -726,8 +737,10 @@ impl<'a> Surface<'a> {
                 self.rim(bounds, color)?;
                 let height = a.frame_header_height(id, face);
                 self.rect(bounds.x, bounds.y, bounds.width, height, DARK)?;
-                if height >= 8 {
-                    let cell = if height >= 13 { MAIN_CELL } else { SMALL_CELL };
+                let title_pixel = scene_text::TITLE_PIXEL * camera.zoom;
+                if f64::from(height) >= scene_text::CELL_HEIGHT * title_pixel
+                    && title_pixel >= scene_text::MIN_PIXEL
+                {
                     let ink = if a.frame_target == Some(id) {
                         WHITE
                     } else {
@@ -740,16 +753,19 @@ impl<'a> Surface<'a> {
                         frame.members.len(),
                         if frame.locked { "  [fixe]" } else { "" }
                     );
-                    if let Some(baseline) = self.text_baseline(bounds.y, bounds.y + height, cell) {
-                        self.text_fit_at_size(
-                            bounds.x + 5,
-                            baseline,
-                            bounds.width - 10,
-                            ink,
-                            &title,
-                            cell,
-                        )?;
-                    }
+                    self.scene_text(
+                        Viewport {
+                            x: bounds.x + 5,
+                            y: bounds.y,
+                            width: bounds.width - 10,
+                            height,
+                        },
+                        viewport,
+                        title_pixel,
+                        ink,
+                        &title,
+                        false,
+                    )?;
                 }
             }
         }
@@ -762,7 +778,6 @@ impl<'a> Surface<'a> {
         });
         let selected = a.selected_ids();
         let z = camera.zoom;
-        let small_width = |text: &str| text.chars().count() as i32 * i32::from(SMALL_CELL);
         let active_unit = match (input.then_some(&a.drag).and_then(Option::as_ref), &a.sel) {
             (Some(Drag::Block { unit, .. }), _) => Some(*unit),
             (_, Selection::Unit(unit)) if input => Some(*unit),
@@ -795,7 +810,7 @@ impl<'a> Surface<'a> {
                 let accent = a
                     .module_colors
                     .get(&unit)
-                    .map_or_else(|| bay_color(a, unit), |&n| a.preferences.devices[n]);
+                    .map_or_else(|| bay_color(a, unit), |&n| a.device_palette()[n]);
                 self.patchbay(a, face, unit, accent, cabled)?;
             } else {
                 self.hardware_block(a, face, unit, device_color(a, unit))?;
@@ -816,11 +831,7 @@ impl<'a> Surface<'a> {
                     if (selected.contains(&path.id) || trace == Some(path.id)) != emphasis {
                         continue;
                     }
-                    let points = path.points.map(point);
-                    if emphasis {
-                        self.stroke_line(&points, PICKED, cable_width + 4)?;
-                    }
-                    self.draw_cord(&points, color(path.id), cable_width)?;
+                    self.canvas_cord(path.points, viewport, color(path.id), cable_width, emphasis)?;
                 }
             }
             for path in &geometry.paths {
@@ -860,10 +871,7 @@ impl<'a> Surface<'a> {
                     let (at, _) =
                         crate::app::on_path(&path.points, run * a.label_fraction(path), false);
                     let label = format!("C{:03}", path.id);
-                    let width = small_width(&label) + 6;
-                    let x = at.x as i32 - width / 2;
-                    self.rect(x, at.y as i32 - 6, width, 13, DARK)?;
-                    self.small_text(x + 3, at.y as i32 + 3, color(path.id), &label)?;
+                    self.scene_label(at, camera, color(path.id), &label)?;
                 }
             }
             if input {
@@ -878,9 +886,8 @@ impl<'a> Surface<'a> {
                     for end in draft.ends.iter().skip(1).chain(hover) {
                         let (to, into) = layout.terminal(end);
                         let points =
-                            crate::app::cord_curve(camera.screen(at), out, camera.screen(to), into)
-                                .map(point);
-                        self.stroke_line(&points, PENDING, 2)?;
+                            crate::app::cord_curve(camera.screen(at), out, camera.screen(to), into);
+                        self.canvas_line(points, viewport, PENDING, 2)?;
                     }
                 }
             }
@@ -917,13 +924,15 @@ impl<'a> Surface<'a> {
                 } else if focused && !active {
                     GRID
                 } else if !active {
-                    shade(material, 1, 2)
+                    shade(self.theme.rgb(BG), self.theme.rgb(material), 1, 2)
                 } else {
                     material
                 };
-                self.line(
-                    &[point(start), point(end)],
+                self.canvas_line(
+                    [start, end],
+                    viewport,
                     if signal.is_some() { material } else { color },
+                    0,
                 )?;
                 if a.animate_signal && marker_budget > 0 {
                     if let Some((forward, sources)) = a.aggregate_flow(pair) {
@@ -938,30 +947,34 @@ impl<'a> Surface<'a> {
                     }
                 }
                 if center != anchor {
-                    self.line(&[point(anchor), point(center)], color)?;
+                    self.canvas_line([anchor, center], viewport, color, 0)?;
                 }
             }
             for (pair, center) in badges {
-                let width = a.rear_badge_width(pair);
-                let x = center.x.round() as i32 - width / 2;
-                let y = center.y.round() as i32;
-                self.rect(x, y - 6, width, 13, DARK)?;
                 let hovered = input && a.hover == Some(Hit::Relation(pair));
                 let color = if hovered { ACTIVE } else { WHITE };
-                self.small_text(
-                    x + 3,
-                    y + 3,
-                    color,
-                    &format!("×{}", a.rear_links[&pair].len()),
-                )?;
+                if z * scene_text::TITLE_PIXEL < scene_text::MIN_PIXEL {
+                    self.dot(point(center), 2, color, false)?;
+                } else {
+                    self.scene_label(
+                        center,
+                        camera,
+                        color,
+                        &format!("×{}", a.rear_links[&pair].len()),
+                    )?;
+                }
             }
         }
         let mut front_icons = Vec::new();
         for u in units {
             let b = &layout.blocks[&u];
-            let s = camera.screen(b.pos);
-            let end = camera.screen(b.pos + b.size);
-            let bh = (end.y - s.y).round() as i32;
+            let panel = camera.pixel_rect(b.pos, b.size);
+            let rim = Viewport {
+                x: panel.x - 1,
+                y: panel.y - 1,
+                width: panel.width + 2,
+                height: panel.height + 2,
+            };
             let active = unit_is_active(u);
             let bay = a.doc.is_bay(u);
             if active {
@@ -974,49 +987,38 @@ impl<'a> Surface<'a> {
                             .min(200)
                             * 90
                             / 200) as u32;
-                        let channel = |shift: u32| (((PICKED >> shift) & 255u32) + light).min(255);
+                        let picked = self.theme.rgb(PICKED);
+                        let channel = |shift: u32| (((picked >> shift) & 255u32) + light).min(255);
                         channel(16) << 16 | channel(8) << 8 | channel(0)
                     },
                 );
-                self.rim(
-                    Viewport {
-                        x: s.x.round() as i32 - 1,
-                        y: s.y.round() as i32 - 1,
-                        width: (end.x - s.x).round() as i32 + 3,
-                        height: bh + 3,
-                    },
-                    ink,
-                )?;
+                self.rim(rim, ink)?;
             }
             if let Some(Hit::Relation(pair)) = a.hover {
                 if input && face == View::Rear && (pair.0 == u || pair.1 == u) && !active {
-                    self.rim(
-                        Viewport {
-                            x: s.x.round() as i32 - 1,
-                            y: s.y.round() as i32 - 1,
-                            width: (end.x - s.x).round() as i32 + 3,
-                            height: bh + 3,
-                        },
-                        ACTIVE,
-                    )?;
+                    self.rim(rim, ACTIVE)?;
                 }
             }
             if !b.ports_visible(camera) {
                 continue;
             }
+            let radius = camera.jack_radius();
+            let inner = (6. * z).round().max(1.) as u16;
+            let margin = f64::from(radius) + 10.;
             for pin in &b.pins {
-                let s = camera.screen(b.pos + pin.offset);
-                let px = s.x.round() as i32;
-                let py = s.y.round() as i32;
-                if py < viewport.y - 12 || py > viewport.bottom() + 12 {
+                let world = b.pos + pin.offset;
+                let s = camera.pixel(world);
+                if s.y < f64::from(viewport.y) - margin
+                    || s.y > f64::from(viewport.bottom()) + margin
+                    || s.x < f64::from(viewport.x) - margin
+                    || s.x > f64::from(viewport.right()) + margin
+                {
                     continue;
                 }
+                let px = s.x as i32;
+                let py = s.y as i32;
                 let connected = cabled.occupied(&pin.end);
                 let center = point(s);
-                let spacing = b.pin_pitch(pin) * z;
-                let radius = ((spacing - 2.) / 2.)
-                    .min((bh as f64 / 8.).max(1.))
-                    .clamp(1., 4.) as u16;
                 let hovered = matches!(&a.hover,Some(Hit::Pin(e)) if *e==pin.end);
                 let port_selected =
                     matches!(&a.sel,Selection::Ports(ends) if ends.contains(&pin.end));
@@ -1050,30 +1052,25 @@ impl<'a> Surface<'a> {
                 let signal = a.signal_at(&pin.end);
                 let socket = a.doc.socket(&pin.end).unwrap();
                 let kind = socket.connector_kind();
-                let frame = if connector_icon_fits(a.show_connector_icons, spacing) {
+                let frame = if a.show_connector_icons && z >= scene_text::MIN_PIXEL {
                     bitmap::connector_frame(kind, hovered || candidate.is_some())
                 } else {
                     None
                 };
-                let typed_port = frame.is_some();
-                let marker_ring = if typed_port {
-                    CONNECTOR_RING
-                } else {
-                    radius + 2
-                };
+                let marker_ring = radius + 2;
                 if let Some(frame) = frame {
-                    self.dot(center, CONNECTOR_RADIUS, DARK, true)?;
-                    self.dot(center, CONNECTOR_RADIUS, color, false)?;
+                    self.dot(center, radius, color, true)?;
+                    self.dot(center, inner, DARK, true)?;
                     if face == View::Front {
-                        front_icons.push((center, frame));
+                        front_icons.push((world, frame, color));
                     } else {
-                        self.draw_connector(center, frame, viewport)?;
+                        self.scene_connector(world, frame, camera, color)?;
                     }
                 } else {
-                    self.dot(center, radius + 1, DARK, true)?;
+                    self.dot(center, radius, DARK, true)?;
                     self.dot(
                         center,
-                        radius,
+                        inner,
                         color,
                         connected
                             || port_selected
@@ -1082,15 +1079,11 @@ impl<'a> Surface<'a> {
                             || candidate == Some(true),
                     )?;
                 }
-                if (hovered && !typed_port) || pending || range_target || candidate.is_some() {
+                if (hovered && frame.is_none()) || pending || range_target || candidate.is_some() {
                     self.dot(center, marker_ring, color, false)?;
                 }
                 if port_selected {
-                    let d = if spacing >= 14. {
-                        marker_ring as i32 + 1
-                    } else {
-                        (spacing as i32 / 2).clamp(2, 6)
-                    };
+                    let d = i32::from(marker_ring) + 1;
                     self.rim(
                         Viewport {
                             x: px - d,
@@ -1134,7 +1127,12 @@ impl<'a> Surface<'a> {
                             self.dot(
                                 center,
                                 r + 2 + phase,
-                                shade(bright, u32::from(7 - phase), 7),
+                                shade(
+                                    self.theme.rgb(BG),
+                                    self.theme.rgb(bright),
+                                    u32::from(7 - phase),
+                                    7,
+                                ),
                                 false,
                             )?;
                             pulse_budget -= 1;
@@ -1149,24 +1147,19 @@ impl<'a> Surface<'a> {
                         self.line(&[point(s + p(r, -r)), point(s + p(-r, r))], ERROR)?;
                     }
                 }
-                if !bay && spacing >= 22. && z >= 0.62 {
-                    let room = spacing.floor() as i32 - 4;
-                    let panel_left = camera.screen(b.pos).x.round() as i32 + 3;
-                    let panel_right = camera.screen(b.pos + b.size).x.round() as i32 - 3;
-                    let room = room.min(panel_right - panel_left);
-                    if room > 0 {
-                        let label_width = small_width(&socket.label).min(room);
-                        let label_x =
-                            (px - label_width / 2).clamp(panel_left, panel_right - label_width);
-                        self.text_fit_at_size(
-                            label_x,
-                            py - i32::from(marker_ring) - 3,
-                            label_width,
-                            if connected { WHITE } else { MUTED },
-                            &socket.label,
-                            SMALL_CELL,
-                        )?;
-                    }
+                if !bay && z >= scene_text::MIN_PIXEL {
+                    let room = (pin.pitch - 4.).min(b.size.x - 6.);
+                    let left =
+                        (world.x - room / 2.).clamp(b.pos.x + 3., b.pos.x + b.size.x - 3. - room);
+                    let area = camera.pixel_rect(p(left, world.y - JACK_RADIUS - 12.), p(room, 9.));
+                    self.scene_text(
+                        area,
+                        viewport,
+                        z,
+                        if connected { WHITE } else { MUTED },
+                        &socket.label,
+                        true,
+                    )?;
                 }
             }
         }
@@ -1186,12 +1179,8 @@ impl<'a> Surface<'a> {
                     } else {
                         cable_color(a, &a.doc.cables[&path.id])
                     };
-                    let points = path.points.map(point);
                     let width = if camera.zoom >= 0.65 { 2 } else { 1 };
-                    if emphasized {
-                        self.stroke_line(&points, PICKED, width + 4)?;
-                    }
-                    self.draw_cord(&points, color, width)?;
+                    self.canvas_cord(path.points, viewport, color, width, emphasized)?;
                     if let Some((from_a, signal)) = a
                         .signal
                         .as_ref()
@@ -1218,12 +1207,14 @@ impl<'a> Surface<'a> {
         for path in a.cross_paths(face) {
             let cable = &a.doc.cables[&path.id];
             let selected = selected.contains(&path.id) || trace == Some(path.id);
-            let points = path.points.map(point);
             let width = if camera.zoom >= 0.65 { 2 } else { 1 };
-            if selected {
-                self.stroke_line(&points, PICKED, width + 4)?;
-            }
-            self.draw_cord(&points, cable_color(a, cable), width)?;
+            self.canvas_cord(
+                path.points,
+                viewport,
+                cable_color(a, cable),
+                width,
+                selected,
+            )?;
             if marker_budget > 0 {
                 if let Some((flow, signal)) = a.signal.as_ref().and_then(|sim| {
                     Some((sim.front_flows_from_a(path.id)?, a.signal_at(&cable.a)?))
@@ -1244,13 +1235,13 @@ impl<'a> Surface<'a> {
                 path.id,
                 if face == View::Rear { "AV" } else { "AR" }
             );
-            let width = small_width(&label);
-            let x = (end.x.round() as i32 - width / 2)
-                .clamp(viewport.x, (viewport.right() - width - 4).max(viewport.x));
-            let y = (end.y.round() as i32 - 6)
-                .clamp(viewport.y, (viewport.bottom() - 11).max(viewport.y));
-            self.rect(x, y, width + 4, 11, DARK)?;
-            self.small_text(x + 2, y + 8, if selected { PICKED } else { MUTED }, &label)?;
+            self.canvas_caption(
+                end,
+                camera,
+                if selected { PICKED } else { MUTED },
+                &label,
+                true,
+            )?;
         }
         if let Some(id) = trace {
             let label = format!("C{id:03}");
@@ -1325,7 +1316,7 @@ impl<'a> Surface<'a> {
                     } else {
                         (start + direction * 34., p(0., 0.))
                     };
-                    let points = crate::app::cord_curve(start, direction, end, incoming).map(point);
+                    let points = crate::app::cord_curve(start, direction, end, incoming);
                     let color = if error.is_some() {
                         ERROR
                     } else if target.is_some() {
@@ -1333,21 +1324,89 @@ impl<'a> Surface<'a> {
                     } else {
                         PENDING
                     };
-                    self.stroke_line(&points, 0x000000, 4)?;
-                    self.stroke_line(&points, color, 2)?;
+                    self.canvas_line(points, viewport, CORD_EDGE, 4)?;
+                    self.canvas_line(points, viewport, color, 2)?;
                 }
             }
             _ => (),
         }
-        for (center, frame) in front_icons {
-            self.draw_connector(center, frame, viewport)?;
+        for (center, frame, color) in front_icons {
+            self.scene_connector(center, frame, camera, color)?;
         }
         self.path_marker(a, face)
     }
 
+    fn canvas_line<const N: usize>(
+        &self,
+        points: [P; N],
+        viewport: Viewport,
+        color: u32,
+        width: u32,
+    ) -> Result<()> {
+        let draw = |points: &[Point]| {
+            if width == 0 {
+                self.line(points, color)
+            } else {
+                self.stroke_line(points, color, width)
+            }
+        };
+        if encodable(&points) {
+            return draw(&points.map(point));
+        }
+        let margin = f64::from(width) + 2.;
+        let clip = crate::selection::Rect {
+            a: p(
+                f64::from(viewport.x) - margin,
+                f64::from(viewport.y) - margin,
+            ),
+            b: p(
+                f64::from(viewport.right()) + margin,
+                f64::from(viewport.bottom()) + margin,
+            ),
+        };
+        for pair in points.windows(2) {
+            if let Some(segment) = clip.clip_segment(pair[0], pair[1]) {
+                draw(&segment.map(point))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn canvas_cord<const N: usize>(
+        &self,
+        points: [P; N],
+        viewport: Viewport,
+        color: u32,
+        width: u32,
+        selected: bool,
+    ) -> Result<()> {
+        if encodable(&points) {
+            let points = points.map(point);
+            if selected {
+                self.stroke_line(&points, PICKED, width + 4)?;
+            }
+            return self.draw_cord(&points, color, width);
+        }
+        if selected {
+            self.canvas_line(points, viewport, PICKED, width + 4)?;
+        }
+        if width > 1 {
+            self.canvas_line(points, viewport, CORD_EDGE, width + 1)?;
+        }
+        self.canvas_line(points, viewport, color, width)?;
+        for (tip, next) in [(points[0], points[1]), (points[N - 1], points[N - 2])] {
+            if viewport.contains(tip) {
+                let delta = next - tip;
+                let end = tip + delta * (6. / delta.x.hypot(delta.y)).min(1.);
+                self.canvas_line([tip, end], viewport, RIM, width + 1)?;
+            }
+        }
+        Ok(())
+    }
+
     fn draw_cord(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
         if width > 1 {
-            self.stroke_line(points, 0x000000, width + 1)?;
+            self.stroke_line(points, CORD_EDGE, width + 1)?;
         }
         self.stroke_line(points, color, width)?;
         let plug = |tip: Point, next: Point| {
@@ -1369,6 +1428,7 @@ impl<'a> Surface<'a> {
     }
 
     fn stroke_line(&self, points: &[Point], color: u32, width: u32) -> Result<()> {
+        let color = self.theme.rgb(color);
         if self.stroke_style.get() != (color, width) {
             self.c.change_gc(
                 self.stroke,
@@ -1797,18 +1857,9 @@ impl<'a> Surface<'a> {
         let block = &a.layout_for(face).blocks[&end.unit];
         let camera = a.camera_for(face);
         let pin = block.pins.iter().find(|pin| pin.end == *end).unwrap();
-        let has_icon = block.ports_visible(camera)
-            && connector_icon_fits(a.show_connector_icons, block.pin_pitch(pin) * camera.zoom)
-            && a.doc
-                .socket(end)
-                .is_some_and(|socket| socket.connector_kind() != ConnectorKind::Unknown);
-        let radius = if has_icon {
-            CONNECTOR_RING
-        } else {
-            fallback_radius
-        };
+        let radius = (camera.jack_radius() + 2).max(fallback_radius);
         self.dot(
-            point(camera.screen(block.pos + pin.offset)),
+            point(camera.pixel(block.pos + pin.offset)),
             radius,
             AMBER,
             false,
@@ -1838,7 +1889,7 @@ impl<'a> Surface<'a> {
     fn pin_tag(&self, anchor: P, direction: P, label: &str, color: u32) -> Result<()> {
         let (x, y) = (anchor.x.round() as i32, anchor.y.round() as i32);
         let width = label.chars().count() as i32 * 5 + 6;
-        let gap = (i32::from(CONNECTOR_RING) + 1).max(11);
+        let gap = 11;
         let (left, top) = if direction.x == 0. {
             (x - width / 2, y + gap)
         } else {
@@ -1964,7 +2015,7 @@ impl<'a> Surface<'a> {
                             8,
                             y + a.step() / 2 + 4,
                             SIDEBAR - 16,
-                            a.preferences.devices[f.color],
+                            a.device_palette()[f.color],
                             &format!("[{}] {}", f.members.len(), f.name),
                         )?;
                         continue;
@@ -1986,7 +2037,7 @@ impl<'a> Surface<'a> {
                 } else if bay {
                     a.module_colors
                         .get(&u)
-                        .map_or_else(|| bay_color(a, u), |&n| a.preferences.devices[n])
+                        .map_or_else(|| bay_color(a, u), |&n| a.device_palette()[n])
                 } else {
                     MUTED
                 };
@@ -2237,7 +2288,7 @@ impl<'a> Surface<'a> {
                 height - 4,
                 DARK,
             )?;
-            for (index, color) in a.preferences.devices.iter().enumerate() {
+            for (index, color) in a.device_palette().iter().enumerate() {
                 let x = context.x + 8 + index as i32 * 22;
                 let selected = a.module_color_index(context.unit) == index;
                 self.rect(

@@ -447,7 +447,7 @@ impl App {
         if let Some((field, input)) = &self.studio_edit {
             dock.studio[*field].clone_from(&input.value);
         }
-        Project {
+        let mut project = Project {
             document: self.doc.clone(),
             sources: self.signal_sources.clone(),
             tests: self
@@ -457,6 +457,8 @@ impl App {
                 .map(|case| case.test.clone())
                 .collect(),
             layout: ProjectLayout {
+                device_palette: self.project_device_palette,
+                legacy_device_palette: false,
                 dock,
                 frames: self.frames.clone(),
                 rear: self
@@ -514,7 +516,11 @@ impl App {
                     .map(|(&key, value)| (key, value.clone()))
                     .collect(),
             },
+        };
+        if project.layout.device_palette.is_none() && project.has_indexed_device_colors() {
+            project.layout.device_palette = Some(*self.device_palette());
         }
+        project
     }
 
     pub(crate) fn set_file_baseline(&mut self) {
@@ -530,6 +536,11 @@ impl App {
     pub(crate) fn from_project(width: i32, height: i32, path: PathBuf, project: Project) -> Self {
         let mut app = Self::with_document(width, height, project.document);
         let layout = project.layout;
+        app.project_device_palette = layout.device_palette.or_else(|| {
+            layout
+                .legacy_device_palette
+                .then(super::preferences::Preferences::historical_device_palette)
+        });
         app.dock = layout.dock;
         app.frames = layout.frames;
         app.unfolded = layout.unfolded;
@@ -772,6 +783,7 @@ impl App {
         let project = self.project();
         let revision = project.revision().map_err(|error| error.to_string())?;
         project.save(path, replace)?;
+        self.project_device_palette = project.layout.device_palette;
         self.remember_file_directory(Action::SaveAs, path);
         self.files.path = Some(path.to_path_buf());
         self.files.stamp = Stamp::read(path);
@@ -799,7 +811,15 @@ impl App {
             unit,
             path,
             replace,
-            |peer| Some(self.preferences.devices[self.module_color_index(peer)]),
+            |peer| {
+                let index = self.module_color_index(peer);
+                let palette = if self.module_colors.contains_key(&peer) {
+                    self.device_palette()
+                } else {
+                    &self.theme.devices
+                };
+                Some(palette[index])
+            },
             |color| match color {
                 crate::document::PatchColor::Palette(n) => self
                     .preferences
@@ -978,8 +998,11 @@ impl App {
         next.updates = std::mem::take(&mut self.updates);
         next.keymap = std::mem::take(&mut self.keymap);
         next.preferences = std::mem::take(&mut self.preferences);
+        next.theme = self.theme;
+        next.theme_issue = self.theme_issue.take();
         next.keymap_error = self.keymap_error.take();
         next.files.last_directory = std::mem::take(&mut self.files.last_directory);
+        next.set_file_baseline();
         *self = next;
     }
 
@@ -1264,6 +1287,29 @@ mod tests {
     use crate::document::Document;
 
     #[test]
+    fn project_palette_pins_indexed_colors_and_is_loaded_ahead_of_local_defaults() {
+        let mut app = App::with_document(1024, 600, Document::empty());
+        let bay = app.doc.install_patchbay(4).unwrap();
+        app.place_unit(bay);
+        assert_eq!(app.project().layout.device_palette, None);
+
+        app.module_colors.insert(bay, 5);
+        let project = app.project();
+        assert_eq!(project.layout.device_palette, Some(*app.device_palette()));
+        assert_eq!(project.layout.rear[&bay].color, Some(5));
+
+        let mut next = App::from_project(1024, 600, PathBuf::from("palette.json"), project);
+        next.preferences.devices[5] = 0x123456;
+        assert_ne!(next.device_palette()[5], next.preferences.devices[5]);
+        assert!(!next.project_changed());
+
+        next.project_device_palette.as_mut().unwrap()[5] = 0x987654;
+        assert_eq!(next.project().layout.device_palette.unwrap()[5], 0x987654);
+        assert_eq!(next.project().layout.rear[&bay].color, Some(5));
+        assert!(next.project_changed());
+    }
+
+    #[test]
     fn file_browser_keeps_save_name_and_requires_overwrite_confirmation() {
         let root = std::env::temp_dir().join(format!("wirebay-browse-{}", std::process::id()));
         let subfolder = root.join("Régie A");
@@ -1304,6 +1350,8 @@ mod tests {
         let bay = app.doc.install_patchbay(8).unwrap();
         app.place_unit(bay);
         app.preferences.effects = false;
+        app.theme.devices[0] = 0x123456;
+        app.theme_issue = Some("Diagnostic".into());
 
         app.new_project();
         app.file_key(Chord::new(ENTER, 0), ENTER);
@@ -1330,6 +1378,8 @@ mod tests {
         assert_eq!(app.doc.count(), 0);
         assert!(!app.project_changed());
         assert!(!app.preferences.effects);
+        assert_eq!(app.theme.devices[0], 0x123456);
+        assert_eq!(app.theme_issue.as_deref(), Some("Diagnostic"));
         app.save_file();
         assert!(app.files.dialog.as_ref().unwrap().captures_text());
         assert_eq!(Project::load(&saved).unwrap().document.count(), 1);

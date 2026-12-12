@@ -31,7 +31,7 @@ impl Surface<'_> {
         }
         let accent = editor.color.map_or_else(
             || editor.unit.map_or(TEAL, |unit| bay_color(a, unit)),
-            |i| a.preferences.devices[i],
+            |i| a.device_palette()[i],
         );
         if editor.tab == BayTab::Definition {
             for (i, (area, value)) in panel.fields().into_iter().zip(editor.fields()).enumerate() {
@@ -59,10 +59,10 @@ impl Surface<'_> {
                     area.y,
                     area.width,
                     area.height,
-                    a.preferences.devices[i],
+                    a.device_palette()[i],
                 )?;
                 if editor.color == Some(i)
-                    || editor.color.is_none() && a.preferences.devices[i] == accent
+                    || editor.color.is_none() && a.device_palette()[i] == accent
                 {
                     self.rim(area, WHITE)?;
                 }

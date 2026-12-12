@@ -12,6 +12,8 @@ const RACK_WIDTH: f64 = 720.;
 const RACK_PAD: f64 = 12.;
 const RACK_HEADER: f64 = 36.;
 const RACK_GAP: f64 = 12.;
+const FRAME_HEADER: f64 = 30.;
+const FOLDED_HEIGHT: f64 = 44.;
 
 impl App {
     pub(crate) fn selected_units(&self) -> BTreeSet<UnitId> {
@@ -85,23 +87,19 @@ impl App {
             // A large custom patchbay keeps at least the standard jack spacing.
             width.max(self.doc.patch_pairs(unit) as f64 * 24. + 16.)
         });
-        let slot_width = (width + RACK_GAP) / 12.;
+        let edge = |slot: u8| (f64::from(slot) * (width + RACK_GAP) / 12.).round();
         let (mut slot, mut y, mut tallest) = (0, RACK_HEADER, 0_f64);
         let mut blocks = Vec::with_capacity(rack.order.len());
         for &unit in &rack.order {
             let span = self.rack_slots(unit);
-            let width = f64::from(span) * slot_width - RACK_GAP;
-            let size = Block::rack(&self.doc, unit, P::default(), width, false).size;
             if slot + span > 12 {
                 y += tallest + RACK_GAP;
                 slot = 0;
                 tallest = 0.;
             }
-            blocks.push((
-                unit,
-                origin + p(RACK_PAD + f64::from(slot) * slot_width, y),
-                size,
-            ));
+            let width = edge(slot + span) - edge(slot) - RACK_GAP;
+            let size = Block::rack(&self.doc, unit, P::default(), width, false).size;
+            blocks.push((unit, origin + p(RACK_PAD + edge(slot), y), size));
             slot += span;
             tallest = tallest.max(size.y);
         }
@@ -230,18 +228,12 @@ impl App {
         let frame = &self.frames[&id];
         if let Some(&(origin, size)) = self.rack_bounds.get(&id) {
             let camera = self.camera_for(face);
-            let a = camera.screen(origin);
-            let b = camera.screen(origin + size);
-            return Some(Viewport {
-                x: a.x.round() as i32,
-                y: a.y.round() as i32,
-                width: (b.x - a.x).round() as i32,
-                height: if frame.folded {
-                    26
-                } else {
-                    (b.y - a.y).round() as i32
-                },
-            });
+            let size = if frame.folded {
+                p(size.x, FOLDED_HEIGHT)
+            } else {
+                size
+            };
+            return Some(camera.pixel_rect(origin, size));
         }
         if face != View::Rear {
             return None;
@@ -257,23 +249,16 @@ impl App {
             a = p(a.x.min(block.pos.x), a.y.min(block.pos.y));
             b = p(b.x.max(end.x), b.y.max(end.y));
         }
-        let camera = self.camera_for(View::Rear);
-        let a = camera.screen(a - p(10., 10.));
-        let b = camera.screen(b + p(10., 10.));
-        Some(Viewport {
-            x: a.x.round() as i32,
-            y: a.y.round() as i32 - 17,
-            width: if frame.folded {
-                (frame.name.chars().count() as i32 * 6 + 74).clamp(110, 220)
-            } else {
-                (b.x - a.x).round() as i32
-            },
-            height: if frame.folded {
-                26
-            } else {
-                (b.y - a.y).round() as i32 + 17
-            },
-        })
+        let origin = a - p(10., FRAME_HEADER + 10.);
+        let size = if frame.folded {
+            p(
+                (frame.name.chars().count() as f64 * 15. + 70.).clamp(180., 480.),
+                FOLDED_HEIGHT,
+            )
+        } else {
+            b + p(10., 10.) - origin
+        };
+        Some(self.camera_for(face).pixel_rect(origin, size))
     }
     pub(crate) fn frame_at(&self, s: P) -> Option<u32> {
         self.frames.keys().rev().find_map(|&id| {
@@ -289,11 +274,12 @@ impl App {
 
     pub(crate) fn frame_header_height(&self, id: u32, face: View) -> i32 {
         let frame = &self.frames[&id];
-        if frame.rack.is_none() || frame.folded {
-            16
+        let logical = if frame.rack.is_some() && !frame.folded {
+            RACK_HEADER - 4.
         } else {
-            ((RACK_HEADER * self.camera_for(face).zoom).floor() as i32 - 4).clamp(0, 16)
-        }
+            FRAME_HEADER
+        };
+        (logical * self.camera_for(face).zoom).round() as i32
     }
     pub(crate) fn select_frame_membership(&mut self, id: u32) {
         self.reset_edit();

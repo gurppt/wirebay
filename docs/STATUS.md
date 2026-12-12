@@ -1,5 +1,23 @@
 # État et passage de relais
 
+## Lot C — Scène bitmap et thème Miami · 12 décembre 2026
+
+Base `5e5fb9f`, lot B accepté avec X11 conservé. Dans la scène, le
+zoom transforme les panneaux, les prises et chaque pixel des glyphes.
+Une seule police bitmap embarquée sert à la scène, avec une métrique
+logique fixe pour chaque rôle de texte. Sous le seuil lisible, le
+détail est masqué. Le chrome reste à taille écran.
+
+Miami est le seul thème intégré. Le rechargement explicite de
+`theme.json` ne rouvre pas l’installation. Les couleurs explicitement
+attribuées gardent leur palette de projet ; le format v13 la rend
+portable. Le cache Rear est borné à deux projections indépendantes
+pour Split Rear/Rear.
+
+[Recette, captures et mesures](validation/lot-c/). La prochaine
+tâche est le **lot D** : épaisseurs, mou visuel et multipaires ; le
+repli Front et inter-faces reste prévu.
+
 ## Lot B — Évaluation du rendu · 12 décembre 2026
 
 Base : lot A `c42e5c6`, accepté après revue statique. **On conserve le
@@ -15,9 +33,9 @@ fenêtres de trois secondes au repos après stabilisation. La [recette
 du lot B](validation/lot-b/) conserve la comparaison complète, les
 captures et le patch reproductible. L’eCafé reste à mesurer.
 
-Prochaine tâche : **lot C**, grille logique commune, métriques bitmap
-fixes et thème Miami comme seul thème initial. Le repli Front et
-inter-faces reste prévu sans bloquer cette évolution.
+Accepté par l’utilisateur. La police à taille écran était un témoin
+expérimental ; le lot C la remplace dans la scène par une mise à
+l’échelle de pixels logiques.
 
 ## Lot A — Repli des connexions Rear · 12 décembre 2026
 

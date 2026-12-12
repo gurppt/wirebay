@@ -1,6 +1,6 @@
 use super::{
-    p, point, App, Hit, Result, Surface, AMBER, BG, DARK, MUTED, PANEL, PICKED, RIM, SELECTED,
-    SMALL_CELL, TEAL, WHITE,
+    p, App, Hit, Result, Surface, View, AMBER, BG, DARK, MUTED, PANEL, PICKED, RIM, SELECTED, TEAL,
+    WHITE,
 };
 use crate::app::{MultPanel, TablePanel, MULTIPAIR_ACTIONS, MULTIPAIR_WIDTH};
 
@@ -119,7 +119,7 @@ impl Surface<'_> {
                         editor
                             .pair
                             .color
-                            .map_or(TEAL, |n| a.preferences.devices[[0, 3, 2, 1][n]]),
+                            .map_or(TEAL, |n| a.device_palette()[[0, 3, 2, 1][n]]),
                     )?;
                 }
             }
@@ -193,9 +193,11 @@ impl Surface<'_> {
         } else {
             ribbon
                 .color
-                .map_or(TEAL, |n| a.preferences.devices[[0, 3, 2, 1][n]])
+                .map_or(TEAL, |n| a.device_palette()[[0, 3, 2, 1][n]])
         };
         let (start, end) = (ribbon.start, ribbon.end);
+        let camera = a.camera_for(View::Rear);
+        let viewport = camera.viewport;
         let horizontal = (end.x - start.x).abs() >= (end.y - start.y).abs();
         let phase = a
             .ribbon_transition
@@ -207,18 +209,18 @@ impl Surface<'_> {
             let plain_b = *exit_a + (*exit_b - *exit_a) * 0.7;
             let join_a = plain_a + (start - plain_a) * phase;
             let join_b = plain_b + (end - plain_b) * phase;
-            self.line(&[point(*a), point(*exit_a), point(join_a)], color)?;
+            self.canvas_line([*a, *exit_a, join_a], viewport, color, 0)?;
             if phase < 1. {
-                self.line(&[point(join_a), point(join_b)], color)?;
+                self.canvas_line([join_a, join_b], viewport, color, 0)?;
             }
-            self.line(&[point(join_b), point(*exit_b), point(*b)], color)?;
+            self.canvas_line([join_b, *exit_b, *b], viewport, color, 0)?;
         }
         if phase < 0.6 {
             return Ok(());
         }
         let side = if horizontal { p(0., 1.) } else { p(1., 0.) };
         for offset in [p(0., 0.), side, side * -1.] {
-            self.line(&[point(start + offset), point(end + offset)], color)?;
+            self.canvas_line([start + offset, end + offset], viewport, color, 0)?;
         }
         if let Some(simulation) = &a.signal {
             for &(id, reversed, [from, exit_a, exit_b, to]) in &ribbon.branches {
@@ -236,7 +238,7 @@ impl Surface<'_> {
                         forward != reversed,
                         signal.confirmed.iter().copied(),
                         a.signal_frame + u64::from(id) % 17,
-                        a.camera.viewport,
+                        viewport,
                     )?;
                 }
             }
@@ -247,12 +249,6 @@ impl Surface<'_> {
             ribbon.branches.len(),
             ribbon.capacity
         );
-        let center = (start + end) * 0.5;
-        let width = label.chars().count() as i32 * i32::from(SMALL_CELL) + 8;
-        let x = center.x.round() as i32 - width / 2;
-        let y = center.y.round() as i32 - 7;
-        self.rect(x, y, width, 15, color)?;
-        self.rect(x + 1, y + 1, width - 2, 13, DARK)?;
-        self.raster_text(x + 4, y + 11, color, SMALL_CELL, &label)
+        self.scene_label((start + end) * 0.5, camera, color, &label)
     }
 }

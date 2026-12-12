@@ -5,6 +5,11 @@ use std::collections::BTreeMap;
 pub const CONNECTOR_ATLAS: &[u8] = include_bytes!("render/assets/connectors.rgba-indexed");
 pub const CONNECTOR_SIZE: i32 = u16::from_le_bytes([CONNECTOR_ATLAS[2], CONNECTOR_ATLAS[3]]) as i32;
 pub const CONNECTOR_RADIUS: u16 = CONNECTOR_SIZE as u16 / 2;
+pub const JACK_RADIUS: f64 = 8.;
+pub const SCENE_TITLE_PIXEL: f64 = 3.;
+pub const SCENE_BITMAP_VISIBLE: f64 = 0.75;
+pub const SCENE_CELL_WIDTH: f64 = 5.;
+pub const SCENE_CELL_HEIGHT: f64 = 7.;
 
 pub fn connector_icon_fits(enabled: bool, pitch: f64) -> bool {
     enabled && pitch >= f64::from(CONNECTOR_SIZE + 4)
@@ -70,10 +75,10 @@ impl Viewport {
     }
 
     pub fn right(self) -> i32 {
-        self.x + self.width
+        self.x.saturating_add(self.width)
     }
     pub fn bottom(self) -> i32 {
-        self.y + self.height
+        self.y.saturating_add(self.height)
     }
     pub fn contains(self, point: P) -> bool {
         point.x >= f64::from(self.x)
@@ -111,6 +116,41 @@ impl Camera {
             (s.x - f64::from(self.viewport.x)) / self.zoom + self.origin.x,
             (s.y - f64::from(self.viewport.y)) / self.zoom + self.origin.y,
         )
+    }
+
+    pub fn pixel(&self, world: P) -> P {
+        let screen = self.screen(world);
+        p(screen.x.round(), screen.y.round())
+    }
+
+    pub fn pixel_rect(&self, origin: P, size: P) -> Viewport {
+        let start = self.pixel(origin);
+        let end = self.pixel(origin + size);
+        Viewport {
+            x: start.x as i32,
+            y: start.y as i32,
+            width: (end.x - start.x) as i32,
+            height: (end.y - start.y) as i32,
+        }
+    }
+
+    pub fn jack_radius(&self) -> u16 {
+        (JACK_RADIUS * self.zoom).round().max(1.) as u16
+    }
+
+    pub fn scene_label_bounds(&self, center: P, cells: usize) -> Option<Viewport> {
+        let pixel = SCENE_TITLE_PIXEL * self.zoom;
+        if pixel < SCENE_BITMAP_VISIBLE {
+            return None;
+        }
+        let width = ((cells as f64 * SCENE_CELL_WIDTH + 4.) * pixel).ceil() as i32;
+        let height = ((SCENE_CELL_HEIGHT + 4.) * pixel).ceil() as i32;
+        Some(Viewport {
+            x: (center.x.round() as i32).saturating_sub(width / 2),
+            y: (center.y.round() as i32).saturating_sub(height / 2),
+            width,
+            height,
+        })
     }
     pub fn scale(&mut self, anchor: P, z: f64) {
         let before = self.world(anchor);
@@ -287,7 +327,7 @@ impl Block {
             };
             pins.push(Pin {
                 end: End::new(u, &s.id),
-                offset,
+                offset: p(offset.x.round(), offset.y.round()),
                 far_side: side,
                 slot,
                 pitch,
@@ -306,18 +346,33 @@ impl Block {
 
     pub fn pair_span(&self, pair: usize) -> (f64, f64) {
         let pitch = (self.size.x - 16.) / self.patch_pairs as f64;
-        (8. + (pair - 1) as f64 * pitch, 8. + pair as f64 * pitch)
+        (
+            (8. + (pair - 1) as f64 * pitch).round(),
+            (8. + pair as f64 * pitch).round(),
+        )
     }
 
-    pub fn mode_at(&self, world: P) -> Option<usize> {
-        let q = world - self.pos;
-        if !(FRONT_MODES_TOP..FRONT_MODES_BOTTOM).contains(&q.y) {
+    pub fn mode_cell(&self, camera: &Camera, column: usize) -> Viewport {
+        let (left, right) = self.pair_span(column);
+        camera.pixel_rect(
+            self.pos + p(left + 1., FRONT_MODES_TOP),
+            p(
+                (right - left - 2.).max(0.),
+                FRONT_MODES_BOTTOM - FRONT_MODES_TOP,
+            ),
+        )
+    }
+
+    pub fn mode_at(&self, camera: &Camera, screen: P) -> Option<usize> {
+        let y = camera.world(screen).y - self.pos.y;
+        if self.patch_pairs == 0
+            || !self.modes_visible(camera)
+            || !(FRONT_MODES_TOP - 1. / camera.zoom..FRONT_MODES_BOTTOM + 1. / camera.zoom)
+                .contains(&y)
+        {
             return None;
         }
-        (1..=self.patch_pairs).find(|&pair| {
-            let (left, right) = self.pair_span(pair);
-            (left..right).contains(&q.x)
-        })
+        (1..=self.patch_pairs).find(|&pair| self.mode_cell(camera, pair).contains(screen))
     }
 }
 pub struct Layout {
@@ -534,5 +589,26 @@ mod tests {
         c.scale(s, 1.3);
         let e = c.screen(w) - s;
         assert!(e.x.abs() + e.y.abs() < 1e-8);
+    }
+
+    #[test]
+    fn mode_hits_follow_projected_cells_and_exclude_gaps() {
+        let mut doc = Document::empty();
+        let unit = doc.install_patchbay(24).unwrap();
+        let block = Block::rack(&doc, unit, p(4., 17.), 721., true);
+        assert!(block.pins.iter().all(|pin| pin.offset.x.fract() == 0.));
+        let mut camera = Camera::new(Viewport::studio(1024, 600));
+        camera.origin = p(13.45, 1.75);
+        camera.zoom = 1.37;
+        let left = block.mode_cell(&camera, 1);
+        let right = block.mode_cell(&camera, 2);
+        let y = f64::from(left.y + left.height / 2);
+        assert_eq!(
+            block.mode_at(&camera, p(f64::from(left.right() - 1), y)),
+            Some(1)
+        );
+        assert!(left.right() < right.x);
+        assert_eq!(block.mode_at(&camera, p(f64::from(left.right()), y)), None);
+        assert_eq!(block.mode_at(&camera, p(f64::from(right.x), y)), Some(2));
     }
 }

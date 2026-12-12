@@ -1,5 +1,7 @@
-use super::{App, Result, Surface, UnitId, View, MAIN_CELL, RIM, SMALL_CELL, WHITE};
-use crate::layout::Viewport;
+use super::{
+    scene_text::{CELL_WIDTH, TITLE_PIXEL},
+    App, Result, Surface, UnitId, View, RIM, WHITE,
+};
 
 pub(super) fn muted_fill(color: u32, base: u32) -> u32 {
     let channel = |shift: u32| (((color >> shift) & 255) + ((base >> shift) & 255)) / 2;
@@ -69,61 +71,40 @@ impl Surface<'_> {
             accent,
             selected,
         } = tile;
-        let origin = camera.screen(block.pos);
-        let end = camera.screen(block.pos + block.size);
-        let x = origin.x.round() as i32;
-        let y = origin.y.round() as i32;
-        self.module_panel(
-            Viewport {
-                x,
-                y,
-                width: end.x.round() as i32 - x,
-                height: end.y.round() as i32 - y,
-            },
-            camera.zoom,
-            accent,
-            selected,
-            title,
-            alias,
-        )
+        self.module_panel(block, camera, accent, selected, title, alias)
     }
 
     pub(super) fn module_panel(
         &self,
-        area: Viewport,
-        zoom: f64,
+        block: &crate::layout::Block,
+        camera: &crate::layout::Camera,
         accent: u32,
         selected: bool,
         title: &str,
         alias: &str,
     ) -> Result<()> {
+        use crate::layout::p;
+        let area = camera.pixel_rect(block.pos, block.size);
+        let inset = camera.pixel_rect(block.pos + p(2., 2.), block.size - p(4., 4.));
         let rim = if selected { super::PICKED } else { RIM };
         self.rect(area.x, area.y, area.width, area.height, rim)?;
         self.rect(
-            area.x + 1,
-            area.y + 1,
-            area.width - 2,
-            area.height - 2,
-            muted_fill(accent, super::DARK),
+            inset.x,
+            inset.y,
+            inset.width,
+            inset.height,
+            muted_fill(self.theme.rgb(accent), self.theme.rgb(super::DARK)),
         )?;
 
-        let inset = (8. * zoom).round() as i32 + 1;
-        let room = area.width - 2 * inset;
-        let top = area.y + ((3. * zoom).round() as i32).max(1);
-        let bottom = (area.y + (30. * zoom).round() as i32).min(area.bottom() - 1);
-        for label in [title, alias] {
-            for advance in [MAIN_CELL, SMALL_CELL] {
-                if label.is_empty() || label.chars().count() as i32 * i32::from(advance) > room {
-                    continue;
-                }
-                if let Some(baseline) = self.text_baseline(top, bottom, advance) {
-                    return self.raster_text(area.x + inset, baseline, WHITE, advance, label);
-                }
-            }
-        }
-        if let Some(baseline) = self.text_baseline(top, bottom, SMALL_CELL) {
-            self.text_fit_at_size(area.x + inset, baseline, room, WHITE, title, SMALL_CELL)?;
-        }
-        Ok(())
+        let text_area = camera.pixel_rect(block.pos + p(8., 3.), p(block.size.x - 16., 27.));
+        let pixel = TITLE_PIXEL * camera.zoom;
+        let room = f64::from(text_area.width);
+        let label = [title, alias]
+            .into_iter()
+            .find(|label| {
+                !label.is_empty() && label.chars().count() as f64 * CELL_WIDTH * pixel <= room
+            })
+            .unwrap_or(title);
+        self.scene_text(text_area, camera.viewport, pixel, WHITE, label, false)
     }
 }
