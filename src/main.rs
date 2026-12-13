@@ -9,6 +9,7 @@ mod editor_ports;
 mod layout;
 mod library;
 mod locale;
+mod paths;
 mod relations;
 mod render;
 mod selection;
@@ -342,7 +343,7 @@ fn main() -> Result<()> {
         a.connect_to.is_some()
             || a.preferences_dialog
                 .as_ref()
-                .is_some_and(|d| d.field != app::PreferencesDialog::SLACK_FIELD)
+                .is_some_and(|d| d.field < app::PreferencesDialog::SLACK_FIELD)
             || a.studio_edit.is_some()
             || a.cable_props.is_some()
             || a.editor.as_ref().is_some_and(|ed| ed.field.is_some())

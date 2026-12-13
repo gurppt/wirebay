@@ -19,12 +19,24 @@ const LEGACY_DEVICE_COLORS: [u32; 10] = [
 // Existing sticker palette references depend on these defaults.
 pub const LABEL_SLOTS: [u32; 4] = [0x8dd3c1, 0xffbc66, 0xc6abcd, 0x9ebde3];
 
+fn valid_selection(name: &str, prefix: &str) -> bool {
+    name.is_empty()
+        || (name.len() <= 64
+            && name.starts_with(prefix)
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub lengths: Vec<u32>,
     pub effects: bool,
     pub cable_slack: u8,
+    pub cable_thickness: u8,
+    pub ui_theme: String,
+    pub cable_palette: String,
     pub language: String,
     pub check_updates: bool,
     pub matrix_density: u8,
@@ -44,6 +56,9 @@ impl Default for Preferences {
             lengths: vec![500, 1500, 3000, 6000],
             effects: true,
             cable_slack: 50,
+            cable_thickness: 2,
+            ui_theme: String::new(),
+            cable_palette: String::new(),
             language: "fr".into(),
             check_updates: false,
             matrix_density: 1,
@@ -98,6 +113,14 @@ impl Preferences {
             )
             .into_owned());
         }
+        if !(1..=5).contains(&self.cable_thickness) {
+            return Err("Épaisseur des câbles : de 1 à 5 pixels".into());
+        }
+        if !valid_selection(&self.ui_theme, "wbtheme_")
+            || !valid_selection(&self.cable_palette, "wbcables_")
+        {
+            return Err("Nom de palette invalide".into());
+        }
         if self.lengths.len() > 6 || self.lengths.contains(&0) {
             return Err("Indiquer au maximum six longueurs positives".into());
         }
@@ -142,6 +165,7 @@ impl Preferences {
 pub enum PreferenceSlider {
     Color(usize),
     CableSlack,
+    CableThickness,
 }
 
 pub struct PreferencesDialog {
@@ -152,14 +176,17 @@ pub struct PreferencesDialog {
     pub slot: usize,
     pub(crate) hex: TextInput,
     pub error: String,
+    pub(crate) ui_themes: Vec<String>,
+    pub(crate) cable_palettes: Vec<String>,
 }
 
 impl PreferencesDialog {
     pub(crate) const SLACK_FIELD: usize = 5;
+    pub(crate) const THICKNESS_FIELD: usize = 6;
 
     pub fn bounds(width: i32, height: i32) -> Viewport {
         let w = (width - 24).clamp(1, 500);
-        let h = 290;
+        let h = 355;
         Viewport {
             x: (width - w) / 2,
             y: (height - h) / 2,
@@ -171,7 +198,7 @@ impl PreferencesDialog {
     pub(crate) fn theme_button(b: Viewport) -> Viewport {
         Viewport {
             x: b.x + 242,
-            y: b.y + 255,
+            y: b.y + 316,
             width: (b.width - 354).clamp(0, 128),
             height: 24,
         }
@@ -197,6 +224,50 @@ impl PreferencesDialog {
             y: bounds.y + 210,
             ..Self::channels(bounds)[0]
         }
+    }
+
+    pub(crate) fn thickness_slider(bounds: Viewport) -> Viewport {
+        Viewport {
+            y: bounds.y + 234,
+            ..Self::cable_slack_slider(bounds)
+        }
+    }
+
+    fn selections(directory: &str, prefix: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(path) = config_directory().map(|dir| dir.join(directory)) {
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.take(128).flatten() {
+                    if let Some(name) = entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|name| name.strip_suffix(".json"))
+                    {
+                        if valid_selection(name, prefix) && !name.is_empty() {
+                            names.push(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        names.sort();
+        names.dedup();
+        names.truncate(64);
+        names
+    }
+
+    fn cycle(current: &mut String, choices: &[String], backwards: bool) {
+        let current_index = choices
+            .iter()
+            .position(|name| name == current)
+            .map_or(0, |i| i + 1);
+        let index =
+            (current_index + if backwards { choices.len() } else { 1 }) % (choices.len() + 1);
+        *current = if index == 0 {
+            String::new()
+        } else {
+            choices[index - 1].clone()
+        };
     }
 
     fn set_cable_slack(&mut self, value: u8) -> bool {
@@ -242,12 +313,68 @@ impl PreferencesDialog {
     }
 }
 
+#[cfg(test)]
+mod portable_preferences_tests {
+    use super::*;
+
+    #[test]
+    fn selections_cycle_without_skipping_and_validate_paths() {
+        let names = ["wbtheme_miami", "wbtheme_paper"]
+            .map(str::to_owned)
+            .to_vec();
+        let mut current = String::new();
+        PreferencesDialog::cycle(&mut current, &names, false);
+        assert_eq!(current, names[0]);
+        PreferencesDialog::cycle(&mut current, &names, false);
+        assert_eq!(current, names[1]);
+        PreferencesDialog::cycle(&mut current, &names, false);
+        assert!(current.is_empty());
+        PreferencesDialog::cycle(&mut current, &names, true);
+        assert_eq!(current, names[1]);
+        assert!(!valid_selection("wbtheme_../oops", "wbtheme_"));
+    }
+
+    #[test]
+    fn thickness_and_selections_round_trip() {
+        let prefs = Preferences {
+            cable_thickness: 5,
+            ui_theme: "wbtheme_paper".into(),
+            cable_palette: "wbcables_classic".into(),
+            ..Preferences::default()
+        };
+        let restored = Preferences::decode(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert_eq!(restored.cable_thickness, 5);
+        assert_eq!(restored.cable_palette, "wbcables_classic");
+        assert_eq!(restored.devices, prefs.devices);
+        assert!(Preferences::decode(br#"{"cable_thickness":6}"#).is_err());
+    }
+}
+
 impl App {
     pub(crate) fn load_preferences(&mut self) {
         let Ok(path) = Preferences::path() else {
             return;
         };
-        match std::fs::read(path) {
+        let contents = match std::fs::read(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                crate::paths::legacy_preferences()
+                    .and_then(|legacy| std::fs::read(legacy).ok())
+                    .and_then(|data| {
+                        Preferences::decode(&data).ok()?;
+                        let directory = path.parent()?;
+                        let saved = std::fs::create_dir_all(directory).and_then(|()| {
+                            wirebay::document::project::atomic_write(&path, &data, false)
+                        });
+                        if let Err(error) = saved {
+                            self.status = format!("Anciennes préférences préservées / {error}");
+                        }
+                        Some(data)
+                    })
+                    .ok_or(error)
+            }
+            other => other,
+        };
+        match contents {
             Ok(data) => match Preferences::decode(&data) {
                 Ok(prefs) => self.preferences = prefs,
                 Err(error) => self.status = format!("Préférences par défaut / {error}"),
@@ -273,6 +400,8 @@ impl App {
             hex,
             field: 0,
             slot: 0,
+            ui_themes: PreferencesDialog::selections("themes", "wbtheme_"),
+            cable_palettes: PreferencesDialog::selections("cables", "wbcables_"),
         });
     }
 
@@ -302,6 +431,36 @@ impl App {
         lengths.extend(d.draft.lengths.iter().skip(4).copied());
         d.draft.lengths = lengths;
         d.draft.devices[d.slot] = rgb;
+        if let Err(error) = d.draft.validate() {
+            d.error = error;
+            return;
+        }
+        let Some(config) = config_directory() else {
+            d.error = "Dossier portable introuvable".into();
+            return;
+        };
+        if !d.draft.ui_theme.is_empty() {
+            let path = config
+                .join("themes")
+                .join(format!("{}.json", d.draft.ui_theme));
+            if !path.is_file() {
+                d.error = "Thème d’interface introuvable".into();
+                return;
+            }
+            if let Err(error) = crate::theme::Theme::load(&path) {
+                d.error = error;
+                return;
+            }
+        }
+        if !d.draft.cable_palette.is_empty() {
+            let path = config
+                .join("cables")
+                .join(format!("{}.json", d.draft.cable_palette));
+            if let Err(error) = crate::theme::load_cable_palette(&path) {
+                d.error = error;
+                return;
+            }
+        }
         if let Err(error) = d.draft.validate_palette_changes(&previous) {
             d.error = error;
             return;
@@ -322,6 +481,7 @@ impl App {
                 }
                 self.preferences = prefs;
                 d.error = "Préférences enregistrées".into();
+                self.reload_theme();
             }
             Err(error) => {
                 let _ = crate::locale::activate(&self.preferences.language);
@@ -336,7 +496,7 @@ impl App {
             ESC => self.preferences_dialog = None,
             ENTER => self.apply_preferences(),
             0xff09 | 0xfe20 => {
-                let count = PreferencesDialog::SLACK_FIELD + 1;
+                let count = PreferencesDialog::THICKNESS_FIELD + 1;
                 let forward = chord.key() == 0xff09 && chord.modifiers() & SHIFT == 0;
                 d.field = (d.field + if forward { 1 } else { count - 1 }) % count;
             }
@@ -349,6 +509,15 @@ impl App {
                     _ => return,
                 };
                 d.set_cable_slack(value);
+            }
+            _ if d.field == PreferencesDialog::THICKNESS_FIELD => {
+                d.draft.cable_thickness = match chord.key() {
+                    0xff50 => 1,
+                    0xff51 => d.draft.cable_thickness.saturating_sub(1).max(1),
+                    0xff53 => (d.draft.cable_thickness + 1).min(5),
+                    0xff57 => 5,
+                    _ => return,
+                };
             }
             _ if d.field < 4 => {
                 if d.lengths[d.field].key(chord, sym) {
@@ -445,14 +614,30 @@ impl App {
                 self.drag = Some(super::Drag::PreferenceSlider(slider));
                 self.preference_slider_motion(slider, at);
             }
-            (8..118, 255..280) => self.preferences_dialog = None,
-            _ if PreferencesDialog::theme_button(b).contains(at) => self.reload_theme(),
-            (125..245, 255..280) => {
+            _ if PreferencesDialog::thickness_slider(b).contains(at) => {
+                d.field = PreferencesDialog::THICKNESS_FIELD;
+                let slider = PreferenceSlider::CableThickness;
+                self.drag = Some(super::Drag::PreferenceSlider(slider));
+                self.preference_slider_motion(slider, at);
+            }
+            (8.., 257..280) if x < b.width - 8 => {
+                PreferencesDialog::cycle(&mut d.draft.ui_theme, &d.ui_themes, x < 42);
+            }
+            (8.., 282..305) if x < b.width - 8 => {
+                PreferencesDialog::cycle(&mut d.draft.cable_palette, &d.cable_palettes, x < 42);
+            }
+            (8..118, 316..341) => self.preferences_dialog = None,
+            _ if PreferencesDialog::theme_button(b).contains(at) => {
+                d.ui_themes = PreferencesDialog::selections("themes", "wbtheme_");
+                d.cable_palettes = PreferencesDialog::selections("cables", "wbcables_");
+                self.reload_theme();
+            }
+            (125..245, 316..341) => {
                 d.draft = Preferences::default();
                 d.lengths = PreferencesDialog::length_fields(&d.draft);
                 d.set_slot(0);
             }
-            (_, 255..280) if x >= b.width - 110 => self.apply_preferences(),
+            (_, 316..341) if x >= b.width - 110 => self.apply_preferences(),
             _ => (),
         }
     }
@@ -465,6 +650,7 @@ impl App {
         let area = match slider {
             PreferenceSlider::Color(channel) => PreferencesDialog::channels(bounds)[channel],
             PreferenceSlider::CableSlack => PreferencesDialog::cable_slack_slider(bounds),
+            PreferenceSlider::CableThickness => PreferencesDialog::thickness_slider(bounds),
         };
         let span = (area.width - 1).max(1);
         let position = (at.x as i32 - area.x).clamp(0, span);
@@ -476,6 +662,12 @@ impl App {
             }
             PreferenceSlider::CableSlack => {
                 dialog.set_cable_slack(((100 * position + span / 2) / span) as u8)
+            }
+            PreferenceSlider::CableThickness => {
+                let next = 1 + ((4 * position + span / 2) / span) as u8;
+                let changed = dialog.draft.cable_thickness != next;
+                dialog.draft.cable_thickness = next;
+                changed
             }
         }
     }

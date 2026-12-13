@@ -47,8 +47,9 @@ fn cable_color(a: &App, cable: &crate::document::Cable) -> u32 {
     if let Some(slot) = cable.color {
         return a.device_palette()[[5, 8, 7, 2][slot]];
     }
-    a.cable_owner(cable)
-        .map_or(TEAL, |unit| device_color(a, unit))
+    a.cable_owner(cable).map_or(a.cable_palette[5], |unit| {
+        a.cable_palette[a.module_color_index(unit)]
+    })
 }
 
 #[cfg(test)]
@@ -886,7 +887,14 @@ impl<'a> Surface<'a> {
                         continue;
                     }
                     let material = self.cord_ink(color(path.id), !selected.is_empty() && !emphasis);
-                    self.canvas_cord(path.points, camera, material, emphasis, [true, true])?;
+                    self.canvas_cord(
+                        path.points,
+                        camera,
+                        material,
+                        emphasis,
+                        [true, true],
+                        a.preferences.cable_thickness,
+                    )?;
                 }
             }
             for path in &geometry.paths {
@@ -1245,7 +1253,14 @@ impl<'a> Surface<'a> {
                         cable_color(a, &a.doc.cables[&path.id])
                     };
                     let color = self.cord_ink(color, !selected.is_empty() && !emphasized);
-                    self.canvas_cord(path.points, camera, color, emphasized, [true, true])?;
+                    self.canvas_cord(
+                        path.points,
+                        camera,
+                        color,
+                        emphasized,
+                        [true, true],
+                        a.preferences.cable_thickness,
+                    )?;
                     if let Some((from_a, signal)) = a
                         .signal
                         .as_ref()
@@ -1278,6 +1293,7 @@ impl<'a> Surface<'a> {
                 self.cord_ink(cable_color(a, cable), !selected.is_empty() && !emphasized),
                 emphasized,
                 [true, false],
+                a.preferences.cable_thickness,
             )?;
             if marker_budget > 0 {
                 if let Some((flow, signal)) = a.signal.as_ref().and_then(|sim| {
@@ -1390,7 +1406,14 @@ impl<'a> Surface<'a> {
                     } else {
                         PENDING
                     };
-                    self.canvas_cord(points, camera, color, false, [fixed_here, target.is_some()])?;
+                    self.canvas_cord(
+                        points,
+                        camera,
+                        color,
+                        false,
+                        [fixed_here, target.is_some()],
+                        a.preferences.cable_thickness,
+                    )?;
                 }
             }
             _ => (),
@@ -1444,16 +1467,10 @@ impl<'a> Surface<'a> {
         color: u32,
         selected: bool,
         plugs: [bool; 2],
+        thickness: u8,
     ) -> Result<()> {
         let zoom = camera.zoom;
-        // The reference Front body is two pixels at 1×. Keep this single
-        // parameter shared by Front, Rear, Split and editor routes.
-        const BODY_WIDTH: f64 = 2.;
-        let width = logical_stroke(
-            BODY_WIDTH + if selected { 1. } else { 0. },
-            zoom,
-            if selected { 3 } else { 1 },
-        );
+        let width = cable_body_width(thickness, zoom, selected);
         self.physical_stroke(points, camera, color, width, selected)?;
         let plug_width = width + logical_stroke(2., zoom, 1);
         for (index, present) in plugs.into_iter().enumerate() {
@@ -1501,6 +1518,7 @@ impl<'a> Surface<'a> {
         selected: bool,
     ) -> Result<()> {
         let edge = logical_stroke(1., camera.zoom, 1);
+        let edge_ink = self.cord_edge_ink(ink);
         let native = encodable(&points).then(|| points.map(point));
         // The hit path retains all 25 samples. At sub-0.7 zoom the
         // intermediate screen-space vertices cannot resolve individually;
@@ -1540,15 +1558,24 @@ impl<'a> Surface<'a> {
         if let Some(native) = &native {
             self.cord_line(
                 sampled.map_or(native.as_slice(), |count| &simplified[..count]),
-                CORD_EDGE,
+                edge_ink,
                 width + 2 * edge,
                 self.cord_edge,
                 &self.cord_edge_style,
             )?;
         } else {
-            stroke(CORD_EDGE, width + 2 * edge)?;
+            stroke(edge_ink, width + 2 * edge)?;
         }
         stroke(ink, width)
+    }
+
+    fn cord_edge_ink(&self, body: u32) -> u32 {
+        let brightness = |color: u32| ((color >> 16) & 255) + ((color >> 8) & 255) + (color & 255);
+        if brightness(self.theme.rgb(body)) < 120 && brightness(self.theme.rgb(BG)) < 180 {
+            WHITE
+        } else {
+            CORD_EDGE
+        }
     }
 
     fn cord_ink(&self, ink: u32, dim: bool) -> u32 {
@@ -1831,7 +1858,7 @@ impl<'a> Surface<'a> {
             )
         } else if let Some(d) = &a.preferences_dialog {
             let bounds = crate::app::PreferencesDialog::bounds(a.width, a.height);
-            if d.field == crate::app::PreferencesDialog::SLACK_FIELD {
+            if d.field >= crate::app::PreferencesDialog::SLACK_FIELD {
                 return None;
             } else if d.field == 4 {
                 (&d.hex, bounds.x + 124, bounds.y + 198, 60, 1)

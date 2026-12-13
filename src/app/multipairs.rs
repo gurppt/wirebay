@@ -415,7 +415,13 @@ impl App {
         };
         // The hit region includes the displayed outline and selected halo.
         let edge = camera.zoom.round().max(1.);
-        let lane_radius = ((2. * camera.zoom).round().max(1.) / 2. + 2. * edge).max(5.);
+        let lane_radius = (f64::from(crate::layout::cable_body_width(
+            self.preferences.cable_thickness,
+            camera.zoom,
+            true,
+        )) / 2.
+            + 2. * edge)
+            .max(5.);
         for ribbon in self.ribbons_for_camera(camera) {
             if let Some(transition) = self
                 .ribbon_transition
@@ -442,8 +448,13 @@ impl App {
             }
             let picked = selected == Some(ribbon.id);
             let edge = (camera.zoom.round() as u32).max(1);
-            let radius = f64::from(Ribbon::trunk_width(camera.zoom, picked)) / 2.
-                + f64::from(edge * if picked { 2 } else { 1 });
+            let width = Ribbon::trunk_width(camera.zoom, picked)
+                + crate::layout::logical_stroke(
+                    f64::from(self.preferences.cable_thickness.saturating_sub(2)),
+                    camera.zoom,
+                    0,
+                );
+            let radius = f64::from(width) / 2. + f64::from(edge * if picked { 2 } else { 1 });
             let distance = segment_distance(at, ribbon.start, ribbon.end);
             nearest(&mut trunk, ribbon.id, distance, radius);
             if trunk.is_none() {

@@ -104,9 +104,63 @@ impl Surface<'_> {
             MUTED,
             &format!("{value} %"),
         )?;
+        let thickness = PreferencesDialog::thickness_slider(b);
         self.text_fit(
             x + 9,
-            y + 241,
+            thickness.y + 12,
+            thickness.x - x - 15,
+            MUTED,
+            "Épaisseur",
+        )?;
+        if d.field == PreferencesDialog::THICKNESS_FIELD {
+            self.rim(
+                Viewport {
+                    x: thickness.x - 3,
+                    width: thickness.width + 6,
+                    ..thickness
+                },
+                ACTIVE,
+            )?;
+        }
+        self.rect(thickness.x, thickness.y + 5, thickness.width, 6, PANEL)?;
+        let marker =
+            thickness.x + (thickness.width - 1) * (i32::from(d.draft.cable_thickness) - 1) / 4;
+        self.rect(marker - 2, thickness.y + 1, 5, 14, TEAL)?;
+        self.text(
+            thickness.right() + 8,
+            thickness.y + 12,
+            MUTED,
+            &format!("{} px", d.draft.cable_thickness),
+        )?;
+        for (row, label, name) in [
+            (
+                257,
+                "Thème UI",
+                if d.draft.ui_theme.is_empty() {
+                    "Miami"
+                } else {
+                    &d.draft.ui_theme
+                },
+            ),
+            (
+                282,
+                "Palette câbles",
+                if d.draft.cable_palette.is_empty() {
+                    "Défaut"
+                } else {
+                    &d.draft.cable_palette
+                },
+            ),
+        ] {
+            self.rect(x + 8, y + row, b.width - 16, 22, PANEL)?;
+            self.text(x + 14, y + row + 15, WHITE, "‹")?;
+            self.text(x + 35, y + row + 15, MUTED, label)?;
+            self.text_fit(x + 178, y + row + 15, b.width - 203, WHITE, name)?;
+            self.text(x + b.width - 22, y + row + 15, WHITE, "›")?;
+        }
+        self.text_fit(
+            x + 9,
+            y + 312,
             b.width - 18,
             if d.error.is_empty() && a.theme_issue.is_none() {
                 MUTED
@@ -114,9 +168,7 @@ impl Surface<'_> {
                 AMBER
             },
             if d.error.is_empty() {
-                a.theme_issue
-                    .as_deref()
-                    .unwrap_or("Tab : champ   /   Mou : flèches   /   Palette : RGB ou hexadécimal")
+                a.theme_issue.as_deref().unwrap_or("Appliquer change les gaines automatiques ; les teintes explicites restent fixes")
             } else {
                 &d.error
             },
@@ -126,8 +178,8 @@ impl Surface<'_> {
             (x + 125, tr("ui.reset", "Réinitialiser"), PANEL),
             (b.right() - 112, tr("ui.apply", "Appliquer"), TEAL_DARK),
         ] {
-            self.rect(at, y + 255, 104, 24, fill)?;
-            self.text(at + 6, y + 271, WHITE, &label)?;
+            self.rect(at, y + 316, 104, 24, fill)?;
+            self.text(at + 6, y + 332, WHITE, &label)?;
         }
         let theme = PreferencesDialog::theme_button(b);
         self.rect(theme.x, theme.y, theme.width, theme.height, PANEL)?;

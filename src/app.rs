@@ -277,6 +277,7 @@ pub struct App {
     pub flash: Option<ConnectionFlash>,
     pub preferences: Preferences,
     pub(crate) theme: crate::theme::Theme,
+    pub(crate) cable_palette: [u32; 10],
     pub(crate) theme_issue: Option<String>,
     pub(crate) project_device_palette: Option<[u32; 10]>,
     pub preferences_dialog: Option<PreferencesDialog>,
@@ -362,6 +363,7 @@ impl App {
             flash: None,
             preferences: Preferences::default(),
             theme: Default::default(),
+            cable_palette: crate::theme::DEVICE_COLORS,
             theme_issue: None,
             project_device_palette: None,
             preferences_dialog: None,
@@ -473,7 +475,13 @@ impl App {
         let Some(dir) = crate::commands::config_directory() else {
             return;
         };
-        match crate::theme::Theme::load(&dir.join("theme.json")) {
+        let theme = if self.preferences.ui_theme.is_empty() {
+            dir.join("theme.json")
+        } else {
+            dir.join("themes")
+                .join(format!("{}.json", self.preferences.ui_theme))
+        };
+        match crate::theme::Theme::load(&theme) {
             Ok(theme) => {
                 self.theme = theme;
                 self.theme_issue = None;
@@ -481,6 +489,18 @@ impl App {
             Err(error) => {
                 self.theme = Default::default();
                 self.theme_issue = Some(format!("Miami / thème externe : {error}"));
+            }
+        }
+        self.cable_palette = crate::theme::DEVICE_COLORS;
+        if !self.preferences.cable_palette.is_empty() {
+            let path = dir
+                .join("cables")
+                .join(format!("{}.json", self.preferences.cable_palette));
+            match crate::theme::load_cable_palette(&path) {
+                Ok(colors) => self.cable_palette = colors,
+                Err(error) => {
+                    self.theme_issue = Some(format!("Palette de câbles : {error}"));
+                }
             }
         }
     }
@@ -1730,7 +1750,11 @@ impl App {
             .map(|(&unit, _)| Hit::Unit(unit))
     }
     pub fn clear_hover(&mut self) -> bool {
-        self.hover.take().is_some() | self.file_motion(None)
+        let matrix = self
+            .matrix
+            .as_mut()
+            .is_some_and(|state| state.hover.take().is_some());
+        self.hover.take().is_some() | self.file_motion(None) | matrix
     }
     pub fn motion(&mut self, s: P) -> bool {
         if let Some(Drag::Text { area, field }) = self.drag {

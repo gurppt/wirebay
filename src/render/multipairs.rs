@@ -214,7 +214,14 @@ impl Surface<'_> {
                 );
                 let path =
                     ribbon.animated_lane_path(lane, camera, a.preferences.cable_slack, phase);
-                self.canvas_cord(path, camera, ink, selected, [true, true])?;
+                self.canvas_cord(
+                    path,
+                    camera,
+                    ink,
+                    selected,
+                    [true, true],
+                    a.preferences.cable_thickness,
+                )?;
             }
             return Ok(());
         }
@@ -223,10 +230,29 @@ impl Surface<'_> {
                 super::cable_color(a, &a.doc.cables[&id]),
                 a.selected_multipair().is_some() && !selected,
             );
-            self.canvas_cord(left, camera, ink, selected, [true, false])?;
-            self.canvas_cord(right, camera, ink, selected, [false, true])?;
+            self.canvas_cord(
+                left,
+                camera,
+                ink,
+                selected,
+                [true, false],
+                a.preferences.cable_thickness,
+            )?;
+            self.canvas_cord(
+                right,
+                camera,
+                ink,
+                selected,
+                [false, true],
+                a.preferences.cable_thickness,
+            )?;
         }
-        let trunk_width = crate::app::Ribbon::trunk_width(camera.zoom, selected);
+        let trunk_width = crate::app::Ribbon::trunk_width(camera.zoom, selected)
+            + crate::layout::logical_stroke(
+                f64::from(a.preferences.cable_thickness.saturating_sub(2)),
+                camera.zoom,
+                0,
+            );
         self.physical_stroke([start, end], camera, color, trunk_width, selected)?;
         if let Some(simulation) = &a.signal {
             for &(id, reversed, [from, exit_a, exit_b, to]) in &ribbon.branches {

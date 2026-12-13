@@ -14,7 +14,7 @@ pub enum MatrixRow {
 }
 
 impl MatrixRow {
-    fn port(&self) -> Option<&End> {
+    pub(crate) fn port(&self) -> Option<&End> {
         match self {
             Self::Device(..) => None,
             Self::Port(end) => Some(end),
@@ -33,7 +33,7 @@ pub struct Matrix {
     pub(crate) filter: TextInput,
     pub filtering: bool,
     first_row: Option<usize>,
-    hover: Option<(usize, usize)>,
+    pub(crate) hover: Option<(usize, usize)>,
     pub bay_offset: usize,
     pub folded: BTreeSet<UnitId>,
     pub picking_cables: bool,
@@ -435,7 +435,12 @@ impl App {
             }
             return false;
         }
-        let current = if grid.area.contains(at) && x >= 0 && y >= 0 {
+        let current = if grid.area.contains(at)
+            && x >= 0
+            && y >= 0
+            && (x / grid.cell_w) < grid.columns as i32
+            && (y / grid.cell_h) < grid.rows as i32
+        {
             Some((
                 state.row_offset + (y / grid.cell_h) as usize,
                 state.column_offset + (x / grid.cell_w) as usize,
@@ -448,7 +453,7 @@ impl App {
         }
         state.hover = current;
         let Some((row, col)) = current else {
-            return false;
+            return true;
         };
         let Some(bay) = state.end(&self.doc, col) else {
             return false;
@@ -556,6 +561,9 @@ impl App {
     pub(super) fn matrix_press(&mut self, button: u8, at: P, extend: bool, toggle: bool) {
         let grid = self.matrix_grid();
         let state = self.matrix.as_mut().unwrap();
+        if matches!(button, 4 | 5) {
+            state.hover = None;
+        }
         if matches!(button, 1 | 3) {
             state.conflict = None;
         }

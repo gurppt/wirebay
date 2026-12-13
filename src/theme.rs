@@ -93,14 +93,6 @@ impl Theme {
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         let file: ThemeFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         let mut theme = Self::default();
-        let rgb = |value: &str| {
-            let digits = value.strip_prefix('#').filter(|digits| {
-                digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
-            });
-            digits
-                .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-                .ok_or_else(|| format!("Couleur invalide : {value}"))
-        };
         for (key, value) in file.roles {
             let index = KEYS
                 .iter()
@@ -133,4 +125,48 @@ impl Theme {
         }
         Self::parse(&bytes)
     }
+}
+
+fn rgb(value: &str) -> Result<u32, String> {
+    let digits = value.strip_prefix('#').filter(|digits| {
+        digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    });
+    digits
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+        .ok_or_else(|| format!("Couleur invalide : {value}"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CableFile {
+    cables: [String; 10],
+}
+
+pub(crate) fn load_cable_palette(path: &Path) -> Result<[u32; 10], String> {
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(16_385)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > 16_384 {
+        return Err("Palette de câbles trop volumineuse".into());
+    }
+    let file: CableFile = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let mut colors = [0; 10];
+    for (slot, value) in colors.iter_mut().zip(file.cables) {
+        *slot = rgb(&value)?;
+    }
+    Ok(colors)
+}
+
+#[test]
+fn cable_palette_is_separate_and_strict() {
+    let parsed: CableFile = serde_json::from_slice(
+        br##"{"cables":["#000000","#111111","#222222","#333333","#444444","#555555","#666666","#777777","#888888","#999999"]}"##,
+    )
+    .unwrap();
+    assert_eq!(parsed.cables.len(), 10);
+    assert!(rgb(&parsed.cables[0]).is_ok());
+    assert!(rgb("#nope00").is_err());
+    assert!(serde_json::from_slice::<CableFile>(br#"{"roles":{}}"#).is_err());
 }

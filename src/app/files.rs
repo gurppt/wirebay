@@ -999,6 +999,7 @@ impl App {
         next.keymap = std::mem::take(&mut self.keymap);
         next.preferences = std::mem::take(&mut self.preferences);
         next.theme = self.theme;
+        next.cable_palette = self.cable_palette;
         next.theme_issue = self.theme_issue.take();
         next.keymap_error = self.keymap_error.take();
         next.files.last_directory = std::mem::take(&mut self.files.last_directory);

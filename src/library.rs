@@ -25,12 +25,9 @@ pub struct BayTemplate {
     pub color: Option<usize>,
 }
 fn directory() -> Result<PathBuf, String> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|p| Path::new(p).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
-        .ok_or("Repertoire de donnees introuvable")?;
-    Ok(base.join("wirebay/devices"))
+    crate::paths::config_directory()
+        .map(|base| base.join("devices"))
+        .ok_or("Repertoire portable introuvable".into())
 }
 fn valid_key(key: &str) -> bool {
     !key.is_empty()

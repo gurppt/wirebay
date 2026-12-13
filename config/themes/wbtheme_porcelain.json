@@ -1,0 +1,41 @@
+{
+  "roles": {
+    "canvas": "#E5E8E6",
+    "grid": "#CED6D3",
+    "chrome": "#D4DCD9",
+    "panel": "#F3F4EF",
+    "border": "#758B88",
+    "text": "#233735",
+    "muted_text": "#50645F",
+    "notice": "#8B5C13",
+    "accent": "#A33F32",
+    "accent_fill": "#F2D6CC",
+    "selected_fill": "#C8DED9",
+    "blue": "#344EAE",
+    "violet": "#7945A3",
+    "green": "#28633E",
+    "red": "#A52F3D",
+    "orange": "#B85A19",
+    "cyan": "#007DA6",
+    "pink": "#B23C79",
+    "sand": "#947000",
+    "picked": "#693022",
+    "active": "#006B69",
+    "ready": "#28633E",
+    "pending": "#8B5C13",
+    "error": "#A52F3D",
+    "cord_edge": "#354443"
+  },
+  "devices": [
+    "#A22D41",
+    "#B85A19",
+    "#947000",
+    "#377D41",
+    "#007C76",
+    "#007DA6",
+    "#344EAE",
+    "#7945A3",
+    "#B23C79",
+    "#4C5558"
+  ]
+}

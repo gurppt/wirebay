@@ -17,6 +17,14 @@ pub fn logical_stroke(width: f64, zoom: f64, minimum: u32) -> u32 {
     ((width * zoom).round() as u32).max(minimum)
 }
 
+pub fn cable_body_width(thickness: u8, zoom: f64, selected: bool) -> u32 {
+    logical_stroke(
+        f64::from(thickness.clamp(1, 5)) + if selected { 1. } else { 0. },
+        zoom,
+        if selected { 3 } else { 1 },
+    )
+}
+
 pub fn connector_icon_fits(enabled: bool, pitch: f64) -> bool {
     enabled && pitch >= f64::from(CONNECTOR_SIZE + 4)
 }

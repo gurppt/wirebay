@@ -114,8 +114,15 @@ impl App {
                 .min_by(f64::total_cmp)
                 .unwrap_or(f64::INFINITY)
         };
+        let radius = (f64::from(crate::layout::cable_body_width(
+            self.preferences.cable_thickness,
+            camera.zoom,
+            true,
+        )) / 2.
+            + 2. * camera.zoom.round().max(1.))
+        .max(5.);
         let mut record = |id, d| {
-            if d <= 5. {
+            if d <= radius {
                 hits.entry(id)
                     .and_modify(|prior| *prior = prior.min(d))
                     .or_insert(d);

@@ -1,7 +1,46 @@
 use super::{
-    App, Result, Surface, ACTIVE, BG, DARK, ERROR, MUTED, PANEL, PICKED, RIM, SELECTED, TEAL, WHITE,
+    App, Result, Surface, ACTIVE, BG, CYAN, DARK, ERROR, GREEN, MUTED, PANEL, PICKED, RIM,
+    SELECTED, TEAL, WHITE,
 };
 use crate::app::{Matrix, MatrixGrid as Grid, MatrixRow};
+
+fn rollover_state(
+    doc: &crate::document::Document,
+    source: &crate::document::End,
+    target: &crate::document::End,
+) -> (u32, &'static str) {
+    if doc
+        .attached(source)
+        .is_some_and(|id| doc.attached(target) == Some(id))
+    {
+        (GREEN, "V")
+    } else if doc
+        .validate_ordered_connections(std::slice::from_ref(source), std::slice::from_ref(target))
+        .is_ok()
+    {
+        (CYAN, "+")
+    } else {
+        (ERROR, "X")
+    }
+}
+
+#[test]
+fn rollover_uses_physical_connection_rules() {
+    use crate::document::{Document, End};
+    let mut doc = Document::empty();
+    let first = doc.install_patchbay(4).unwrap();
+    let second = doc.install_patchbay(4).unwrap();
+    let a = End::new(first, "rear-top-1");
+    let b = End::new(second, "rear-bottom-1");
+    assert_eq!(rollover_state(&doc, &a, &b), (CYAN, "+"));
+    assert_eq!(rollover_state(&doc, &a, &a), (ERROR, "X"));
+    doc.connect(a.clone(), b.clone()).unwrap();
+    assert_eq!(rollover_state(&doc, &a, &b), (GREEN, "V"));
+    assert_eq!(
+        rollover_state(&doc, &a, &End::new(second, "rear-bottom-2")),
+        (ERROR, "X")
+    );
+}
 
 impl Surface<'_> {
     pub(super) fn matrix(
@@ -74,6 +113,14 @@ impl Surface<'_> {
             )?;
         }
         let rows = state.rows(&a.doc);
+        // Validate at most the single cell under the pointer. The operation
+        // uses the same document rule as matrix_apply, without mutation.
+        let rollover = state.hover.and_then(|(row, col)| {
+            let source = rows.get(row)?.port()?;
+            let target = state.end(&a.doc, col)?;
+            let status = rollover_state(&a.doc, source, &target);
+            Some((row, col, status.0, status.1))
+        });
         let columns: Vec<_> = (state.column_offset..state.column_offset + grid.columns)
             .map_while(|col| state.end(&a.doc, col))
             .map(|end| cabled.attached(&end))
@@ -187,6 +234,22 @@ impl Surface<'_> {
                 self.rect(left, at, 1, grid.cell_h, RIM)?;
                 if member && col == state.column {
                     self.rect(left + 1, at, grid.cell_w - 2, grid.cell_h - 1, PANEL)?;
+                }
+                if let Some((_, _, color, symbol)) = rollover
+                    .filter(|&(hover_row, hover_col, _, _)| hover_row == row && hover_col == col)
+                {
+                    self.rect(left + 1, at + 1, grid.cell_w - 2, grid.cell_h - 2, DARK)?;
+                    self.rim(
+                        crate::layout::Viewport {
+                            x: left + 1,
+                            y: at + 1,
+                            width: grid.cell_w - 2,
+                            height: grid.cell_h - 2,
+                        },
+                        color,
+                    )?;
+                    self.small_text(left + (grid.cell_w - 5) / 2, at + 13, color, symbol)?;
+                    continue;
                 }
                 if let Some(id) = attached.filter(|_| attached == other) {
                     let highlighted = state.picking_cables && selected_cables.contains(&id);

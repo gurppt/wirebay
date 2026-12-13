@@ -558,6 +558,7 @@ impl Surface<'_> {
                         ink,
                         routes.selected == Some(index),
                         [true, true],
+                        a.preferences.cable_thickness,
                     )?;
                 }
             }

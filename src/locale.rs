@@ -88,11 +88,7 @@ fn parse(data: &str) -> Result<Pack, String> {
 }
 
 fn locales() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .map(|dir| dir.join("wirebay/locales"))
+    crate::paths::config_directory().map(|dir| dir.join("locales"))
 }
 
 fn valid_name(code: &str) -> bool {
