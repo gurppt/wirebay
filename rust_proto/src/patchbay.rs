@@ -12,7 +12,8 @@ use wirebay::{
 };
 
 pub const X: i32 = 18;
-pub const Y: i32 = 64;
+// Keep the bay frame below the rack's title bar (which ends at world y=39).
+pub const Y: i32 = 80;
 pub const CELL: i32 = 52;
 pub const COUNT: usize = 12;
 pub const WIDTH: i32 = CELL * COUNT as i32;

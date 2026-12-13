@@ -1,5 +1,15 @@
 # Wirebay Graphic Prototype — atlas et patchbay, validation utilisateur attendue
 
+## Correction locale — séparation rack / patchbay
+- Le cadre de la baie chevauchait le titre du rack : baie abaissée de 16 px
+  logiques et hauteur du rack documentaire adaptée, sans modifier la caméra
+  ni les zones de clic indépendamment du rendu. Test de géométrie ajouté.
+- `cargo fmt --check`, `cargo test --locked --offline` (11 tests),
+  Clippy strict et release réussis. Vérification X11 de la fixture Lab
+  à 1024×600 : `/tmp/opencode/wb-proto-rack-spacing-1024.png` (station,
+  pas Atom). Prochain point : vérifier l'ergonomie avec l'utilisateur ;
+  drag-and-drop documentaire toujours absent et vue en lecture seule.
+
 ## Itération atlas / patchbay (depuis `bd7b0ff`)
 - Atlas graphique unique **512×512** : `gfx/wirebay/wirebay.aseprite`
   éditable, `wirebay.png`, slices nommées exportées en `wirebay.json`,

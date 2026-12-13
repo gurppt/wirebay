@@ -166,7 +166,7 @@ pub fn draw_world(
         x: 8,
         y: 8,
         w: 646,
-        h: if bay.reference { 499 } else { 301 },
+        h: if bay.reference { 499 } else { 317 },
     };
     atlas.frame(f, cam, "frame.window", rack, Some(0x102632));
     world_title(
@@ -720,5 +720,14 @@ mod tests {
         assert_eq!(a.y, b.y);
         assert!(b.w > a.w);
         assert!(initial_camera(a).zoom > 0.95);
+    }
+
+    #[test]
+    fn patchbay_fits_below_rack_header_and_inside_rack() {
+        let bay_frame_top = patchbay::Y - 36;
+        let bay_frame_bottom = bay_frame_top + patchbay::HEIGHT + 44;
+        assert!(bay_frame_top >= 12 + 27 + 4);
+        assert!(bay_frame_bottom + 16 <= 8 + 317);
+        assert!(bay_frame_bottom + 16 <= 8 + 499);
     }
 }
