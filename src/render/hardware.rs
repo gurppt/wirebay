@@ -1,11 +1,22 @@
 use super::{
-    scene_text::{CELL_WIDTH, TITLE_PIXEL},
+    scene_text::{HEADING_PIXEL, HEADING_WIDTH},
     App, Result, Surface, UnitId, View, RIM, WHITE,
 };
 
 pub(super) fn muted_fill(color: u32, base: u32) -> u32 {
     let channel = |shift: u32| (((color >> shift) & 255) + ((base >> shift) & 255)) / 2;
     channel(16) << 16 | channel(8) << 8 | channel(0)
+}
+
+fn panel_name<'a>(title: &'a str, alias: &'a str, width: f64) -> &'a str {
+    let room = width - 16.;
+    [title, alias]
+        .into_iter()
+        .find(|label| {
+            !label.is_empty()
+                && label.chars().count() as f64 * HEADING_WIDTH * HEADING_PIXEL <= room
+        })
+        .unwrap_or(title)
 }
 
 pub(super) struct HardwareTile<'a> {
@@ -97,14 +108,24 @@ impl Surface<'_> {
         )?;
 
         let text_area = camera.pixel_rect(block.pos + p(8., 3.), p(block.size.x - 16., 23.));
-        let pixel = TITLE_PIXEL * camera.zoom;
-        let room = f64::from(text_area.width);
-        let label = [title, alias]
-            .into_iter()
-            .find(|label| {
-                !label.is_empty() && label.chars().count() as f64 * CELL_WIDTH * pixel <= room
-            })
-            .unwrap_or(title);
-        self.scene_text(text_area, camera.viewport, pixel, WHITE, label, false)
+        // Select the name in scene units, not projected pixels: camera rounding
+        // must never toggle between the full name and its short alias.
+        let label = panel_name(title, alias, block.size.x);
+        self.scene_heading(text_area, camera, WHITE, label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::panel_name;
+
+    #[test]
+    fn panel_name_prefers_full_name_by_logical_width() {
+        assert_eq!(panel_name("BSS DPR-404", "bss404", 160.), "BSS DPR-404");
+        assert_eq!(panel_name("Samson S-Patch Plus 1", "pb1", 112.), "pb1");
+        assert_eq!(
+            panel_name("Samson S-Patch Plus 1", "pb1", 220.),
+            "Samson S-Patch Plus 1"
+        );
     }
 }

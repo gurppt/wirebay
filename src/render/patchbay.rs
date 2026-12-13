@@ -40,18 +40,6 @@ impl Surface<'_> {
     ) -> Result<()> {
         let alias = a.doc.alias(unit);
         let name = a.doc.name(unit);
-        let definition = a.doc.device(unit).unwrap();
-        let manufacturer = &definition.manufacturer;
-        let model = if manufacturer.is_empty() {
-            definition.name.clone()
-        } else {
-            format!("{manufacturer} {}", definition.name)
-        };
-        let title = if name == alias || name == model {
-            format!("{alias} / {model}")
-        } else {
-            format!("{name} / {model}")
-        };
         self.patchbay_shape(
             a,
             BayGraphic {
@@ -61,7 +49,7 @@ impl Surface<'_> {
                 face,
                 accent,
                 alias,
-                title: &title,
+                title: name,
                 draft: None,
             },
             cabled,
@@ -160,7 +148,7 @@ impl Surface<'_> {
             });
             self.rect(cell.x, cell.y, cell.width, cell.height, fill)?;
             let number_bottom = y(pin.offset.y - 9.);
-            if z >= super::scene_text::MIN_PIXEL {
+            if z >= 1. {
                 let number = format!(
                     "{}{:02}",
                     if pin.far_side { 'B' } else { 'T' },
@@ -180,17 +168,17 @@ impl Surface<'_> {
             });
             let text_top = y(pin.offset.y + 8.);
             let text_bottom = cell.bottom();
-            let name = if role.is_empty() { group } else { role };
-            let group_top = (text_top + text_bottom) / 2;
-            if !role.is_empty()
-                && !group.is_empty()
-                && f64::from((text_bottom - group_top).min(group_top - text_top))
-                    >= super::scene_text::DETAIL_HEIGHT * z
-            {
-                centered_text(cell, text_top, group_top, WHITE, role)?;
-                centered_text(cell, group_top, text_bottom, MUTED, group)?;
-            } else {
-                centered_text(cell, text_top, text_bottom, WHITE, name)?;
+            // A badge has one logical line: preserve the role first, then the
+            // group only if the role cannot fit. Never switch on rounded width.
+            let fits = |text: &str| {
+                !text.is_empty()
+                    && text.chars().count() as f64 * super::scene_text::DETAIL_WIDTH
+                        <= right_edge - left_edge - 2.
+            };
+            if fits(role) {
+                centered_text(cell, text_top, text_bottom, WHITE, role)?;
+            } else if fits(group) {
+                centered_text(cell, text_top, text_bottom, MUTED, group)?;
             }
         }
 

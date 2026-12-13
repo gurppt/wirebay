@@ -1,5 +1,10 @@
 # Wirebay — état courant
 
+## Itération visuelle bitmap — 13 décembre 2026
+- Référence : `brief/wirebay_mockup/`. Titres des modules et racks en 6×13 gras bitmap, noms de patchbays sans répétition alias/modèle, choix nom/alias selon largeur logique plutôt que largeur projetée. Labels de prises 6×12 réservés au zoom ≥ 100 % ; dans les badges, rôle prioritaire puis groupe si le rôle ne tient pas, selon largeur logique. Aucune modification du document, des vues, des câbles ni des sprites.
+- Validation : `cargo fmt --check`, `cargo check --locked`, Clippy strict, `cargo test --locked` (44 + 104), release ; recette X11 sur station de développement, fixture Lab, Rear/Front/Split/Matrix et zoom global 35 %/détail 106 %, captures `/tmp/opencode/wirebay-ui-lot/shots/`. Après capture, un ajustement de garde de hauteur et de tolérance d'arrondi reste à revérifier dans le binaire final.
+- Limites : convergence partielle avec le mockup ; à 1024×600, le cadrage global comprime encore fortement les noms et la grille de modules, et le zoom fractionnaire n'est pas encore une grille de pixels entiers stricte. La composition générale et le chrome restent à affiner sans changer de backend ; recette utilisateur et Atom/eCafé non réalisées. Les modifications personnelles préexistantes, notamment dans `src/render.rs`, restent hors du commit de ce lot.
+
 **Lot D accepté techniquement ; recette ergonomique utilisateur encore réservée.** Ce fichier remplace le journal historique comme point d'entrée actif ; ne pas confondre cible SPEC et fonctionnalités vérifiées.
 
 ## Suite de D — configuration, couleurs et Matrix (`982fb7e`, 13 décembre 2026)

@@ -793,9 +793,10 @@ impl<'a> Surface<'a> {
                 self.rim(bounds, color)?;
                 let height = a.frame_header_height(id, face);
                 self.rect(bounds.x, bounds.y, bounds.width, height, DARK)?;
-                let title_pixel = scene_text::TITLE_PIXEL * camera.zoom;
-                if f64::from(height) >= scene_text::CELL_HEIGHT * title_pixel
-                    && title_pixel >= scene_text::MIN_PIXEL
+                if camera.zoom >= 0.5 / scene_text::HEADING_PIXEL
+                    && height
+                        >= (scene_text::HEADING_HEIGHT * scene_text::HEADING_PIXEL * camera.zoom)
+                            .ceil() as i32
                 {
                     let ink = if a.frame_target == Some(id) {
                         WHITE
@@ -1221,7 +1222,11 @@ impl<'a> Surface<'a> {
                         self.line(&[point(s + p(r, -r)), point(s + p(-r, r))], ERROR)?;
                     }
                 }
-                if !bay && z >= scene_text::MIN_PIXEL {
+                if !bay
+                    && z >= 1.
+                    && socket.label.chars().count() as f64 * scene_text::DETAIL_WIDTH
+                        <= (pin.pitch - 4.).min(b.size.x - 6.)
+                {
                     let room = (pin.pitch - 4.).min(b.size.x - 6.);
                     let left =
                         (world.x - room / 2.).clamp(b.pos.x + 3., b.pos.x + b.size.x - 3. - room);

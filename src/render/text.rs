@@ -6,6 +6,13 @@ pub(super) const MAIN_CELL: u8 = 6;
 pub(super) const SMALL_CELL: u8 = 5;
 
 #[derive(Clone, Copy)]
+pub(super) enum SceneFace {
+    Caption,
+    Heading,
+    Detail,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Face {
     Main,
     Bold,
@@ -44,13 +51,13 @@ impl BitmapFont {
     pub(super) fn scene_glyph_runs(
         text: &str,
         count: usize,
-        detail: bool,
+        face: SceneFace,
         mut run: impl FnMut(usize, usize, usize),
     ) {
-        let (font, width, height): (&[u8], _, _) = if detail {
-            (include_bytes!("../../gfx/font/6x12.bin"), 6, 12)
-        } else {
-            (include_bytes!("../../gfx/font/5x7.bin"), 5, 7)
+        let (font, width, height): (&[u8], _, _) = match face {
+            SceneFace::Caption => (include_bytes!("../../gfx/font/5x7.bin"), 5, 7),
+            SceneFace::Heading => (include_bytes!("../../gfx/font/6x13B.bin"), 6, 13),
+            SceneFace::Detail => (include_bytes!("../../gfx/font/6x12.bin"), 6, 12),
         };
         for (index, ch) in text.chars().take(count).enumerate() {
             let start = Self::bitmap_code(ch) * height;

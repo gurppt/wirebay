@@ -1,5 +1,8 @@
 //! Bitmap runs projected from scene units and copied directly to the X11 pixmap.
-use super::{text::BitmapFont, Result, Surface, Viewport};
+use super::{
+    text::{BitmapFont, SceneFace},
+    Result, Surface, Viewport,
+};
 use crate::layout::p;
 use x11rb::protocol::xproto::{ConnectionExt, Rectangle};
 
@@ -9,6 +12,9 @@ pub(super) use crate::layout::{
     SCENE_DETAIL_WIDTH as DETAIL_WIDTH, SCENE_TITLE_PIXEL as TITLE_PIXEL,
 };
 pub(super) const DETAIL_PIXEL: f64 = 1.;
+pub(super) const HEADING_PIXEL: f64 = 1.5;
+pub(super) const HEADING_WIDTH: f64 = 6.;
+pub(super) const HEADING_HEIGHT: f64 = 13.;
 
 impl Surface<'_> {
     pub(super) fn scene_label(
@@ -63,10 +69,10 @@ impl Surface<'_> {
         text: &str,
         centered: bool,
     ) -> Result<()> {
-        self.scene_bitmap(area, clip, pixel, ink, text, centered, false)
+        self.scene_bitmap(area, clip, pixel, ink, text, centered, SceneFace::Caption)
     }
 
-    pub(super) fn scene_detail(
+    pub(super) fn scene_heading(
         &self,
         area: Viewport,
         camera: &crate::layout::Camera,
@@ -76,11 +82,34 @@ impl Surface<'_> {
         self.scene_bitmap(
             area,
             camera.viewport,
+            camera.zoom * HEADING_PIXEL,
+            ink,
+            text,
+            false,
+            SceneFace::Heading,
+        )
+    }
+
+    pub(super) fn scene_detail(
+        &self,
+        area: Viewport,
+        camera: &crate::layout::Camera,
+        ink: u32,
+        text: &str,
+    ) -> Result<()> {
+        // Detail labels are either present at readable scale or absent; do not
+        // render fractional bitmap strokes while passing through low zoom.
+        if camera.zoom < 1. {
+            return Ok(());
+        }
+        self.scene_bitmap(
+            area,
+            camera.viewport,
             camera.zoom * DETAIL_PIXEL,
             ink,
             text,
             true,
-            true,
+            SceneFace::Detail,
         )
     }
 
@@ -93,16 +122,26 @@ impl Surface<'_> {
         ink: u32,
         text: &str,
         centered: bool,
-        detail: bool,
+        face: SceneFace,
     ) -> Result<()> {
-        let (cell_width, cell_height) = if detail {
-            (DETAIL_WIDTH, DETAIL_HEIGHT)
-        } else {
-            (CELL_WIDTH, CELL_HEIGHT)
+        let (cell_width, cell_height) = match face {
+            SceneFace::Caption => (CELL_WIDTH, CELL_HEIGHT),
+            SceneFace::Heading => (HEADING_WIDTH, HEADING_HEIGHT),
+            SceneFace::Detail => (DETAIL_WIDTH, DETAIL_HEIGHT),
         };
         let height = cell_height * pixel;
-        if pixel < MIN_PIXEL
-            || height > f64::from(area.height)
+        let min_pixel = if matches!(face, SceneFace::Heading) {
+            0.5
+        } else {
+            MIN_PIXEL
+        };
+        let rounding_slack = if matches!(face, SceneFace::Detail) {
+            1.
+        } else {
+            0.
+        };
+        if pixel < min_pixel
+            || height > f64::from(area.height) + rounding_slack
             || area.right() <= clip.x
             || area.x >= clip.right()
             || area.bottom() <= clip.y
@@ -111,7 +150,7 @@ impl Surface<'_> {
             return Ok(());
         }
         let advance = cell_width * pixel;
-        let max_cells = (f64::from(area.width) / advance).floor() as usize;
+        let max_cells = ((f64::from(area.width) + rounding_slack) / advance).floor() as usize;
         let cells = text.chars().take(max_cells.min(250)).count();
         if cells == 0 {
             return Ok(());
@@ -126,7 +165,7 @@ impl Surface<'_> {
         let top = f64::from(area.y) + (f64::from(area.height) - height) / 2.;
         let mut batch = self.scene_runs.borrow_mut();
         batch.clear();
-        BitmapFont::scene_glyph_runs(text, cells, detail, |x, y, len| {
+        BitmapFont::scene_glyph_runs(text, cells, face, |x, y, len| {
             let projected = |x: usize, y: usize| p(left + x as f64 * pixel, top + y as f64 * pixel);
             let start = projected(x, y);
             let end = projected(x + len, y + 1);
