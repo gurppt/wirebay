@@ -18,7 +18,8 @@ pub struct Palette {
     pub muted: Color,
     pub accent: Color,
     pub blue: Color,
-    pub cables: [Color; 4],
+    pub cables: [Color; 10],
+    pub devices: [Color; 10],
 }
 
 fn hex(s: &str) -> Option<Color> {
@@ -34,12 +35,19 @@ impl Palette {
                     .ok_or("invalid theme color")?,
             )
         };
-        let mut colors = [0; 4];
+        let mut colors = [0; 10];
         for (index, color) in colors.iter_mut().enumerate() {
             *color = hex(cable["cables"][index]
                 .as_str()
                 .ok_or("missing cable color")?)
             .ok_or("invalid cable color")?;
+        }
+        let mut devices = [0; 10];
+        for (index, color) in devices.iter_mut().enumerate() {
+            *color = hex(theme["devices"][index]
+                .as_str()
+                .ok_or("missing device color")?)
+            .ok_or("invalid device color")?;
         }
         Ok(Self {
             canvas: role("canvas")?,
@@ -52,6 +60,7 @@ impl Palette {
             accent: role("accent")?,
             blue: role("blue")?,
             cables: colors,
+            devices,
         })
     }
 }

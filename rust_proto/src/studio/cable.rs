@@ -1,7 +1,36 @@
 use super::*;
 use std::collections::BTreeMap;
+use wirebay::document::Role;
 
 type Relation = (UnitId, UnitId);
+
+fn color(project: &Project, pal: &Palette, cable: &Cable) -> u32 {
+    if let Some(slot) = cable.color {
+        let palette = project
+            .layout
+            .device_palette
+            .as_ref()
+            .unwrap_or(&pal.devices);
+        return palette[[5, 8, 7, 2][slot % 4]];
+    }
+    let doc = &project.document;
+    let owner = match (doc.is_bay(cable.a.unit), doc.is_bay(cable.b.unit)) {
+        (true, false) => cable.b.unit,
+        (false, true) => cable.a.unit,
+        (false, false) => {
+            let a = doc.socket(&cable.a).is_some_and(|s| s.role == Role::Output);
+            let b = doc.socket(&cable.b).is_some_and(|s| s.role == Role::Output);
+            match (a, b) {
+                (true, false) => cable.a.unit,
+                (false, true) => cable.b.unit,
+                _ => cable.a.unit.min(cable.b.unit),
+            }
+        }
+        (true, true) => cable.a.unit.min(cable.b.unit),
+    };
+    let index = module_color_index(project, owner);
+    pal.cables[index]
+}
 
 fn relation(project: &Project, id: u32, cable: &Cable, side: Side) -> Option<Relation> {
     let doc = &project.document;
@@ -31,7 +60,7 @@ pub(super) fn draw_all(
         if let Some(key) = relation(project, id, cable, side) {
             groups.entry(key).or_default().push((id, cable));
         } else if Some(id) != selected_id {
-            draw(f, cam, pal, project, (id, cable), false, side);
+            draw(f, cam, pal, project, cable, false, side);
         }
     }
     for ((a, b), links) in groups {
@@ -39,8 +68,8 @@ pub(super) fn draw_all(
             || project.layout.unfolded.contains(&b)
             || links.iter().any(|(id, _)| Some(*id) == selected_id);
         if links.len() > 1 && !expanded {
-            let (id, cable) = links[0];
-            draw(f, cam, pal, project, (id, cable), false, side);
+            let (_, cable) = links[0];
+            draw(f, cam, pal, project, cable, false, side);
             if let (Some(start), Some(end)) = (
                 anchor(project, &cable.a, side),
                 anchor(project, &cable.b, side),
@@ -64,14 +93,14 @@ pub(super) fn draw_all(
         } else {
             for (id, cable) in links {
                 if Some(id) != selected_id {
-                    draw(f, cam, pal, project, (id, cable), false, side);
+                    draw(f, cam, pal, project, cable, false, side);
                 }
             }
         }
     }
     if let Some(id) = selected_id {
         if let Some(cable) = project.document.cables.get(&id) {
-            draw(f, cam, pal, project, (id, cable), true, side);
+            draw(f, cam, pal, project, cable, true, side);
         }
     }
 }
@@ -105,14 +134,14 @@ pub(super) fn draw(
     cam: Camera,
     pal: &Palette,
     project: &Project,
-    (id, cable): (u32, &Cable),
+    cable: &Cable,
     highlight: bool,
     side: Side,
 ) {
     let Some(start) = anchor(project, &cable.a, side) else {
         return;
     };
-    let color = pal.cables[cable.color.unwrap_or(id as usize) % pal.cables.len()];
+    let color = color(project, pal, cable);
     for other in [Some(&cable.b), cable.third_end()].into_iter().flatten() {
         let Some(finish) = anchor(project, other, side) else {
             continue;
@@ -157,5 +186,32 @@ mod tests {
             assert!(relation(&project, id, cable, Side::Front).is_none());
         }
         assert!(counts.values().any(|&count| count >= 4));
+    }
+
+    #[test]
+    fn explicit_cable_color_uses_document_device_palette_not_ui_theme() {
+        let mut project = Project::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fixtures/wirebay-lab-base.wirebay.json"),
+        )
+        .unwrap();
+        let theme = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/theme.json"),
+        )
+        .unwrap();
+        let cable_file = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../config/cables/wbcables_classic.json"),
+        )
+        .unwrap();
+        let pal = Palette::load(&theme, &cable_file).unwrap();
+        let id = *project.document.cables.keys().next().unwrap();
+        project.document.cables.get_mut(&id).unwrap().color = Some(1);
+        project.layout.device_palette = Some([0x123456; 10]);
+        assert_eq!(
+            color(&project, &pal, &project.document.cables[&id]),
+            0x123456
+        );
+        assert_eq!(pal.cables.len(), 10);
     }
 }

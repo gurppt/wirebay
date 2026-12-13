@@ -7,7 +7,7 @@ use crate::{
     scene::Palette,
 };
 use wirebay::{
-    document::{project::Project, Cable, Document, End, Socket},
+    document::{project::Project, Cable, Document, End, PatchColor, Socket},
     instance::UnitId,
 };
 
@@ -90,6 +90,32 @@ fn ports(
             );
         }
     }
+}
+
+fn module_color_index(project: &Project, unit: UnitId) -> usize {
+    project
+        .layout
+        .rear
+        .get(&unit)
+        .and_then(|placement| placement.color)
+        .unwrap_or_else(|| match project.document.unit_patch_color(unit) {
+            PatchColor::Teal => 0,
+            PatchColor::Amber => 1,
+            PatchColor::Blue => 2,
+            PatchColor::Violet => 3,
+            PatchColor::Palette(index) => usize::from(index),
+        })
+        % 10
+}
+
+fn module_tint(project: &Project, pal: &Palette, unit: UnitId) -> u32 {
+    let ink = project
+        .layout
+        .device_palette
+        .as_ref()
+        .unwrap_or(&pal.devices)[module_color_index(project, unit)];
+    let blend = |shift| ((ink >> shift & 255_u32) + 2_u32 * (pal.panel >> shift & 255_u32)) / 3_u32;
+    (blend(16) << 16) | (blend(8) << 8) | blend(0)
 }
 
 mod cable;
@@ -185,7 +211,11 @@ pub fn draw(
                 cam,
                 "button.normal",
                 row,
-                Some(if bay { 0x274b57 } else { 0x2d3f48 }),
+                Some(if bay {
+                    0x274b57
+                } else {
+                    module_tint(project, pal, id)
+                }),
             );
             if bay {
                 p::rect_world(
@@ -290,7 +320,13 @@ pub fn draw(
                 );
             }
         } else {
-            atlas.frame(f, cam, "button.normal", row, Some(0x2d3f48));
+            atlas.frame(
+                f,
+                cam,
+                "button.normal",
+                row,
+                Some(module_tint(project, pal, id)),
+            );
             let name = format!(
                 "{}  {}",
                 project.document.alias(id),

@@ -23,8 +23,11 @@ ergonomique ou recette Atom/eCafé à ce stade.
   simples entre mêmes appareils sont groupés en relation ×N par défaut.
   Les assemblages Y/multipaires restent individuels. Sélection d'un câble
   déploie sa relation ; Maj+F sur une prise sélectionnée bascule le repli de
-  cet appareil (persisté dans `ProjectLayout.unfolded`, annulable). Les couleurs
-  automatiques restent provisoires ; câble sélectionné distingué. Rear et
+  cet appareil (persisté dans `ProjectLayout.unfolded`, annulable). Couleurs
+  des cartes issues du modèle métier et des placements ; les dix couleurs de
+  la palette câbles sont distinctes du thème UI, et les couleurs explicites
+  suivent `ProjectLayout.device_palette` quand il existe. Câble sélectionné
+  distingué. Rear et
   Front montrent la même géométrie de racks avec leurs propres prises.
   Clic sur cellule de mode dans le canvas ; glisser de prise à prise et
   débranchement du câble simple sur fond vide utilisent le métier Rust.
@@ -43,17 +46,17 @@ ergonomique ou recette Atom/eCafé à ce stade.
 - Atlas Aseprite utilisateur inchangé. Captures Xvfb 800×600 Rear/Front
   (`/tmp/opencode/wb-relations-rack-800.png`) et 1024×600 Rear
   (`/tmp/opencode/wb-relations-1024.png`), déplacement
-  `/tmp/opencode/wb-move-ui-800.png`. `cargo fmt --check`,
+  `/tmp/opencode/wb-move-ui-800.png`, palette complète sur dernier release
+  (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
+  (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (24 tests) réussis sur la station de développement. Release
-  réussi avant la dernière suppression d'allocations de préfixes de prises
-  (changement ciblé recompilé en `check` et couvert par les tests).
+  --offline` (25 tests) et release réussis sur la station de développement.
 
 ## Manques explicites et suite
 - Les cartes génériques restent sommaires ; le glisser n'a pas encore d'aperçu
   fantôme, ni de prévention du chevauchement après dépôt. Prises masquées sous
   le seuil de zoom de travail et les groupes/labels de baie trop petits à
-  800×600. Les couleurs automatiques des câbles, les badges ×N, les
+  800×600. Les règles de couleur des câbles de cas particuliers, badges ×N, les
   multipaires, les Y et les liens entre faces ne sont pas encore représentés
   fidèlement. Front n'est pas encore Split.
 - Sélection multiple et
