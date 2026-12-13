@@ -1,5 +1,24 @@
 # Wirebay Graphic Prototype — atlas et patchbay, validation utilisateur attendue
 
+## Suite après `ae6c688` — hauteur compacte et diagnostic de continuité
+- Rack documentaire ajusté à 6 px logiques sous le cadre de la baie : la bande
+  vide sous les labels disparaît, sans déplacer prises, hit-testing ou référence
+  graphique à modules. Captures du dernier release sur X11 de la station :
+  `/tmp/opencode/wb-proto-tight-{800,1024}.png` avec la fixture Lab.
+- Continuité Rear Top ↔ Rear Bottom issue de `CabledPorts::normal_continuity`
+  (moteur Rust), calculée une fois au changement de baie/face. Un point dans
+  la cellule mode et le détail de la paire sélectionnée indiquent contact
+  ouvert/fermé/inconnu, **pas** présence d'un signal audio ; la référence
+  graphique sans document affiche N/A. Test sur toutes les paires PB1 de la
+  fixture contre le calcul métier.
+- `cargo fmt --check`, `cargo check --locked --offline`, Clippy strict,
+  `cargo test --locked --offline` (11 tests) et release : réussis. Vue encore
+  en lecture seule : drag-and-drop, undo/redo et sauvegarde explicite sont
+  toujours à réaliser avant toute mutation. Atom/eCafé non testé.
+- Prochaine étape : intégrer les gestes d'édition via transactions du métier
+  existant, sans écrire directement dans le fichier de fixture ni présenter
+  la lecture seule comme un éditeur achevé.
+
 ## Correction locale — séparation rack / patchbay
 - Le cadre de la baie chevauchait le titre du rack : baie abaissée de 16 px
   logiques et hauteur du rack documentaire adaptée, sans modifier la caméra

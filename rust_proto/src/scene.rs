@@ -166,7 +166,12 @@ pub fn draw_world(
         x: 8,
         y: 8,
         w: 646,
-        h: if bay.reference { 499 } else { 317 },
+        // Document rack ends six logical pixels below the patchbay frame.
+        h: if bay.reference {
+            499
+        } else {
+            patchbay::Y + patchbay::HEIGHT + 6
+        },
     };
     atlas.frame(f, cam, "frame.window", rack, Some(0x102632));
     world_title(
@@ -603,6 +608,23 @@ pub fn draw_ui(
                     sidebar - 8,
                     pal.text,
                 );
+                p::screen_text(
+                    f,
+                    6,
+                    info_y + 128,
+                    &format!(
+                        "CONTACT  {}",
+                        match pair.continuity {
+                            Some(true) => "CLOSED",
+                            Some(false) => "OPEN",
+                            None if bay.reference => "N/A",
+                            None => "UNKNOWN",
+                        }
+                    ),
+                    Face::Body,
+                    sidebar - 8,
+                    pal.muted,
+                );
             }
             p::screen_text(
                 f,
@@ -727,7 +749,7 @@ mod tests {
         let bay_frame_top = patchbay::Y - 36;
         let bay_frame_bottom = bay_frame_top + patchbay::HEIGHT + 44;
         assert!(bay_frame_top >= 12 + 27 + 4);
-        assert!(bay_frame_bottom + 16 <= 8 + 317);
+        assert_eq!(bay_frame_bottom + 6, 8 + patchbay::Y + patchbay::HEIGHT + 6);
         assert!(bay_frame_bottom + 16 <= 8 + 499);
     }
 }

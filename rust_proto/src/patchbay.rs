@@ -41,6 +41,8 @@ pub struct Pair {
     pub top: Option<Label>,
     pub bottom: Option<Label>,
     pub mode: Option<NormalMode>,
+    /// Rear Top ↔ Rear Bottom contact from the shared document, not a signal.
+    pub continuity: Option<bool>,
     pub top_occupied: bool,
     pub bottom_occupied: bool,
 }
@@ -104,6 +106,7 @@ impl Bay {
                 top,
                 bottom,
                 mode,
+                continuity: None,
                 top_occupied: false,
                 bottom_occupied: false,
             });
@@ -160,6 +163,7 @@ impl Bay {
                 top,
                 bottom,
                 mode: doc.normal_mode(unit, number),
+                continuity: cabled.normal_continuity(unit, number),
                 top_occupied,
                 bottom_occupied,
             });
@@ -481,6 +485,19 @@ pub fn draw(
                 pal.muted,
             );
         }
+        if let Some(closed) = pair.continuity {
+            p::rect_world(
+                f,
+                cam,
+                Rect {
+                    x: x + CELL - 6,
+                    y: Y + 107,
+                    w: 3,
+                    h: 4,
+                },
+                if closed { pal.accent } else { pal.muted },
+            );
+        }
         for (is_top, info, occupied) in [
             (true, top, pair.top_occupied),
             (false, bottom, pair.bottom_occupied),
@@ -625,6 +642,12 @@ mod tests {
             (24, 1)
         );
         assert_eq!(rear.visible()[0].mode, project.document.normal_mode(id, 24));
+        for pair in &rear.pairs {
+            assert_eq!(
+                pair.continuity,
+                project.document.normal_continuity(id, pair.number)
+            );
+        }
         let occupied = rear
             .pairs
             .iter()
