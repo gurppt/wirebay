@@ -327,6 +327,7 @@ pub fn draw_ui(
     selected: Option<(usize, &'static str)>,
     status: &str,
     zoom: f64,
+    overview: bool,
 ) {
     let (w, h) = (f.width, f.height);
     f.clip(Rect { x: 0, y: 0, w, h });
@@ -365,6 +366,8 @@ pub fn draw_ui(
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
+        } else if overview {
+            "STUDIO / RACKS (READ ONLY)"
         } else {
             "DOCUMENT / LECTURE"
         },
@@ -387,74 +390,92 @@ pub fn draw_ui(
         pal,
     );
     let start = sidebar + 3;
-    button(
-        f,
-        atlas,
-        screen,
-        Rect {
-            x: start,
-            y: 25,
-            w: 48,
-            h: 21,
-        },
-        "REAR",
-        bay.side == Side::Rear,
-        pal,
-    );
-    if !bay.reference {
+    if project.is_some() {
         button(
             f,
             atlas,
             screen,
             Rect {
-                x: start + 50,
+                x: start + 218,
                 y: 25,
-                w: 52,
+                w: 76,
                 h: 21,
             },
-            "FRONT",
-            bay.side == Side::Front,
+            "STUDIO",
+            overview,
             pal,
         );
     }
-    let pages = start + if bay.reference { 52 } else { 104 };
-    button(
-        f,
-        atlas,
-        screen,
-        Rect {
-            x: pages,
-            y: 25,
-            w: 20,
-            h: 21,
-        },
-        "<",
-        false,
-        pal,
-    );
-    button(
-        f,
-        atlas,
-        screen,
-        Rect {
-            x: pages + 22,
-            y: 25,
-            w: 20,
-            h: 21,
-        },
-        ">",
-        false,
-        pal,
-    );
-    p::screen_text(
-        f,
-        pages + 49,
-        30,
-        &format!("{}/{}", bay.page + 1, bay.pages()),
-        Face::Body,
-        66,
-        pal.text,
-    );
+    if !overview {
+        button(
+            f,
+            atlas,
+            screen,
+            Rect {
+                x: start,
+                y: 25,
+                w: 48,
+                h: 21,
+            },
+            "REAR",
+            bay.side == Side::Rear,
+            pal,
+        );
+        if !bay.reference {
+            button(
+                f,
+                atlas,
+                screen,
+                Rect {
+                    x: start + 50,
+                    y: 25,
+                    w: 52,
+                    h: 21,
+                },
+                "FRONT",
+                bay.side == Side::Front,
+                pal,
+            );
+        }
+        let pages = start + if bay.reference { 52 } else { 104 };
+        button(
+            f,
+            atlas,
+            screen,
+            Rect {
+                x: pages,
+                y: 25,
+                w: 20,
+                h: 21,
+            },
+            "<",
+            false,
+            pal,
+        );
+        button(
+            f,
+            atlas,
+            screen,
+            Rect {
+                x: pages + 22,
+                y: 25,
+                w: 20,
+                h: 21,
+            },
+            ">",
+            false,
+            pal,
+        );
+        p::screen_text(
+            f,
+            pages + 49,
+            30,
+            &format!("{}/{}", bay.page + 1, bay.pages()),
+            Face::Body,
+            66,
+            pal.text,
+        );
+    }
     f.rect(
         Rect {
             x: 0,
@@ -474,32 +495,56 @@ pub fn draw_ui(
             },
             pal.border,
         );
-        p::screen_text(f, 5, 54, "PATCHBAYS", Face::Body, sidebar - 8, pal.text);
+        p::screen_text(
+            f,
+            5,
+            54,
+            if overview { "RACKS" } else { "PATCHBAYS" },
+            Face::Body,
+            sidebar - 8,
+            pal.text,
+        );
         if let Some(project) = project {
-            for (index, id) in project
-                .document
-                .units()
-                .filter(|&id| project.document.is_bay(id))
-                .enumerate()
-            {
-                let y = 72 + index as i32 * 21;
-                if y + 18 >= h - STATUS {
-                    break;
+            if overview {
+                for (index, frame) in project
+                    .layout
+                    .frames
+                    .values()
+                    .filter(|frame| frame.rack.is_some())
+                    .enumerate()
+                {
+                    let y = 72 + index as i32 * 21;
+                    if y + 18 >= h - STATUS {
+                        break;
+                    }
+                    p::screen_text(f, 7, y, &frame.name, Face::Body, sidebar - 12, pal.text);
                 }
-                let active = unit == Some(id);
-                if active {
-                    f.rect(
-                        Rect {
-                            x: 3,
-                            y: y - 2,
-                            w: sidebar - 6,
-                            h: 19,
-                        },
-                        pal.border,
-                    );
+            } else {
+                for (index, id) in project
+                    .document
+                    .units()
+                    .filter(|&id| project.document.is_bay(id))
+                    .enumerate()
+                {
+                    let y = 72 + index as i32 * 21;
+                    if y + 18 >= h - STATUS {
+                        break;
+                    }
+                    let active = unit == Some(id);
+                    if active {
+                        f.rect(
+                            Rect {
+                                x: 3,
+                                y: y - 2,
+                                w: sidebar - 6,
+                                h: 19,
+                            },
+                            pal.border,
+                        );
+                    }
+                    let alias = project.document.alias(id);
+                    p::screen_text(f, 7, y, alias, Face::Body, sidebar - 12, pal.text);
                 }
-                let alias = project.document.alias(id);
-                p::screen_text(f, 7, y, alias, Face::Body, sidebar - 12, pal.text);
             }
         } else {
             p::screen_text(
@@ -530,7 +575,7 @@ pub fn draw_ui(
                 pal.muted,
             );
         }
-        if let Some((number, row)) = selected {
+        if let Some((number, row)) = selected.filter(|_| !overview) {
             if let Some(pair) = bay.pairs.iter().find(|pair| pair.number == number) {
                 let info_y = 190;
                 f.rect(

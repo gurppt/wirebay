@@ -1,5 +1,28 @@
 # Wirebay Graphic Prototype — atlas et patchbay, validation utilisateur attendue
 
+## Vue studio — poursuite du brief (depuis `b6b9281`)
+- `--open` démarre désormais sur une vue des racks de la fixture, sans
+  empiler les appareils dont la position `rear` brute est `[0, 0]` :
+  composition depuis `ProjectLayout.frames[].rack.origin/order`. Racks et
+  appareils nommés, positions lisibles à 800×600 et 1024×600 ; sidebar
+  « RACKS » zoome sur un rack, clic sur une baie ouvre son détail. Bouton
+  STUDIO et Tab reviennent à la vue d'ensemble ; pan/zoom restent disponibles.
+- Vérifications : `cargo fmt --check`, `cargo check --locked --offline`,
+  Clippy strict, `cargo test --locked --offline` (13 tests), release ; captures
+  X11 de la station `/tmp/opencode/wb-studio-final-{800,1024}.png`,
+  `/tmp/opencode/wb-studio-rack-800.png` et navigation vers PB1
+  `/tmp/opencode/wb-studio-bay-800.png`. Test de la fixture : des membres
+  partagent la position brute mais ont des cartes distinctes selon l'ordre
+  du rack ; navigation rack → PB1 → racks couverte par un test. Aucun test
+  Atom/eCafé.
+- La vue studio est un **navigateur en lecture seule**, pas encore une scène
+  physique complète : dimensions des cartes provisoires, appareils hors racks
+  non composés, pas de câbles, drag-and-drop, undo/redo ou sauvegarde. La
+  patchbay détaillée demeure le seul composant métier dessiné. Prochaine
+  étape : composer les appareils/ports/câbles réels dans le canvas puis
+  brancher les gestes d'édition aux transactions et sauvegarde du métier,
+  sans faire croire qu'un déplacement graphique altère déjà le document.
+
 ## Suite après `ae6c688` — hauteur compacte et diagnostic de continuité
 - Rack documentaire ajusté à 6 px logiques sous le cadre de la baie : la bande
   vide sous les labels disparaît, sans déplacer prises, hit-testing ou référence

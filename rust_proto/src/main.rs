@@ -3,6 +3,7 @@ mod font;
 mod paint;
 mod patchbay;
 mod scene;
+mod studio;
 
 use paint::{Camera, Frame};
 use std::{error::Error, time::Instant};
@@ -29,6 +30,7 @@ struct State {
     unit: Option<UnitId>,
     selected: Option<(usize, &'static str)>,
     status: String,
+    overview: bool,
 }
 
 impl State {
@@ -43,14 +45,25 @@ impl State {
         } else {
             patchbay::Bay::reference()
         };
+        let view = scene::viewport(width, height, scene::DEFAULT_SIDEBAR);
+        let overview = project.is_some();
+        let cam = project.as_ref().map_or_else(
+            || scene::initial_camera(view),
+            |project| studio::fit(project, view),
+        );
         Ok(Self {
-            cam: scene::initial_camera(scene::viewport(width, height, scene::DEFAULT_SIDEBAR)),
+            cam,
             sidebar: scene::DEFAULT_SIDEBAR,
             bay,
             project,
             unit,
             selected: None,
-            status: "READ ONLY | 12 PAIRS/PAGE | WHEEL ZOOM | DRAG PAN | R RELOAD GFX".into(),
+            status: if overview {
+                "STUDIO / RACKS | CLICK PATCHBAY | WHEEL ZOOM | DRAG PAN".into()
+            } else {
+                "READ ONLY | 12 PAIRS/PAGE | WHEEL ZOOM | DRAG PAN | R RELOAD GFX".into()
+            },
+            overview,
         })
     }
 
@@ -71,15 +84,30 @@ impl State {
                 return true;
             }
             let start = self.sidebar + 3;
+            if self.project.is_some() && (start + 218..start + 294).contains(&x) {
+                self.toggle_overview(w, h);
+                return true;
+            }
             if x >= start && x < start + 48 {
                 self.set_side(patchbay::Side::Rear);
+                if self.overview {
+                    self.cam = scene::initial_camera(self.cam.viewport);
+                }
+                self.overview = false;
                 return true;
             }
             if !self.bay.reference && x >= start + 50 && x < start + 102 {
                 self.set_side(patchbay::Side::Front);
+                if self.overview {
+                    self.cam = scene::initial_camera(self.cam.viewport);
+                }
+                self.overview = false;
                 return true;
             }
             let pages = start + if self.bay.reference { 52 } else { 104 };
+            if self.overview {
+                return false;
+            }
             if (pages..pages + 20).contains(&x) {
                 self.bay.select_page(false);
                 self.selected = None;
@@ -95,6 +123,18 @@ impl State {
         if x < self.sidebar && y >= scene::HEADER && y < h - scene::STATUS {
             if y >= 72 {
                 let index = (y - 72) / 21;
+                if self.overview {
+                    if let Some(camera) = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| studio::focus(p, self.cam.viewport, index as usize))
+                    {
+                        self.cam = camera;
+                        self.status = "STUDIO / RACK DETAIL | CLICK PATCHBAY | READ ONLY".into();
+                        return true;
+                    }
+                    return false;
+                }
                 let next = self.project.as_ref().and_then(|p| {
                     p.document
                         .units()
@@ -106,9 +146,37 @@ impl State {
                         self.bay = bay;
                         self.unit = Some(id);
                         self.selected = None;
+                        self.overview = false;
+                        self.cam = scene::initial_camera(self.cam.viewport);
                         self.status = format!("{} / READ ONLY", p.document.name(id));
                         return true;
                     }
+                }
+            }
+            return false;
+        }
+        if self.overview {
+            if let Some(p) = self.project.as_ref() {
+                if let Some(id) = studio::hit(p, self.cam, point) {
+                    if p.document.is_bay(id) {
+                        if let Some(bay) = patchbay::Bay::from_project(p, id, self.bay.side) {
+                            self.bay = bay;
+                            self.unit = Some(id);
+                            self.overview = false;
+                            self.cam = scene::initial_camera(self.cam.viewport);
+                            self.selected = None;
+                        }
+                    }
+                    self.status = format!(
+                        "{} / {}",
+                        p.document.name(id),
+                        if self.overview {
+                            "RACK / READ ONLY"
+                        } else {
+                            "PATCHBAY / READ ONLY"
+                        }
+                    );
+                    return true;
                 }
             }
             return false;
@@ -119,6 +187,25 @@ impl State {
             return true;
         }
         false
+    }
+
+    fn toggle_overview(&mut self, w: i32, h: i32) {
+        let Some(p) = self.project.as_ref() else {
+            return;
+        };
+        self.overview = !self.overview;
+        let view = scene::viewport(w, h, self.sidebar);
+        self.cam = if self.overview {
+            studio::fit(p, view)
+        } else {
+            scene::initial_camera(view)
+        };
+        self.selected = None;
+        self.status = if self.overview {
+            "STUDIO / RACKS | CLICK PATCHBAY | READ ONLY".into()
+        } else {
+            "PATCHBAY / READ ONLY".into()
+        };
     }
 
     fn set_side(&mut self, side: patchbay::Side) {
@@ -156,7 +243,13 @@ fn draw(
     byte_order: ImageOrder,
 ) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
-    scene::draw_world(frame, state.cam, palette, atlas, &state.bay, state.selected);
+    if state.overview {
+        if let Some(project) = state.project.as_ref() {
+            studio::draw(frame, state.cam, palette, atlas, project);
+        }
+    } else {
+        scene::draw_world(frame, state.cam, palette, atlas, &state.bay, state.selected);
+    }
     scene::draw_ui(
         frame,
         palette,
@@ -168,6 +261,7 @@ fn draw(
         state.selected,
         &state.status,
         state.cam.zoom,
+        state.overview,
     );
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
     let stripe = (100_000 / (frame.width as usize * 4)).clamp(1, 48);
@@ -403,11 +497,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .unwrap_or(0);
                     match sym {
                         0x31 => {
-                            state.cam = scene::initial_camera(scene::viewport(
-                                frame.width,
-                                frame.height,
-                                state.sidebar,
-                            ));
+                            let view = scene::viewport(frame.width, frame.height, state.sidebar);
+                            state.cam = if state.overview {
+                                studio::fit(
+                                    state.project.as_ref().expect("overview has project"),
+                                    view,
+                                )
+                            } else {
+                                scene::initial_camera(view)
+                            };
+                            dirty = true;
+                        }
+                        0xff09 => {
+                            state.toggle_overview(frame.width, frame.height);
                             dirty = true;
                         }
                         0x72 | 0x52 => match atlas::Atlas::load(&atlas_dir) {
@@ -467,4 +569,41 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_navigation_opens_real_patchbay_and_returns_to_racks() {
+        let project = Project::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fixtures/wirebay-lab-base.wirebay.json"),
+        )
+        .unwrap();
+        let first = project
+            .layout
+            .frames
+            .values()
+            .find_map(|frame| frame.rack.as_ref())
+            .unwrap();
+        let id = first.order[0];
+        let origin = first.origin;
+        let mut state = State::new(800, 600, Some(project)).unwrap();
+        assert!(state.overview);
+        assert!(state.click((20, 80), 800, 600));
+        assert!(state.cam.zoom > 0.9);
+        let point = (
+            state.cam.viewport.x
+                + (((origin[0] + 30) as f64 - state.cam.x) * state.cam.zoom) as i32,
+            state.cam.viewport.y
+                + (((origin[1] + 46 + 20) as f64 - state.cam.y) * state.cam.zoom) as i32,
+        );
+        assert!(state.click(point, 800, 600));
+        assert!(!state.overview);
+        assert_eq!(state.unit, Some(id));
+        assert!(state.click((state.sidebar + 3 + 230, 35), 800, 600));
+        assert!(state.overview);
+    }
 }
