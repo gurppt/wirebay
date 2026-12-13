@@ -1,0 +1,125 @@
+//! Precompiled, complete Unicode BDF/HEX glyph records. No runtime font engine.
+use crate::paint::{Camera, Color, Frame, Rect};
+
+const RECORD: usize = 41;
+pub struct Font {
+    data: &'static [u8],
+    pub height: i32,
+    pub ascent: i32,
+    fallback: Option<&'static Font>,
+}
+
+pub static UNSCII8: Font = Font {
+    data: include_bytes!("../gfx/glyphs/unscii-8.bin"),
+    height: 8,
+    ascent: 8,
+    fallback: None,
+};
+pub static UNSCII8_ALT: Font = Font {
+    data: include_bytes!("../gfx/glyphs/unscii-8-alt.bin"),
+    height: 8,
+    ascent: 8,
+    fallback: None,
+};
+pub static UNSCII16: Font = Font {
+    data: include_bytes!("../gfx/glyphs/unscii-16.bin"),
+    height: 16,
+    ascent: 16,
+    fallback: None,
+};
+pub static COZETTE: Font = Font {
+    data: include_bytes!("../gfx/glyphs/cozette.bin"),
+    height: 13,
+    ascent: 10,
+    fallback: Some(&UNSCII16),
+};
+
+impl Font {
+    fn glyph(&self, ch: char) -> Option<&'static [u8]> {
+        let code = ch as u32;
+        let (mut lo, mut hi) = (0, self.data.len() / RECORD);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let stored = u32::from_le_bytes(
+                self.data[mid * RECORD..mid * RECORD + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            match stored.cmp(&code) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    return Some(&self.data[mid * RECORD..(mid + 1) * RECORD])
+                }
+            }
+        }
+        None
+    }
+
+    fn find(&'static self, ch: char) -> (&'static Self, Option<&'static [u8]>) {
+        if let Some(glyph) = self.glyph(ch) {
+            (self, Some(glyph))
+        } else if let Some(fallback) = self.fallback {
+            fallback.find(ch)
+        } else {
+            (self, self.glyph('?'))
+        }
+    }
+}
+
+pub fn draw(
+    f: &mut Frame,
+    cam: Camera,
+    pos: (i32, i32),
+    content: &str,
+    font: &'static Font,
+    max_width: i32,
+    color: Color,
+) {
+    let mut x = pos.0;
+    for ch in content.chars() {
+        let (source, record) = font.find(ch);
+        let Some(g) = record else { continue };
+        let advance = i32::from(g[4]);
+        if x + advance > pos.0 + max_width {
+            break;
+        }
+        let xoff = i32::from(g[5] as i8);
+        let yoff = i32::from(g[6] as i8);
+        let width = i32::from(g[7]);
+        let height = i32::from(g[8]);
+        debug_assert!(source.height >= source.ascent);
+        let top = pos.1 + source.ascent - yoff - height;
+        for row in 0..height {
+            let offset = 9 + row as usize * 2;
+            let bits = u16::from_le_bytes([g[offset], g[offset + 1]]);
+            for col in 0..width {
+                if bits & (1 << col) != 0 {
+                    let r = Rect {
+                        x: x + xoff + col,
+                        y: top + row,
+                        w: 1,
+                        h: 1,
+                    };
+                    crate::paint::rect_world(f, cam, r, color);
+                }
+            }
+        }
+        x += advance;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn full_unicode_tables_and_metrics() {
+        assert_eq!(COZETTE.data.len() / RECORD, 6046);
+        assert_eq!(UNSCII8.data.len() / RECORD, 3191);
+        assert_eq!(UNSCII16.data.len() / RECORD, 3240);
+        assert_eq!(COZETTE.glyph('é').unwrap()[4], 6);
+        assert!(COZETTE.glyph('\u{e0b0}').is_some()); // Powerline symbol
+        assert!(COZETTE.glyph('◆').is_some() || UNSCII16.glyph('◆').is_some());
+        assert!(UNSCII8_ALT.glyph('A').is_some());
+    }
+}
