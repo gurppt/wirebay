@@ -785,20 +785,41 @@ impl<'a> Surface<'a> {
                         bounds.y,
                         bounds.width,
                         bounds.height,
-                        shade(self.theme.rgb(BG), color, 1, 5),
+                        shade(self.theme.rgb(BG), color, 1, 10),
                     )?;
+                    let rail = (2. * camera.zoom).round().max(1.) as i32;
+                    if bounds.width > rail * 2 {
+                        self.rect(bounds.x, bounds.y, rail, bounds.height, DARK)?;
+                        self.rect(bounds.right() - rail, bounds.y, rail, bounds.height, DARK)?;
+                    }
                 } else if frame.folded {
                     self.rect(bounds.x, bounds.y, bounds.width, bounds.height, DARK)?;
                 }
                 self.rim(bounds, color)?;
                 let height = a.frame_header_height(id, face);
-                self.rect(bounds.x, bounds.y, bounds.width, height, DARK)?;
-                if camera.zoom >= 0.5 / scene_text::HEADING_PIXEL
+                self.rect(
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    height,
+                    shade(self.theme.rgb(DARK), color, 1, 5),
+                )?;
+                if frame.rack.is_some() && height > 2 {
+                    self.rect(
+                        bounds.x,
+                        bounds.y,
+                        (3. * camera.zoom).round().max(1.) as i32,
+                        height,
+                        color,
+                    )?;
+                    self.rect(bounds.x, bounds.y + height - 1, bounds.width, 1, color)?;
+                }
+                if camera.zoom >= 0.4 / scene_text::HEADING_PIXEL
                     && height
                         >= (scene_text::HEADING_HEIGHT * scene_text::HEADING_PIXEL * camera.zoom)
                             .ceil() as i32
                 {
-                    let ink = if a.frame_target == Some(id) {
+                    let ink = if frame.rack.is_some() || a.frame_target == Some(id) {
                         WHITE
                     } else {
                         color

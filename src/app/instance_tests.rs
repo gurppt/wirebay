@@ -264,7 +264,7 @@ fn group_move_preserves_relative_positions_and_is_undoable() {
     assert!(units.into_iter().all(|id| a.unit_selected(id)));
     let at = a
         .camera
-        .screen(original[0] + p(a.layout.blocks[&units[0]].size.x / 2., 80.));
+        .screen(original[0] + p(a.layout.blocks[&units[0]].size.x / 2., 20.));
     a.press(1, at, false, false);
     assert!(matches!(a.drag, Some(Drag::Blocks { .. })));
     a.motion(at + p(40., 24.));

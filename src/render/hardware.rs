@@ -97,17 +97,38 @@ impl Surface<'_> {
         use crate::layout::p;
         let area = camera.pixel_rect(block.pos, block.size);
         let inset = camera.pixel_rect(block.pos + p(2., 2.), block.size - p(4., 4.));
+        let header = camera.pixel_rect(block.pos + p(2., 2.), p(block.size.x - 4., 28.));
+        let separator = camera.pixel_rect(block.pos + p(2., 30.), p(block.size.x - 4., 1.));
         let rim = if selected { super::PICKED } else { RIM };
         self.rect(area.x, area.y, area.width, area.height, rim)?;
+        let accent = self.theme.rgb(accent);
+        let dark = self.theme.rgb(super::DARK);
         self.rect(
             inset.x,
             inset.y,
             inset.width,
             inset.height,
-            muted_fill(self.theme.rgb(accent), self.theme.rgb(super::DARK)),
+            muted_fill(accent, dark),
         )?;
-
-        let text_area = camera.pixel_rect(block.pos + p(8., 3.), p(block.size.x - 16., 23.));
+        if header.height > 0 {
+            self.rect(
+                header.x,
+                header.y,
+                header.width,
+                header.height,
+                super::shade(dark, accent, 1, 3),
+            )?;
+        }
+        if separator.height > 0 {
+            self.rect(
+                separator.x,
+                separator.y,
+                separator.width,
+                separator.height,
+                rim,
+            )?;
+        }
+        let text_area = camera.pixel_rect(block.pos + p(8., 2.), p(block.size.x - 16., 28.));
         // Select the name in scene units, not projected pixels: camera rounding
         // must never toggle between the full name and its short alias.
         let label = panel_name(title, alias, block.size.x);
@@ -124,7 +145,7 @@ mod tests {
         assert_eq!(panel_name("BSS DPR-404", "bss404", 160.), "BSS DPR-404");
         assert_eq!(panel_name("Samson S-Patch Plus 1", "pb1", 112.), "pb1");
         assert_eq!(
-            panel_name("Samson S-Patch Plus 1", "pb1", 220.),
+            panel_name("Samson S-Patch Plus 1", "pb1", 280.),
             "Samson S-Patch Plus 1"
         );
     }

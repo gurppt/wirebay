@@ -12,7 +12,7 @@ pub(super) use crate::layout::{
     SCENE_DETAIL_WIDTH as DETAIL_WIDTH, SCENE_TITLE_PIXEL as TITLE_PIXEL,
 };
 pub(super) const DETAIL_PIXEL: f64 = 1.;
-pub(super) const HEADING_PIXEL: f64 = 1.5;
+pub(super) const HEADING_PIXEL: f64 = 2.;
 pub(super) const HEADING_WIDTH: f64 = 6.;
 pub(super) const HEADING_HEIGHT: f64 = 13.;
 
@@ -130,12 +130,12 @@ impl Surface<'_> {
             SceneFace::Detail => (DETAIL_WIDTH, DETAIL_HEIGHT),
         };
         let height = cell_height * pixel;
-        let min_pixel = if matches!(face, SceneFace::Heading) {
-            0.5
-        } else {
-            MIN_PIXEL
+        let min_pixel = match face {
+            SceneFace::Heading => 0.4,
+            SceneFace::Caption => crate::layout::SCENE_CAPTION_VISIBLE,
+            SceneFace::Detail => MIN_PIXEL,
         };
-        let rounding_slack = if matches!(face, SceneFace::Detail) {
+        let rounding_slack = if matches!(face, SceneFace::Detail | SceneFace::Heading) {
             1.
         } else {
             0.

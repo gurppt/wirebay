@@ -6,7 +6,9 @@ pub const CONNECTOR_ATLAS: &[u8] = include_bytes!("render/assets/connectors.rgba
 pub const CONNECTOR_SIZE: i32 = u16::from_le_bytes([CONNECTOR_ATLAS[2], CONNECTOR_ATLAS[3]]) as i32;
 pub const CONNECTOR_RADIUS: u16 = CONNECTOR_SIZE as u16 / 2;
 pub const JACK_RADIUS: f64 = 8.;
-pub const SCENE_TITLE_PIXEL: f64 = 3.;
+pub const MODULE_HEADER_SHIFT: f64 = 12.;
+pub const SCENE_TITLE_PIXEL: f64 = 1.5;
+pub const SCENE_CAPTION_VISIBLE: f64 = 0.5;
 pub const SCENE_BITMAP_VISIBLE: f64 = 0.75;
 pub const SCENE_CELL_WIDTH: f64 = 5.;
 pub const SCENE_CELL_HEIGHT: f64 = 7.;
@@ -29,8 +31,8 @@ pub fn connector_icon_fits(enabled: bool, pitch: f64) -> bool {
     enabled && pitch >= f64::from(CONNECTOR_SIZE + 4)
 }
 
-pub const FRONT_MODES_TOP: f64 = 68.;
-pub const FRONT_MODES_BOTTOM: f64 = 88.;
+pub const FRONT_MODES_TOP: f64 = 68. + MODULE_HEADER_SHIFT;
+pub const FRONT_MODES_BOTTOM: f64 = 88. + MODULE_HEADER_SHIFT;
 const PORT_PITCH: f64 = 48.;
 const PORT_ROW: f64 = 42.;
 pub const SIDEBAR: i32 = 160;
@@ -154,7 +156,7 @@ impl Camera {
 
     pub fn scene_label_bounds(&self, center: P, cells: usize) -> Option<Viewport> {
         let pixel = SCENE_TITLE_PIXEL * self.zoom;
-        if pixel < SCENE_BITMAP_VISIBLE {
+        if pixel < SCENE_CAPTION_VISIBLE {
             return None;
         }
         let width = ((cells as f64 * SCENE_CELL_WIDTH + 4.) * pixel).ceil() as i32;
@@ -289,11 +291,11 @@ impl Block {
         });
         let columns = ((width - 16.) / PORT_PITCH).max(1.) as usize;
         let height = if single_row {
-            76.
+            76. + MODULE_HEADER_SHIFT
         } else if bay {
-            138.
+            138. + MODULE_HEADER_SHIFT
         } else {
-            (32. + PORT_ROW * count.div_ceil(columns).max(1) as f64)
+            (32. + MODULE_HEADER_SHIFT + PORT_ROW * count.div_ceil(columns).max(1) as f64)
                 .max(f64::from(dev.panel_units.unwrap_or(1)) * PORT_ROW)
         };
         let size = p(width, height);
@@ -316,7 +318,7 @@ impl Block {
                     pitch,
                     p(
                         8. + (column as f64 + 0.5) * pitch,
-                        if side { 112. } else { 48. },
+                        (if side { 112. } else { 48. }) + MODULE_HEADER_SHIFT,
                     ),
                     p(0., 1.),
                 )
@@ -325,7 +327,10 @@ impl Block {
                 (
                     index,
                     width - 48.,
-                    p(if right { width - 24. } else { 24. }, 48.),
+                    p(
+                        if right { width - 24. } else { 24. },
+                        48. + MODULE_HEADER_SHIFT,
+                    ),
                     p(if right { 1. } else { -1. }, 0.),
                 )
             } else {
@@ -334,7 +339,7 @@ impl Block {
                     PORT_PITCH,
                     p(
                         8. + (index % columns) as f64 * PORT_PITCH + PORT_PITCH / 2.,
-                        44. + (index / columns) as f64 * PORT_ROW,
+                        44. + MODULE_HEADER_SHIFT + (index / columns) as f64 * PORT_ROW,
                     ),
                     p(0., 1.),
                 )
@@ -577,7 +582,7 @@ mod tests {
         let rear = Layout::studio(&doc);
         let front = rear.front(&doc);
         let block = &rear.blocks[&unit];
-        assert_eq!(block.size.y, 84.);
+        assert_eq!(block.size.y, 86.);
         assert_eq!(block.size, front.blocks[&unit].size);
         assert_eq!(block.pos, front.blocks[&unit].pos);
         assert!(front.blocks[&unit].pins.is_empty());
@@ -603,6 +608,19 @@ mod tests {
         c.scale(s, 1.3);
         let e = c.screen(w) - s;
         assert!(e.x.abs() + e.y.abs() < 1e-8);
+    }
+
+    #[test]
+    fn relation_caption_uses_the_same_monotone_scene_threshold_as_its_bounds() {
+        let mut camera = Camera::new(Viewport::studio(800, 600));
+        let center = p(200., 180.);
+        camera.zoom = 0.3;
+        assert!(camera.scene_label_bounds(center, 3).is_none());
+        camera.zoom = 0.4;
+        let small = camera.scene_label_bounds(center, 3).unwrap();
+        camera.zoom = 0.8;
+        let large = camera.scene_label_bounds(center, 3).unwrap();
+        assert!(small.width < large.width && small.height < large.height);
     }
 
     #[test]
