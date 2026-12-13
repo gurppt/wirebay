@@ -3,7 +3,10 @@ use crate::{
     paint::{self as p, Camera, Color, Face, Frame, Rect},
     patchbay::{self, Bay, Side},
 };
-use wirebay::{document::project::Project, instance::UnitId};
+use wirebay::{
+    document::{project::Project, End},
+    instance::UnitId,
+};
 
 pub struct Palette {
     pub canvas: Color,
@@ -186,7 +189,7 @@ pub fn draw_world(
         if bay.reference {
             "PATCHBAY / REFERENCE + GRAPHIC SAMPLES"
         } else {
-            "PATCHBAY / DOCUMENT (READ ONLY)"
+            "PATCHBAY / DOCUMENT (MODE EDIT)"
         },
         pal,
     );
@@ -328,6 +331,7 @@ pub fn draw_ui(
     status: &str,
     zoom: f64,
     overview: bool,
+    selected_port: Option<&End>,
 ) {
     let (w, h) = (f.width, f.height);
     f.clip(Rect { x: 0, y: 0, w, h });
@@ -367,9 +371,9 @@ pub fn draw_ui(
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
         } else if overview {
-            "STUDIO / RACKS (READ ONLY)"
+            "STUDIO / REAR (PATCH)"
         } else {
-            "DOCUMENT / LECTURE"
+            "DOCUMENT / MODES EDIT"
         },
         Face::Body,
         w - 135,
@@ -575,6 +579,63 @@ pub fn draw_ui(
                 pal.muted,
             );
         }
+        if overview {
+            if let (Some(project), Some(end)) = (project, selected_port) {
+                let doc = &project.document;
+                let y = 216;
+                f.rect(
+                    Rect {
+                        x: 3,
+                        y: y - 8,
+                        w: sidebar - 6,
+                        h: 1,
+                    },
+                    pal.border,
+                );
+                let show = |f: &mut Frame, line, text: &str, color| {
+                    p::screen_text(f, 6, y + line * 16, text, Face::Body, sidebar - 10, color);
+                };
+                show(f, 0, "SELECTED PORT", pal.text);
+                show(f, 1, doc.name(end.unit), pal.text);
+                if let Some(socket) = doc.socket(end) {
+                    show(f, 2, &socket.label, pal.text);
+                    show(
+                        f,
+                        3,
+                        &format!(
+                            "{} / {}",
+                            socket.connector,
+                            if end.is_front() { "FRONT" } else { "REAR" }
+                        ),
+                        pal.muted,
+                    );
+                }
+                if let Some(id) = doc.attached(end) {
+                    show(f, 5, &format!("CABLE #{id}"), pal.accent);
+                    if let Some(cable) = doc.cables.get(&id) {
+                        for (index, peer) in
+                            cable.ends().filter(|&peer| peer != end).take(2).enumerate()
+                        {
+                            show(f, 6 + index as i32 * 2, doc.name(peer.unit), pal.text);
+                            if let Some(socket) = doc.socket(peer) {
+                                show(
+                                    f,
+                                    7 + index as i32 * 2,
+                                    &format!(
+                                        "{} / {}",
+                                        socket.label,
+                                        if peer.is_front() { "FRONT" } else { "REAR" }
+                                    ),
+                                    pal.muted,
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    show(f, 5, "NO CABLE", pal.muted);
+                }
+            }
+        }
         if let Some((number, row)) = selected.filter(|_| !overview) {
             if let Some(pair) = bay.pairs.iter().find(|pair| pair.number == number) {
                 let info_y = 190;
@@ -682,7 +743,7 @@ pub fn draw_ui(
             );
         }
         let specimens = h - 155;
-        if specimens > 190 {
+        if project.is_none() && specimens > 190 {
             p::screen_text(
                 f,
                 6,

@@ -1,4 +1,49 @@
-# Wirebay Graphic Prototype — atlas et patchbay, validation utilisateur attendue
+# Wirebay Graphic Prototype — édition Rear partielle, validation utilisateur attendue
+
+## Première édition du document (depuis `d69d5f6`)
+- Vue studio Rear : prises visibles au zoom de rack, extrémités pointées par
+  leur véritable `End` et non par leur texte ; sidebar avec prise, câble et
+  extrémité distante. Un câble sélectionné est tracé derrière les panneaux
+  (pas de diagramme complet supposé) ; ses fiches arrière sont repérées.
+- Glisser une prise Rear libre vers une autre prise libre crée un câble via
+  `Document::drop_end` ; une extrémité déjà câblée vers une prise libre
+  repatche et conserve son ID, ses métadonnées et les validations du métier.
+  Déposer une prise câblée sur le **fond vide de la même vue** débranche un
+  câble simple et retire ses routes graphiques ; undo les rétablit avec l'ID
+  et les propriétés d'origine. Les multipaires et les câbles Y sont refusés
+  pour ce débranchement. Dépôt sur une carte sans prise, hors viewport ou
+  cible invalide annule ; Échap annule le geste. Clic sur cellule de mode :
+  cycle des valeurs autorisées par `BayWiring::normal_modes`, mutation validée
+  par `Document::set_normal_mode`. Historique local borné à 32 gestes,
+  Ctrl+Z/Ctrl+Y pour ces opérations ; les caméras Studio et baie conservent
+  leurs cadrages respectifs.
+- Sauvegarde uniquement sur Ctrl+S avec `--save-as /chemin/nouveau.wirebay.json`.
+  `Project::save(..., false)` valide et écrit atomiquement une **copie neuve**,
+  refuse tout chemin existant et ne touche jamais au fichier ouvert. Une
+  deuxième sauvegarde sur le même chemin est refusée : choisir un autre
+  chemin au prochain lancement. Q/fermeture avertit avant de quitter avec
+  des edits non sauvegardés ; second Q confirme l'abandon de session.
+- Vérifications : `cargo fmt --check`, `cargo check --locked --offline`,
+  Clippy strict, `cargo test --locked --offline` (18 tests), release ; core
+  `cargo test --no-default-features --lib --locked` (44 tests). X11 de la
+  station à 800×600 : pointage prise, prévisualisation et repatch vers RT24,
+  puis copie vérifiée différente de la fixture source ;
+  `/tmp/opencode/wb-repatch-{preview,after}-800.png`. Édition de mode,
+  Ctrl+Z reçu par la fenêtre active et Ctrl+S vers copie vérifiés
+  (`/tmp/opencode/wb-mode-ui-undo-focused-800.png`). Création Rear avec
+  câble #126 vérifiée en X11 et copie rechargée ; captures du dernier
+  binaire `/tmp/opencode/wb-current-created-800.png` et
+  `/tmp/opencode/wb-current-rack-1024.png`. Débranchement du câble #26
+  vérifié en X11 à 800×600, copie enregistrée avec un câble de moins et
+  source inchangée (`/tmp/opencode/wb-disconnect-800.png`). Atom/eCafé non testé.
+- Limites : Front/inter-faces, assemblages, câblage par plages, sélection
+  multiple et matrice restent absents. Seuls ces gestes locaux participent à
+  l'historique du prototype ; ne pas
+  prétendre qu'il est l'historique complet de Wirebay 1. Les documents hors
+  racks, cartes matérielles détaillées et autres câbles non sélectionnés ne
+  sont pas encore composés. Prochain chantier : Front/inter-faces et
+  assemblages avec le métier existant et histoire transactionnelle étendue,
+  puis présentation et diagnostics avancés sans réinventer la simulation.
 
 ## Vue studio — poursuite du brief (depuis `b6b9281`)
 - `--open` démarre désormais sur une vue des racks de la fixture, sans
