@@ -1,4 +1,52 @@
-# État et passage de relais
+# État et passage de relais — archive
+
+Archive de l'ancien `docs/STATUS.md` conservée pour l'historique.
+Les liens relatifs ci-dessous ont été rédigés depuis `docs/` avant
+déplacement. L'état actif est désormais [STATUS.md](../../STATUS.md).
+
+## Lot D — En cours · 12 décembre 2026
+
+Base `1f76ee93048d068608bf94c338a0c4013eec580f` : lot C
+accepté. **Non livré, non commité, non poussé.** Les changements
+personnels préexistants dans `src/render.rs`, `src/commands.rs`,
+`src/app/command_dispatch.rs`, `src/app/dock.rs`,
+`src/app/signal.rs`, `src/render/dock.rs`, `src/render/files.rs`,
+`src/text_input.rs`, `gfx/about.json` et `locales/` doivent être
+préservés et séparés du commit produit.
+
+Travail en cours : contours/embouts des câbles et accentuation de
+sélection, mou visuel local 0–100 %, synthèses Front et inter-faces,
+sélection multiple depuis le canvas, conversion/dissociation physiques
+via le moteur existant, tronc et éclatés, glyphes mini-labels 6×12 de
+la banque embarquée. La sélection des relations synthétiques n'ajoute
+aucune identité métier. La fixture Lab et les originaux ne sont pas
+modifiés ; les scènes de recette sont dans
+[validation/lot-d/](validation/lot-d/).
+
+**Gate ouvert** : après séparation des GC de contour/embout et retour
+à l'épaisseur Front de référence (corps 2 px à 1×), trois séries
+alternées des binaires release (`lot-c` reconstruit et `lot-d-editor`)
+sur Ryzen 7 2700X donnent Rear déployé p50 2,243 → 2,549 ms et
+Split p50 2,433 → 2,700 ms ; Rear replié p50 1,644 → 1,635 ms,
+p95 14,987 → 8,927 ms (fortement dispersé).
+Sorties brutes : `/tmp/opencode/wirebay-d.DFOyKf/editor-*.txt`.
+La régression du contour persiste ; aucune mesure Atom n'existe.
+Ne pas déclarer
+le lot conforme aux performances sans arbitrage ou amélioration
+mesurée. Terminer l'inspection X11 Front/Rear, les essais de Split,
+la validation du thème externe, du save/reopen, de la préférence et
+les mesures RSS/idle ; consolider les captures et la recette.
+La convergence et la séparation visuelles de 300 ms sont rétablies
+avec transaction métier immédiate et fin instantanée si effets OFF ;
+six captures X11 des phases sur la scène 4 voies sont sous
+`docs/validation/lot-d/d-final-*.png` (répertoire exclu localement de
+Git). La recette effets OFF reste à produire. L'audit indépendant a
+identifié deux écarts corrigés : style des routes de l'éditeur et
+label de tronçon inter-faces placé au deuxième échantillon. Une
+capture X11 supplémentaire a échoué (`BadWindow` après disparition
+de la fenêtre) ; ne pas la compter comme preuve de geste. Puis
+vérifier le lot, séparer les modifications de l'utilisateur, commit
+et push seulement après les gates. **Lot E Matrix rollover après D.**
 
 ## Lot C — Scène bitmap et thème Miami · 12 décembre 2026
 
