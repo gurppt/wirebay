@@ -1,4 +1,42 @@
-# Wirebay Graphic Prototype — P0 présenté, validation utilisateur attendue
+# Wirebay Graphic Prototype — atlas et patchbay, validation utilisateur attendue
+
+## Itération atlas / patchbay (depuis `bd7b0ff`)
+- Atlas graphique unique **512×512** : `gfx/wirebay/wirebay.aseprite`
+  éditable, `wirebay.png`, slices nommées exportées en `wirebay.json`,
+  et RGBA native ; boutons/états, cadres et 9-slices, champs, onglets,
+  scrollbars, icônes, curseur, prises, embouts et indicateurs préparés.
+  Assets UI officiels Aseprite réemployés avec attribution conservée ;
+  connectiques et autres ajouts initiaux neutres/provisoires. Pivots des
+  prises et embouts utilisés par les widgets. Voir `gfx/wirebay/README.md`
+  pour le workflow d'édition/export ; `R` recharge manuellement sans
+  recompilation, et `--gfx` permet un dossier alternatif. Aucun watcher ;
+  fontes et palettes restent indépendantes.
+- Référence PB2 : seule la portion T24–T13 / B24–B13 est renseignée ;
+  la seconde page ne prétend rien connaître de T12–T01. Groupes Top/Bottom
+  indépendants, ordre physique et cellules de modes corrigés. Chrome
+  compact ; sidebar repliable/redimensionnable, sélection, pagination,
+  pan/zoom. `--open` charge un projet Rust validé, labels/modes/occupations
+  réels et navigation Rear/Front ; **lecture seule** pour préserver le métier
+  et la persistance de Wirebay 1. Les modules/câbles de la référence sont
+  uniquement des échantillons graphiques, non des connexions documentaires.
+- `cargo fmt --check`, `cargo check --locked --offline`, Clippy strict,
+  `cargo test --locked --offline` (10 tests) et release : réussis dans
+  `rust_proto/`. Export Python : 23 slices ; cel Aseprite, PNG et RGBA native
+  comparés octet pour octet. Captures X11 de cette version sur la station :
+  `shots/atlas-final-800x600.png` (référence) et
+  `shots/atlas-final-1024x600.png` (fixture Lab).
+- Limites : atlas graphique posé pour l'interface du prototype, pas encore
+  intégré aux widgets de Wirebay 1 ; certains sprites préparés ne sont pas
+  encore utilisés (curseur, scrollbar, champs). La composition de la fixture
+  réelle et les polices à zoom fractionnaire restent à améliorer. Pas
+  d'édition, de simulation visuelle ni de validation sur Atom/eCafé ; Aseprite
+  indisponible sur cette station, donc ouverture/édition par son interface
+  utilisateur non vérifiée (structure du fichier et export vérifiés).
+- Prochain lot : valider la direction graphique et le workflow d'édition
+  dans Aseprite, puis étendre l'interface métier par gestes transactionnels,
+  sans introduire d'état documentaire parallèle.
+
+## Historique P0
 
 Base Wirebay 1 gelée : `5db6c72` ; aucun fichier hors `rust_proto/` modifié
 par le prototype. Sous-projet Cargo autonome X11, scène statique 24 paires,

@@ -1,0 +1,234 @@
+{
+  "frame.window": {
+    "x": 0,
+    "y": 0,
+    "w1": 3,
+    "w2": 7,
+    "w3": 3,
+    "h1": 15,
+    "h2": 4,
+    "h3": 5,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "button.normal": {
+    "x": 48,
+    "y": 0,
+    "w1": 4,
+    "w2": 6,
+    "w3": 4,
+    "h1": 4,
+    "h2": 6,
+    "h3": 6,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "button.hover": {
+    "x": 64,
+    "y": 0,
+    "w1": 4,
+    "w2": 6,
+    "w3": 4,
+    "h1": 4,
+    "h2": 6,
+    "h3": 6,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "button.selected": {
+    "x": 64,
+    "y": 16,
+    "w1": 4,
+    "w2": 6,
+    "w3": 4,
+    "h1": 4,
+    "h2": 6,
+    "h3": 6,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "field.normal": {
+    "x": 0,
+    "y": 32,
+    "w1": 4,
+    "w2": 4,
+    "w3": 4,
+    "h1": 4,
+    "h2": 4,
+    "h3": 4,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "tab.normal": {
+    "x": 2,
+    "y": 112,
+    "w1": 4,
+    "w2": 5,
+    "w3": 5,
+    "h1": 4,
+    "h2": 6,
+    "h3": 2,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "tab.active": {
+    "x": 16,
+    "y": 112,
+    "w1": 4,
+    "w2": 7,
+    "w3": 5,
+    "h1": 4,
+    "h2": 6,
+    "h3": 2,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "scrollbar.track": {
+    "x": 64,
+    "y": 144,
+    "w1": 5,
+    "w2": 6,
+    "w3": 5,
+    "h1": 5,
+    "h2": 6,
+    "h3": 5,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "scrollbar.thumb": {
+    "x": 64,
+    "y": 160,
+    "w1": 5,
+    "w2": 6,
+    "w3": 5,
+    "h1": 5,
+    "h2": 6,
+    "h3": 5,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "check.normal": {
+    "x": 48,
+    "y": 64,
+    "w": 8,
+    "h": 8,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "check.selected": {
+    "x": 48,
+    "y": 80,
+    "w": 8,
+    "h": 8,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "icon.search": {
+    "x": 160,
+    "y": 256,
+    "w": 8,
+    "h": 8,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "icon.arrow_down": {
+    "x": 144,
+    "y": 256,
+    "w": 7,
+    "h": 4,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "icon.close": {
+    "x": 16,
+    "y": 11,
+    "w": 5,
+    "h": 6,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "port.trs": {
+    "x": 320,
+    "y": 0,
+    "w": 16,
+    "h": 16,
+    "pivot_x": 8,
+    "pivot_y": 8
+  },
+  "plug.trs": {
+    "x": 340,
+    "y": 0,
+    "w": 16,
+    "h": 16,
+    "pivot_x": 8,
+    "pivot_y": 8
+  },
+  "status.signal": {
+    "x": 358,
+    "y": 0,
+    "w": 16,
+    "h": 16,
+    "pivot_x": 8,
+    "pivot_y": 8
+  },
+  "button.pressed": {
+    "x": 380,
+    "y": 0,
+    "w1": 4,
+    "w2": 6,
+    "w3": 4,
+    "h1": 4,
+    "h2": 6,
+    "h3": 6,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "button.disabled": {
+    "x": 400,
+    "y": 0,
+    "w1": 4,
+    "w2": 6,
+    "w3": 4,
+    "h1": 4,
+    "h2": 6,
+    "h3": 6,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "field.focused": {
+    "x": 420,
+    "y": 0,
+    "w1": 4,
+    "w2": 6,
+    "w3": 4,
+    "h1": 4,
+    "h2": 6,
+    "h3": 6,
+    "pivot_x": 0,
+    "pivot_y": 0
+  },
+  "cursor.pointer": {
+    "x": 440,
+    "y": 0,
+    "w": 16,
+    "h": 16,
+    "pivot_x": 2,
+    "pivot_y": 0
+  },
+  "indicator.occupied": {
+    "x": 456,
+    "y": 0,
+    "w": 12,
+    "h": 12,
+    "pivot_x": 6,
+    "pivot_y": 6
+  },
+  "decoration.grip": {
+    "x": 476,
+    "y": 0,
+    "w": 12,
+    "h": 16,
+    "pivot_x": 0,
+    "pivot_y": 0
+  }
+}

@@ -159,11 +159,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wirebay"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "wirebay-graphic-proto"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "wirebay",
  "x11rb",
 ]
 

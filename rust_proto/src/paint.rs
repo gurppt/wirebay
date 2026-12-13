@@ -179,25 +179,6 @@ pub fn rect_world(f: &mut Frame, cam: Camera, r: Rect, color: Color) {
         f.rect(cam.rect(r), color);
     }
 }
-pub fn socket(f: &mut Frame, cam: Camera, x: i32, y: i32, active: bool, glow: Color) {
-    if !cam.visible(Rect {
-        x: x - 8,
-        y: y - 8,
-        w: 16,
-        h: 16,
-    }) {
-        return;
-    }
-    let (sx, sy) = cam.point(x as f64, y as f64);
-    let d = |logical: f64| (logical * cam.zoom).round().max(1.0) as i32;
-    f.disc(sx, sy, d(14.0), 0x060e19);
-    f.disc(sx - 1, sy - 1, d(11.0), 0xb5c9d0);
-    f.disc(sx, sy, d(8.0), 0x0b1c28);
-    if active {
-        f.disc(sx, sy, d(4.0), glow);
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum Face {
     Title,

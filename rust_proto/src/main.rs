@@ -1,10 +1,12 @@
 mod atlas;
 mod font;
 mod paint;
+mod patchbay;
 mod scene;
 
-use paint::{Camera, Frame, Rect};
+use paint::{Camera, Frame};
 use std::{error::Error, time::Instant};
+use wirebay::{document::project::Project, instance::UnitId};
 use x11rb::{
     connection::Connection,
     protocol::{xproto::*, Event},
@@ -19,13 +21,134 @@ fn argument(name: &str) -> Option<String> {
         .map(|pair| pair[1].clone())
 }
 
+struct State {
+    cam: Camera,
+    sidebar: i32,
+    bay: patchbay::Bay,
+    project: Option<Project>,
+    unit: Option<UnitId>,
+    selected: Option<(usize, &'static str)>,
+    status: String,
+}
+
+impl State {
+    fn new(width: i32, height: i32, project: Option<Project>) -> Result<Self, Box<dyn Error>> {
+        let unit = project
+            .as_ref()
+            .and_then(|p| p.document.units().find(|&id| p.document.is_bay(id)));
+        let bay = if let (Some(p), Some(id)) = (&project, unit) {
+            patchbay::Bay::from_project(p, id, patchbay::Side::Rear).ok_or("missing patchbay")?
+        } else if project.is_some() {
+            return Err("document contains no patchbay".into());
+        } else {
+            patchbay::Bay::reference()
+        };
+        Ok(Self {
+            cam: scene::initial_camera(scene::viewport(width, height, scene::DEFAULT_SIDEBAR)),
+            sidebar: scene::DEFAULT_SIDEBAR,
+            bay,
+            project,
+            unit,
+            selected: None,
+            status: "READ ONLY | 12 PAIRS/PAGE | WHEEL ZOOM | DRAG PAN | R RELOAD GFX".into(),
+        })
+    }
+
+    fn viewport(&mut self, w: i32, h: i32) {
+        self.cam.viewport = scene::viewport(w, h, self.sidebar);
+    }
+
+    fn click(&mut self, point: (i32, i32), w: i32, h: i32) -> bool {
+        let (x, y) = point;
+        if (24..50).contains(&y) {
+            if x < 23 {
+                self.sidebar = if self.sidebar == scene::COLLAPSED {
+                    scene::DEFAULT_SIDEBAR
+                } else {
+                    scene::COLLAPSED
+                };
+                self.viewport(w, h);
+                return true;
+            }
+            let start = self.sidebar + 3;
+            if x >= start && x < start + 48 {
+                self.set_side(patchbay::Side::Rear);
+                return true;
+            }
+            if !self.bay.reference && x >= start + 50 && x < start + 102 {
+                self.set_side(patchbay::Side::Front);
+                return true;
+            }
+            let pages = start + if self.bay.reference { 52 } else { 104 };
+            if (pages..pages + 20).contains(&x) {
+                self.bay.select_page(false);
+                self.selected = None;
+                return true;
+            }
+            if (pages + 22..pages + 42).contains(&x) {
+                self.bay.select_page(true);
+                self.selected = None;
+                return true;
+            }
+            return false;
+        }
+        if x < self.sidebar && y >= scene::HEADER && y < h - scene::STATUS {
+            if y >= 72 {
+                let index = (y - 72) / 21;
+                let next = self.project.as_ref().and_then(|p| {
+                    p.document
+                        .units()
+                        .filter(|&id| p.document.is_bay(id))
+                        .nth(index as usize)
+                });
+                if let (Some(p), Some(id)) = (self.project.as_ref(), next) {
+                    if let Some(bay) = patchbay::Bay::from_project(p, id, self.bay.side) {
+                        self.bay = bay;
+                        self.unit = Some(id);
+                        self.selected = None;
+                        self.status = format!("{} / READ ONLY", p.document.name(id));
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if let Some((number, row)) = self.bay.hit(self.cam, point) {
+            self.selected = Some((number, row));
+            self.status = format!("{} {} | {} | READ ONLY", row, number, self.bay.title);
+            return true;
+        }
+        false
+    }
+
+    fn set_side(&mut self, side: patchbay::Side) {
+        if self.bay.side == side || self.bay.reference {
+            return;
+        }
+        if let (Some(p), Some(id)) = (&self.project, self.unit) {
+            if let Some(bay) = patchbay::Bay::from_project(p, id, side) {
+                self.bay = bay;
+                self.selected = None;
+                self.status = format!(
+                    "{} / READ ONLY",
+                    if side == patchbay::Side::Rear {
+                        "REAR"
+                    } else {
+                        "FRONT"
+                    }
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // X11 drawable and pixel format are explicit at the upload boundary.
 fn draw(
     c: &RustConnection,
     win: Window,
     gc: Gcontext,
     frame: &mut Frame,
-    cam: Camera,
+    state: &State,
     palette: &scene::Palette,
     atlas: &atlas::Atlas,
     transfer: &mut Vec<u8>,
@@ -33,8 +156,19 @@ fn draw(
     byte_order: ImageOrder,
 ) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
-    scene::draw_world(frame, cam, palette, atlas);
-    scene::draw_ui(frame, palette, atlas, cam.zoom);
+    scene::draw_world(frame, state.cam, palette, atlas, &state.bay, state.selected);
+    scene::draw_ui(
+        frame,
+        palette,
+        atlas,
+        &state.bay,
+        state.project.as_ref(),
+        state.unit,
+        state.sidebar,
+        state.selected,
+        &state.status,
+        state.cam.zoom,
+    );
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
     let stripe = (100_000 / (frame.width as usize * 4)).clamp(1, 48);
     transfer.resize(frame.width as usize * stripe * 4, 0);
@@ -118,7 +252,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             .unwrap_or_else(|| base.join("config/cables/wbcables_classic.json")),
     )?;
     let palette = scene::Palette::load(&theme, &cables)?;
-    let atlas = atlas::Atlas::new()?;
+    let atlas_dir = argument("--gfx")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gfx/wirebay"));
+    let mut atlas = atlas::Atlas::load(&atlas_dir)?;
+    let project = argument("--open")
+        .map(|path| Project::load(std::path::Path::new(&path)))
+        .transpose()
+        .map_err(|error| format!("Invalid project: {error}"))?;
+    let mut state = State::new(width, height, project)?;
     let (c, root) = x11rb::connect(None)?;
     let screen = &c.setup().roots[root];
     let format = c
@@ -165,7 +307,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         win,
         AtomEnum::WM_NAME,
         AtomEnum::STRING,
-        b"Wirebay Graphic Prototype - P0",
+        b"Wirebay Graphic Prototype - Patchbay",
     )?;
     let protocols = c.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
     let close = c.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
@@ -176,22 +318,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     c.flush()?;
     let mut frame = Frame::new(width, height);
     let mut transfer = Vec::new();
-    let viewport = |w: i32, h: i32| Rect {
-        x: 181,
-        y: 82,
-        w: (w - 181).max(1),
-        h: (h - 110).max(1),
-    };
-    let mut cam = Camera {
-        x: 0.0,
-        y: 0.0,
-        zoom: ((width - 181) as f64 / 850.0)
-            .min((height - 110) as f64 / 485.0)
-            .min(1.0),
-        viewport: viewport(width, height),
-    };
-    let initial = cam;
-    let mut drag: Option<(i32, i32)> = None;
+    enum Drag {
+        Pan((i32, i32)),
+        Sidebar,
+    }
+    let mut drag: Option<Drag> = None;
     let mut dirty = true;
     'running: loop {
         let mut event = c.wait_for_event()?;
@@ -201,24 +332,41 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Event::ConfigureNotify(e) => {
                     if e.width as i32 != frame.width || e.height as i32 != frame.height {
                         frame = Frame::new(e.width as i32, e.height as i32);
-                        cam.viewport = viewport(frame.width, frame.height);
+                        state.viewport(frame.width, frame.height);
                         dirty = true;
                     }
                 }
                 Event::ButtonPress(e) => match e.detail {
-                    1 | 2
-                        if e.event_x as i32 >= cam.viewport.x
-                            && e.event_y as i32 >= cam.viewport.y
-                            && (e.event_y as i32) < frame.height - 28 =>
+                    1 => {
+                        let point = (e.event_x.into(), e.event_y.into());
+                        if point.0 >= state.sidebar - 3
+                            && point.0 <= state.sidebar + 2
+                            && point.1 >= scene::HEADER
+                            && point.1 < frame.height - scene::STATUS
+                            && state.sidebar != scene::COLLAPSED
+                        {
+                            drag = Some(Drag::Sidebar);
+                        } else if state.click(point, frame.width, frame.height) {
+                            dirty = true;
+                        } else if point.0 >= state.cam.viewport.x
+                            && point.1 >= state.cam.viewport.y
+                            && point.1 < frame.height - scene::STATUS
+                        {
+                            drag = Some(Drag::Pan(point));
+                        }
+                    }
+                    2 if (e.event_x as i32) >= state.cam.viewport.x
+                        && (e.event_y as i32) >= state.cam.viewport.y
+                        && (e.event_y as i32) < frame.height - scene::STATUS =>
                     {
-                        drag = Some((e.event_x.into(), e.event_y.into()))
+                        drag = Some(Drag::Pan((e.event_x.into(), e.event_y.into())))
                     }
                     4 | 5
-                        if e.event_x as i32 >= cam.viewport.x
-                            && e.event_y as i32 >= cam.viewport.y
-                            && (e.event_y as i32) < frame.height - 28 =>
+                        if (e.event_x as i32) >= state.cam.viewport.x
+                            && (e.event_y as i32) >= state.cam.viewport.y
+                            && (e.event_y as i32) < frame.height - scene::STATUS =>
                     {
-                        cam.anchor_zoom(
+                        state.cam.anchor_zoom(
                             (e.event_x.into(), e.event_y.into()),
                             if e.detail == 4 { 1.25 } else { 0.8 },
                         );
@@ -227,14 +375,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                     _ => {}
                 },
                 Event::ButtonRelease(e) if e.detail == 1 || e.detail == 2 => drag = None,
-                Event::MotionNotify(e) => {
-                    if let Some((x, y)) = drag {
-                        cam.x -= (f64::from(e.event_x) - f64::from(x)) / cam.zoom;
-                        cam.y -= (f64::from(e.event_y) - f64::from(y)) / cam.zoom;
-                        drag = Some((e.event_x.into(), e.event_y.into()));
+                Event::MotionNotify(e) => match drag {
+                    Some(Drag::Pan((x, y))) => {
+                        state.cam.x -= (f64::from(e.event_x) - f64::from(x)) / state.cam.zoom;
+                        state.cam.y -= (f64::from(e.event_y) - f64::from(y)) / state.cam.zoom;
+                        drag = Some(Drag::Pan((e.event_x.into(), e.event_y.into())));
                         dirty = true;
                     }
-                }
+                    Some(Drag::Sidebar) => {
+                        state.sidebar = (e.event_x as i32).clamp(110, (frame.width - 320).max(110));
+                        state.viewport(frame.width, frame.height);
+                        dirty = true;
+                    }
+                    None => {}
+                },
                 Event::KeyPress(e) => {
                     // Resolve keysyms rather than relying on a server-specific keycode layout.
                     let mapping = c.get_keyboard_mapping(e.detail, 1)?.reply()?;
@@ -249,25 +403,39 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .unwrap_or(0);
                     match sym {
                         0x31 => {
-                            cam = initial;
-                            cam.viewport = viewport(frame.width, frame.height);
+                            state.cam = scene::initial_camera(scene::viewport(
+                                frame.width,
+                                frame.height,
+                                state.sidebar,
+                            ));
                             dirty = true;
                         }
+                        0x72 | 0x52 => match atlas::Atlas::load(&atlas_dir) {
+                            Ok(new) => {
+                                atlas = new;
+                                state.status = "GFX RELOADED / MANUAL".into();
+                                dirty = true;
+                            }
+                            Err(error) => {
+                                state.status = format!("GFX RELOAD FAILED: {error}");
+                                dirty = true;
+                            }
+                        },
                         0x71 | 0x51 | 0xff1b => break 'running,
                         0x2b | 0x3d => {
                             let center = (
-                                cam.viewport.x + cam.viewport.w / 2,
-                                cam.viewport.y + cam.viewport.h / 2,
+                                state.cam.viewport.x + state.cam.viewport.w / 2,
+                                state.cam.viewport.y + state.cam.viewport.h / 2,
                             );
-                            cam.anchor_zoom(center, 1.25);
+                            state.cam.anchor_zoom(center, 1.25);
                             dirty = true;
                         }
                         0x2d => {
                             let center = (
-                                cam.viewport.x + cam.viewport.w / 2,
-                                cam.viewport.y + cam.viewport.h / 2,
+                                state.cam.viewport.x + state.cam.viewport.w / 2,
+                                state.cam.viewport.y + state.cam.viewport.h / 2,
                             );
-                            cam.anchor_zoom(center, 0.8);
+                            state.cam.anchor_zoom(center, 0.8);
                             dirty = true;
                         }
                         _ => {}
@@ -288,7 +456,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 win,
                 gc,
                 &mut frame,
-                cam,
+                &state,
                 &palette,
                 &atlas,
                 &mut transfer,

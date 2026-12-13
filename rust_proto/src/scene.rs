@@ -1,7 +1,9 @@
 use crate::{
     atlas::Atlas,
     paint::{self as p, Camera, Color, Face, Frame, Rect},
+    patchbay::{self, Bay, Side},
 };
+use wirebay::{document::project::Project, instance::UnitId};
 
 pub struct Palette {
     pub canvas: Color,
@@ -13,8 +15,6 @@ pub struct Palette {
     pub muted: Color,
     pub accent: Color,
     pub blue: Color,
-    pub green: Color,
-    pub orange: Color,
     pub cables: [Color; 4],
 }
 
@@ -48,292 +48,109 @@ impl Palette {
             muted: role("muted_text")?,
             accent: role("accent")?,
             blue: role("blue")?,
-            green: role("green")?,
-            orange: role("orange")?,
             cables: colors,
         })
     }
 }
 
-fn title(f: &mut Frame, cam: Camera, x: i32, y: i32, w: i32, label: &str, pal: &Palette) {
-    p::box_world(
-        f,
-        cam,
-        Rect { x, y, w, h: 25 },
-        pal.panel,
-        pal.border,
-        0x7d9da8,
-    );
+pub const HEADER: i32 = 50;
+pub const STATUS: i32 = 20;
+pub const DEFAULT_SIDEBAR: i32 = 142;
+pub const COLLAPSED: i32 = 23;
+
+pub fn viewport(w: i32, h: i32, sidebar: i32) -> Rect {
+    Rect {
+        x: sidebar,
+        y: HEADER,
+        w: (w - sidebar).max(1),
+        h: (h - HEADER - STATUS).max(1),
+    }
+}
+
+pub fn initial_camera(view: Rect) -> Camera {
+    Camera {
+        x: 0.0,
+        y: 0.0,
+        zoom: (f64::from(view.w) / 665.0)
+            .min(f64::from(view.h) / 514.0)
+            .min(1.0),
+        viewport: view,
+    }
+}
+
+fn world_title(f: &mut Frame, cam: Camera, rect: Rect, label: &str, pal: &Palette) {
+    p::box_world(f, cam, rect, pal.panel, pal.border, 0x7d9da8);
     p::text(
         f,
         cam,
-        (x + 12, y + 6),
+        (rect.x + 7, rect.y + 5),
         label,
         Face::Title,
-        w - 24,
+        rect.w - 14,
         pal.text,
     );
 }
 
-#[allow(clippy::too_many_arguments)] // The group is one scene primitive: position, span, name, style.
-fn group(
+fn module(
     f: &mut Frame,
     cam: Camera,
-    x: i32,
-    y: i32,
-    slots: i32,
-    label: &str,
+    atlas: &Atlas,
     pal: &Palette,
+    r: Rect,
+    title: &str,
     tint: Color,
 ) {
-    let w = 30 * slots - 3;
-    p::box_world(f, cam, Rect { x, y, w, h: 18 }, tint, pal.border, 0x7a9fa8);
-    p::text(
-        f,
-        cam,
-        (x + (w - label.len() as i32 * 6) / 2, y + 3),
-        label,
-        Face::Body,
-        w - 8,
-        pal.text,
-    );
-}
-
-const CHANNELS: [&str; 24] = [
-    "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16",
-    "17", "18", "19", "20", "21", "22", "23", "24",
-];
-
-fn patchbay(f: &mut Frame, cam: Camera, pal: &Palette, atlas: &Atlas) {
-    let r = Rect {
-        x: 42,
-        y: 70,
-        w: 768,
-        h: 268,
-    };
     if !cam.visible(r) {
         return;
     }
-    atlas.frame(f, cam, "window", r, Some(0x233d50));
-    title(
+    atlas.frame(f, cam, "frame.window", r, Some(tint));
+    world_title(
         f,
         cam,
-        46,
-        74,
-        760,
-        "SAMSON S-PATCH PLUS  |  24 PAIRS  |  REAR",
+        Rect {
+            x: r.x + 4,
+            y: r.y + 4,
+            w: r.w - 8,
+            h: 27,
+        },
+        title,
         pal,
     );
-    p::text(
-        f,
-        cam,
-        (55, 107),
-        "TOP   /   SOURCES",
-        Face::Body,
-        200,
-        pal.text,
-    );
-    p::text(
-        f,
-        cam,
-        (545, 107),
-        "N NORMAL  H HALF  T THRU",
-        Face::Body,
-        245,
-        pal.muted,
-    );
-    let x0 = 69;
-    group(f, cam, x0, 126, 8, "OCTOPRE  /  LINE OUT", pal, 0x315773);
-    group(f, cam, x0 + 240, 126, 8, "DAW  /  PLAYBACK", pal, 0x41516a);
-    group(f, cam, x0 + 480, 126, 8, "DESK  /  AUX OUT", pal, 0x405e56);
-    p::text(f, cam, (49, 174), "TOP", Face::Micro, 25, pal.muted);
-    for i in 0..24 {
-        let x = x0 + i * 30 + 14;
-        p::text(
-            f,
-            cam,
-            (x - 8, 151),
-            CHANNELS[i as usize],
-            Face::Micro,
-            16,
-            pal.text,
-        );
-        // Each remote channel number is individual, even where section labels are shared.
-        p::text(
-            f,
-            cam,
-            (x - 8, 163),
-            CHANNELS[(i % 8) as usize],
-            Face::Micro,
-            16,
-            pal.muted,
-        );
-        p::socket(f, cam, x, 189, i == 2 || i == 12, pal.green);
-    }
     p::rect_world(
         f,
         cam,
         Rect {
-            x: 54,
-            y: 207,
-            w: 743,
-            h: 2,
+            x: r.x + 8,
+            y: r.y + 39,
+            w: r.w - 16,
+            h: 69,
         },
-        pal.border,
+        0x142a35,
     );
-    for i in 0..24 {
-        let mode = if i < 8 {
-            "N"
-        } else if i < 16 {
-            "H"
-        } else {
-            "T"
-        };
-        p::text(
-            f,
-            cam,
-            (x0 + i * 30 + 11, 212),
-            mode,
-            Face::Micro,
-            8,
-            pal.orange,
-        );
+    for (i, label) in ["IN 1", "IN 2", "OUT 1", "OUT 2"].iter().enumerate() {
+        let x = r.x + 45 + i as i32 * 69;
+        p::text(f, cam, (x - 16, r.y + 45), label, Face::Body, 59, pal.text);
+        atlas.sprite_at_pivot(f, cam, "port.trs", x, r.y + 73);
     }
     p::text(
         f,
         cam,
-        (55, 229),
-        "BOTTOM   /   DESTINATIONS",
+        (r.x + 11, r.y + 113),
+        "DYNAMICS / LINE",
         Face::Body,
-        260,
-        pal.text,
+        r.w - 22,
+        pal.muted,
     );
-    group(f, cam, x0, 247, 8, "DYNAMICS  /  IN", pal, 0x47604d);
-    group(f, cam, x0 + 240, 247, 4, "MIX  /  MAIN IN", pal, 0x58526a);
-    group(f, cam, x0 + 360, 247, 4, "MONITOR  /  IN", pal, 0x515d5b);
-    group(
-        f,
-        cam,
-        x0 + 480,
-        247,
-        8,
-        "RECORDER  /  LINE IN",
-        pal,
-        0x57524a,
-    );
-    p::text(f, cam, (49, 301), "BOT", Face::Micro, 25, pal.muted);
-    for i in 0..24 {
-        let x = x0 + i * 30 + 14;
-        p::text(
-            f,
-            cam,
-            (x - 8, 270),
-            CHANNELS[i as usize],
-            Face::Micro,
-            16,
-            pal.text,
-        );
-        p::text(
-            f,
-            cam,
-            (x - 8, 281),
-            CHANNELS[(if i < 8 {
-                i
-            } else if i < 16 {
-                (i - 8) % 4
-            } else {
-                i - 16
-            }) as usize],
-            Face::Micro,
-            16,
-            pal.muted,
-        );
-        p::socket(f, cam, x, 310, i == 3 || i == 16, pal.green);
-    }
-    // At small scales, never substitute new fonts or rearrange the patchbay.
 }
 
-#[allow(clippy::too_many_arguments)] // A module is one composite with explicit geometry and style.
-fn module(
+pub fn draw_world(
     f: &mut Frame,
     cam: Camera,
     pal: &Palette,
     atlas: &Atlas,
-    rect: Rect,
-    name: &str,
-    tint: Color,
-    input: &str,
+    bay: &Bay,
+    selected: Option<(usize, &'static str)>,
 ) {
-    if !cam.visible(rect) {
-        return;
-    }
-    atlas.frame(f, cam, "window", rect, Some(tint));
-    title(f, cam, rect.x + 4, rect.y + 4, rect.w - 8, name, pal);
-    p::rect_world(
-        f,
-        cam,
-        Rect {
-            x: rect.x + 12,
-            y: rect.y + 37,
-            w: rect.w - 24,
-            h: 45,
-        },
-        0x152a35,
-    );
-    for (i, label) in [input, "IN 2", "OUT 1", "OUT 2"].iter().enumerate() {
-        let x = rect.x + 43 + i as i32 * 94;
-        p::text(
-            f,
-            cam,
-            (x - 15, rect.y + 42),
-            label,
-            Face::Body,
-            70,
-            pal.text,
-        );
-        p::socket(f, cam, x, rect.y + 69, i == 0 || i == 2, pal.green);
-    }
-    p::text(
-        f,
-        cam,
-        (rect.x + 14, rect.y + 89),
-        "DYNAMICS  /  LINE LEVEL",
-        Face::Micro,
-        rect.w - 20,
-        pal.muted,
-    );
-}
-
-fn cable(
-    f: &mut Frame,
-    cam: Camera,
-    from: (i32, i32),
-    to: (i32, i32),
-    pal: &Palette,
-    color: Color,
-    light: Color,
-) {
-    let mid = ((from.0 + to.0) / 2, (from.1 + to.1) / 2);
-    let h = (to.1 - from.1).abs().max(85);
-    p::curve(
-        f,
-        cam,
-        [from, (from.0, from.1 + h / 2), (to.0, to.1 - h / 2), to],
-        5,
-        color,
-        light,
-    );
-    for (x, y) in [from, to] {
-        let (sx, sy) = cam.point(x as f64, y as f64);
-        let d = (cam.zoom * 11.0).round().max(3.0) as i32;
-        f.disc(sx, sy, d + 2, 0x080f1c);
-        f.disc(sx, sy, d, color);
-        f.disc(sx - 1, sy - 1, (d / 3).max(1), light);
-    }
-    let _ = (mid, pal);
-}
-
-pub fn draw_world(f: &mut Frame, cam: Camera, pal: &Palette, atlas: &Atlas) {
     f.clip(cam.viewport);
     f.rect(cam.viewport, pal.canvas);
     let start_x = ((cam.x / 24.0).floor() as i32 * 24).max(-1000);
@@ -346,360 +163,110 @@ pub fn draw_world(f: &mut Frame, cam: Camera, pal: &Palette, atlas: &Atlas) {
         }
     }
     let rack = Rect {
-        x: 18,
-        y: 17,
-        w: 816,
-        h: 458,
+        x: 8,
+        y: 8,
+        w: 646,
+        h: if bay.reference { 499 } else { 301 },
     };
-    atlas.frame(f, cam, "window", rack, Some(0x101f2c));
-    title(
+    atlas.frame(f, cam, "frame.window", rack, Some(0x102632));
+    world_title(
         f,
         cam,
-        22,
-        21,
-        808,
-        "PATCH / CONVERSION    +    DYNAMICS",
-        pal,
-    );
-    p::text(
-        f,
-        cam,
-        (645, 29),
-        "RACK 01   /   REAR",
-        Face::Body,
-        170,
-        pal.muted,
-    );
-    patchbay(f, cam, pal, atlas);
-    module(
-        f,
-        cam,
-        pal,
-        atlas,
-        Rect {
-            x: 42,
-            y: 353,
-            w: 372,
-            h: 105,
-        },
-        "DRAWMER DL241",
-        0x354858,
-        "IN 1",
-    );
-    module(
-        f,
-        cam,
-        pal,
-        atlas,
-        Rect {
-            x: 438,
-            y: 353,
-            w: 372,
-            h: 105,
-        },
-        "BSS DPR-404",
-        0x315446,
-        "IN 1",
-    );
-    // Physical curves and distinct synthetic aggregate; no recomposition at zoom.
-    cable(f, cam, (143, 189), (85, 422), pal, pal.cables[0], 0xffaaa5);
-    cable(f, cam, (443, 189), (481, 422), pal, pal.cables[1], 0xffce88);
-    cable(f, cam, (173, 310), (273, 422), pal, pal.cables[2], 0xffe6a3);
-    cable(f, cam, (563, 310), (763, 422), pal, pal.cables[3], 0xa1ebcb);
-    p::curve(
-        f,
-        cam,
-        [(367, 422), (460, 466), (570, 466), (670, 422)],
-        3,
-        pal.blue,
-        0xc3e6fb,
-    );
-    p::box_world(
-        f,
-        cam,
-        Rect {
-            x: 490,
-            y: 441,
-            w: 40,
-            h: 21,
-        },
-        pal.panel,
-        pal.border,
-        pal.blue,
-    );
-    p::text(f, cam, (497, 446), "×4", Face::Body, 26, pal.text);
-}
-
-pub fn draw_ui(f: &mut Frame, pal: &Palette, atlas: &Atlas, zoom: f64) {
-    let (w, h) = (f.width, f.height);
-    f.clip(Rect { x: 0, y: 0, w, h });
-    f.frame(
-        Rect {
-            x: 0,
-            y: 0,
-            w,
-            h: 40,
-        },
-        pal.chrome,
-        pal.border,
-        pal.blue,
-    );
-    f.rect(
         Rect {
             x: 12,
-            y: 9,
-            w: 5,
-            h: 19,
+            y: 12,
+            w: 638,
+            h: 27,
         },
-        pal.orange,
-    );
-    f.rect(
-        Rect {
-            x: 20,
-            y: 9,
-            w: 5,
-            h: 19,
+        if bay.reference {
+            "PATCHBAY / REFERENCE + GRAPHIC SAMPLES"
+        } else {
+            "PATCHBAY / DOCUMENT (READ ONLY)"
         },
-        pal.green,
+        pal,
     );
-    f.rect(
-        Rect {
-            x: 28,
-            y: 9,
-            w: 5,
-            h: 19,
-        },
-        pal.blue,
-    );
-    p::screen_text(f, 43, 12, "WIREBAY", Face::Title, 100, pal.text);
-    p::screen_text(
-        f,
-        155,
-        13,
-        "FILE   EDIT   DEVICE   WIRING   VIEW",
-        Face::Body,
-        w - 160,
-        pal.text,
-    );
-    f.frame(
-        Rect {
-            x: 0,
-            y: 40,
-            w,
-            h: 42,
-        },
-        pal.panel,
-        pal.border,
-        pal.blue,
-    );
-    for (x, width, label, active) in [
-        (7, 100, "DEVICE", false),
-        (112, 65, "PB", false),
-        (183, 75, "REAR", true),
-        (263, 79, "FRONT", false),
-        (347, 75, "SPLIT", false),
-        (427, 85, "MATRIX", false),
-    ] {
-        if x + width > w {
-            break;
+    patchbay::draw(f, cam, pal, atlas, bay, selected);
+    if bay.reference {
+        module(
+            f,
+            cam,
+            atlas,
+            pal,
+            Rect {
+                x: 18,
+                y: 328,
+                w: 300,
+                h: 126,
+            },
+            "DRAWMER DL241",
+            0x354858,
+        );
+        module(
+            f,
+            cam,
+            atlas,
+            pal,
+            Rect {
+                x: 342,
+                y: 328,
+                w: 300,
+                h: 126,
+            },
+            "BSS DPR-404",
+            0x315446,
+        );
+        // A separate graphical specimen: these cables do NOT depict connections
+        // to the reference patchbay or an editable Wirebay document.
+        p::curve(
+            f,
+            cam,
+            [(270, 401), (286, 477), (371, 477), (387, 401)],
+            5,
+            pal.cables[0],
+            0xffaaa5,
+        );
+        p::curve(
+            f,
+            cam,
+            [(201, 401), (249, 490), (453, 490), (456, 401)],
+            4,
+            pal.cables[1],
+            0xffdba0,
+        );
+        for (x, y) in [(270, 401), (387, 401), (201, 401), (456, 401)] {
+            atlas.sprite_at_pivot(f, cam, "plug.trs", x, y);
         }
-        atlas.frame(
+        p::curve(
             f,
-            screen_camera(w, h),
-            if active { "tab_active" } else { "tab_normal" },
+            cam,
+            [(276, 448), (338, 492), (375, 492), (450, 448)],
+            2,
+            pal.blue,
+            0xc3e6fb,
+        );
+        p::box_world(
+            f,
+            cam,
             Rect {
-                x,
-                y: 45,
-                w: width,
-                h: 31,
+                x: 341,
+                y: 473,
+                w: 37,
+                h: 20,
             },
-            Some(if active { pal.accent } else { pal.chrome }),
+            pal.panel,
+            pal.border,
+            pal.blue,
         );
-        p::screen_text(
+        p::text(f, cam, (347, 477), "×4", Face::Body, 29, pal.text);
+        p::text(
             f,
-            x + 12,
-            53,
-            label,
-            Face::Title,
-            width - 17,
-            if active { 0x061b24 } else { pal.text },
+            cam,
+            (25, 474),
+            "CABLES / RELATION : EXEMPLES VISUELS",
+            Face::Body,
+            300,
+            pal.muted,
         );
-    }
-    let side_h = h - 110;
-    atlas.frame(
-        f,
-        screen_camera(w, h),
-        "window",
-        Rect {
-            x: 0,
-            y: 82,
-            w: 181,
-            h: side_h,
-        },
-        Some(pal.chrome),
-    );
-    f.frame(
-        Rect {
-            x: 5,
-            y: 89,
-            w: 171,
-            h: 30,
-        },
-        pal.panel,
-        pal.border,
-        pal.blue,
-    );
-    p::screen_text(f, 15, 98, "LIBRARY", Face::Title, 150, pal.text);
-    let entries = [
-        "RACKS",
-        "\u{f03a} PATCH / DYNAMICS",
-        "  MODULES (2)",
-        "DEVICES",
-        "  DRAWMER DL241",
-        "  BSS DPR-404",
-        "PATCHBAYS",
-        "  SAMSON S-PATCH",
-        "  TOP   24",
-        "  BOTTOM 24",
-    ];
-    for (i, entry) in entries.iter().enumerate() {
-        let y = 131 + i as i32 * 28;
-        if y + 12 < h - 38 {
-            p::screen_text(
-                f,
-                12,
-                y,
-                entry,
-                if i == 0 || i == 3 || i == 6 {
-                    Face::Title
-                } else {
-                    Face::Body
-                },
-                160,
-                if i == 0 || i == 3 || i == 6 {
-                    pal.text
-                } else {
-                    pal.muted
-                },
-            );
-        }
-    }
-    // Permanently visible native widget/font specimen; not a new interactive panel.
-    if h >= 580 {
-        let camera = screen_camera(w, h);
-        let top = h - 162;
-        p::screen_text(f, 12, top, "BITMAP  /  GFX", Face::Body, 160, pal.text);
-        atlas.frame(
-            f,
-            camera,
-            "button_normal",
-            Rect {
-                x: 9,
-                y: top + 18,
-                w: 71,
-                h: 24,
-            },
-            Some(pal.panel),
-        );
-        atlas.frame(
-            f,
-            camera,
-            "button_selected",
-            Rect {
-                x: 84,
-                y: top + 18,
-                w: 85,
-                h: 24,
-            },
-            Some(pal.accent),
-        );
-        p::screen_text(f, 18, top + 24, "NORMAL", Face::Body, 59, pal.text);
-        p::screen_text(f, 94, top + 24, "ACTIVE", Face::Body, 69, 0x081a24);
-        atlas.frame(
-            f,
-            camera,
-            "sunken_normal",
-            Rect {
-                x: 9,
-                y: top + 46,
-                w: 135,
-                h: 19,
-            },
-            Some(pal.chrome),
-        );
-        p::screen_text(f, 16, top + 50, "COZETTE  Aa  é", Face::Body, 120, pal.text);
-        atlas.sprite(f, camera, "icon_search", 147, top + 52);
-        atlas.sprite(f, camera, "check_selected", 11, top + 70);
-        p::screen_text(
-            f,
-            25,
-            top + 70,
-            "UNSCII-8  0123",
-            Face::Micro,
-            136,
-            pal.text,
-        );
-        p::screen_text(
-            f,
-            11,
-            top + 82,
-            "UNSCII-ALT  0123",
-            Face::Alt,
-            157,
-            pal.text,
-        );
-        p::screen_text(f, 11, top + 95, "UNSCII-16", Face::Title, 155, pal.text);
-        atlas.frame(
-            f,
-            camera,
-            "scrollbar_bg",
-            Rect {
-                x: 11,
-                y: top + 117,
-                w: 154,
-                h: 12,
-            },
-            None,
-        );
-        atlas.frame(
-            f,
-            camera,
-            "scrollbar_thumb",
-            Rect {
-                x: 40,
-                y: top + 117,
-                w: 42,
-                h: 12,
-            },
-            None,
-        );
-    }
-    f.frame(
-        Rect {
-            x: 0,
-            y: h - 28,
-            w,
-            h: 28,
-        },
-        pal.chrome,
-        pal.border,
-        pal.blue,
-    );
-    p::screen_text(
-        f,
-        12,
-        h - 19,
-        "REAR  |  GRAPHIC PROTOTYPE",
-        Face::Body,
-        230,
-        pal.text,
-    );
-    let label = format!(
-        "{}%  |  WHEEL ZOOM  /  DRAG PAN  /  1 RESET",
-        (zoom * 100.0).round() as i32
-    );
-    if w >= 800 {
-        p::screen_text(f, 245, h - 19, &label, Face::Body, w - 255, pal.muted);
     }
 }
 
@@ -710,6 +277,428 @@ fn screen_camera(w: i32, h: i32) -> Camera {
         zoom: 1.0,
         viewport: Rect { x: 0, y: 0, w, h },
     }
+}
+
+fn button(
+    f: &mut Frame,
+    atlas: &Atlas,
+    camera: Camera,
+    rect: Rect,
+    text: &str,
+    selected: bool,
+    pal: &Palette,
+) {
+    atlas.frame(
+        f,
+        camera,
+        if selected {
+            "button.selected"
+        } else {
+            "button.normal"
+        },
+        rect,
+        Some(if selected { pal.accent } else { pal.chrome }),
+    );
+    p::screen_text(
+        f,
+        rect.x + 4,
+        rect.y + 4,
+        text,
+        Face::Body,
+        rect.w - 8,
+        if selected { 0x091b22 } else { pal.text },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_ui(
+    f: &mut Frame,
+    pal: &Palette,
+    atlas: &Atlas,
+    bay: &Bay,
+    project: Option<&Project>,
+    unit: Option<UnitId>,
+    sidebar: i32,
+    selected: Option<(usize, &'static str)>,
+    status: &str,
+    zoom: f64,
+) {
+    let (w, h) = (f.width, f.height);
+    f.clip(Rect { x: 0, y: 0, w, h });
+    let screen = screen_camera(w, h);
+    f.rect(
+        Rect {
+            x: 0,
+            y: 0,
+            w,
+            h: HEADER,
+        },
+        pal.chrome,
+    );
+    f.rect(
+        Rect {
+            x: 0,
+            y: 22,
+            w,
+            h: 1,
+        },
+        pal.border,
+    );
+    f.rect(
+        Rect {
+            x: 0,
+            y: HEADER - 1,
+            w,
+            h: 1,
+        },
+        pal.border,
+    );
+    p::screen_text(f, 5, 4, "WIREBAY", Face::Title, 105, pal.text);
+    p::screen_text(
+        f,
+        118,
+        6,
+        if bay.reference {
+            "REFERENCE / NON-DOCUMENT"
+        } else {
+            "DOCUMENT / LECTURE"
+        },
+        Face::Body,
+        w - 135,
+        pal.muted,
+    );
+    button(
+        f,
+        atlas,
+        screen,
+        Rect {
+            x: 3,
+            y: 25,
+            w: 19,
+            h: 21,
+        },
+        if sidebar == COLLAPSED { ">" } else { "<" },
+        false,
+        pal,
+    );
+    let start = sidebar + 3;
+    button(
+        f,
+        atlas,
+        screen,
+        Rect {
+            x: start,
+            y: 25,
+            w: 48,
+            h: 21,
+        },
+        "REAR",
+        bay.side == Side::Rear,
+        pal,
+    );
+    if !bay.reference {
+        button(
+            f,
+            atlas,
+            screen,
+            Rect {
+                x: start + 50,
+                y: 25,
+                w: 52,
+                h: 21,
+            },
+            "FRONT",
+            bay.side == Side::Front,
+            pal,
+        );
+    }
+    let pages = start + if bay.reference { 52 } else { 104 };
+    button(
+        f,
+        atlas,
+        screen,
+        Rect {
+            x: pages,
+            y: 25,
+            w: 20,
+            h: 21,
+        },
+        "<",
+        false,
+        pal,
+    );
+    button(
+        f,
+        atlas,
+        screen,
+        Rect {
+            x: pages + 22,
+            y: 25,
+            w: 20,
+            h: 21,
+        },
+        ">",
+        false,
+        pal,
+    );
+    p::screen_text(
+        f,
+        pages + 49,
+        30,
+        &format!("{}/{}", bay.page + 1, bay.pages()),
+        Face::Body,
+        66,
+        pal.text,
+    );
+    f.rect(
+        Rect {
+            x: 0,
+            y: HEADER,
+            w: sidebar,
+            h: h - HEADER - STATUS,
+        },
+        pal.chrome,
+    );
+    if sidebar > COLLAPSED {
+        f.rect(
+            Rect {
+                x: sidebar - 2,
+                y: HEADER,
+                w: 2,
+                h: h - HEADER - STATUS,
+            },
+            pal.border,
+        );
+        p::screen_text(f, 5, 54, "PATCHBAYS", Face::Body, sidebar - 8, pal.text);
+        if let Some(project) = project {
+            for (index, id) in project
+                .document
+                .units()
+                .filter(|&id| project.document.is_bay(id))
+                .enumerate()
+            {
+                let y = 72 + index as i32 * 21;
+                if y + 18 >= h - STATUS {
+                    break;
+                }
+                let active = unit == Some(id);
+                if active {
+                    f.rect(
+                        Rect {
+                            x: 3,
+                            y: y - 2,
+                            w: sidebar - 6,
+                            h: 19,
+                        },
+                        pal.border,
+                    );
+                }
+                let alias = project.document.alias(id);
+                p::screen_text(f, 7, y, alias, Face::Body, sidebar - 12, pal.text);
+            }
+        } else {
+            p::screen_text(
+                f,
+                7,
+                75,
+                "PB2 / 24 PAIRS",
+                Face::Body,
+                sidebar - 12,
+                pal.text,
+            );
+            p::screen_text(
+                f,
+                7,
+                95,
+                "12 DOCUMENTEES",
+                Face::Body,
+                sidebar - 12,
+                pal.muted,
+            );
+            p::screen_text(
+                f,
+                7,
+                118,
+                "P0 / GRAPHIC",
+                Face::Body,
+                sidebar - 12,
+                pal.muted,
+            );
+        }
+        if let Some((number, row)) = selected {
+            if let Some(pair) = bay.pairs.iter().find(|pair| pair.number == number) {
+                let info_y = 190;
+                f.rect(
+                    Rect {
+                        x: 3,
+                        y: info_y - 3,
+                        w: sidebar - 6,
+                        h: 1,
+                    },
+                    pal.border,
+                );
+                p::screen_text(
+                    f,
+                    6,
+                    info_y,
+                    &format!("PAIR {number:02} / {row}"),
+                    Face::Body,
+                    sidebar - 8,
+                    pal.text,
+                );
+                for (offset, tag, entry, occupied) in [
+                    (19, "TOP", pair.top.as_ref(), pair.top_occupied),
+                    (62, "BOTTOM", pair.bottom.as_ref(), pair.bottom_occupied),
+                ] {
+                    p::screen_text(
+                        f,
+                        6,
+                        info_y + offset,
+                        tag,
+                        Face::Body,
+                        sidebar - 8,
+                        pal.muted,
+                    );
+                    if let Some(entry) = entry {
+                        p::screen_text(
+                            f,
+                            6,
+                            info_y + offset + 14,
+                            &entry.alias,
+                            Face::Body,
+                            sidebar - 8,
+                            pal.text,
+                        );
+                        p::screen_text(
+                            f,
+                            6,
+                            info_y + offset + 28,
+                            &format!(
+                                "{}  {}",
+                                entry.channel,
+                                if occupied { "PATCHED" } else { "FREE" }
+                            ),
+                            Face::Body,
+                            sidebar - 8,
+                            pal.muted,
+                        );
+                    } else {
+                        p::screen_text(
+                            f,
+                            6,
+                            info_y + offset + 14,
+                            "NO LABEL",
+                            Face::Body,
+                            sidebar - 8,
+                            pal.muted,
+                        );
+                    }
+                }
+                p::screen_text(
+                    f,
+                    6,
+                    info_y + 111,
+                    &format!("MODE  {}", pair.mode.map_or("?", |mode| mode.name())),
+                    Face::Body,
+                    sidebar - 8,
+                    pal.text,
+                );
+            }
+            p::screen_text(
+                f,
+                6,
+                h - 57,
+                &format!("{row} {number:02}"),
+                Face::Body,
+                sidebar - 8,
+                pal.text,
+            );
+        }
+        let specimens = h - 155;
+        if specimens > 190 {
+            p::screen_text(
+                f,
+                6,
+                specimens,
+                "FONTS / NATIVE",
+                Face::Body,
+                sidebar - 8,
+                pal.text,
+            );
+            p::screen_text(
+                f,
+                6,
+                specimens + 16,
+                "COZETTE  Aa é",
+                Face::Body,
+                sidebar - 8,
+                pal.muted,
+            );
+            p::screen_text(
+                f,
+                6,
+                specimens + 32,
+                "UNSCII-8  0123",
+                Face::Micro,
+                sidebar - 8,
+                pal.muted,
+            );
+            p::screen_text(
+                f,
+                6,
+                specimens + 43,
+                "UNSCII-ALT  0123",
+                Face::Alt,
+                sidebar - 8,
+                pal.muted,
+            );
+            p::screen_text(
+                f,
+                6,
+                specimens + 56,
+                "UNSCII-16",
+                Face::Title,
+                sidebar - 8,
+                pal.muted,
+            );
+        }
+    }
+    f.rect(
+        Rect {
+            x: 0,
+            y: h - STATUS,
+            w,
+            h: STATUS,
+        },
+        pal.chrome,
+    );
+    f.rect(
+        Rect {
+            x: 0,
+            y: h - STATUS,
+            w,
+            h: 1,
+        },
+        pal.border,
+    );
+    p::screen_text(
+        f,
+        5,
+        h - STATUS + 4,
+        status,
+        Face::Body,
+        (w - 100).max(0),
+        pal.muted,
+    );
+    p::screen_text(
+        f,
+        w - 53,
+        h - STATUS + 4,
+        &format!("{}%", (zoom * 100.0).round() as i32),
+        Face::Body,
+        50,
+        pal.text,
+    );
 }
 
 #[cfg(test)]
@@ -723,5 +712,13 @@ mod tests {
         )
         .unwrap();
         assert_ne!(p.cables[0], p.border);
+    }
+    #[test]
+    fn chrome_and_canvas_are_independent() {
+        let a = viewport(800, 600, DEFAULT_SIDEBAR);
+        let b = viewport(800, 600, COLLAPSED);
+        assert_eq!(a.y, b.y);
+        assert!(b.w > a.w);
+        assert!(initial_camera(a).zoom > 0.95);
     }
 }
