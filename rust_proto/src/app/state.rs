@@ -1,0 +1,289 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct ModeChange {
+    pub(super) unit: UnitId,
+    pub(super) pair: usize,
+    pub(super) before: Option<NormalMode>,
+    pub(super) after: Option<NormalMode>,
+}
+
+pub(super) enum Edit {
+    Mode(ModeChange),
+    Repatch {
+        id: u32,
+        from: End,
+        to: End,
+    },
+    Create {
+        id: u32,
+        cable: Cable,
+    },
+    Disconnect {
+        id: u32,
+        cable: Cable,
+        routes: Vec<(RouteKey, RouteDrawing)>,
+    },
+}
+
+pub(super) struct State {
+    pub(super) cam: Camera,
+    pub(super) inactive_cam: Camera,
+    pub(super) sidebar: i32,
+    pub(super) bay: patchbay::Bay,
+    pub(super) project: Option<Project>,
+    pub(super) unit: Option<UnitId>,
+    pub(super) selected: Option<(usize, &'static str)>,
+    pub(super) selected_port: Option<End>,
+    pub(super) status: String,
+    pub(super) overview: bool,
+    pub(super) undo: VecDeque<Edit>,
+    pub(super) redo: Vec<Edit>,
+    pub(super) saved_revision: Option<u64>,
+    pub(super) save_as: Option<PathBuf>,
+    pub(super) exit_armed: bool,
+    pub(super) cable_drag: Option<(End, (i32, i32))>,
+}
+
+impl State {
+    pub(super) fn new(
+        width: i32,
+        height: i32,
+        project: Option<Project>,
+        save_as: Option<PathBuf>,
+    ) -> Result<Self, Box<dyn Error>> {
+        if project.is_none() && save_as.is_some() {
+            return Err("--save-as requires --open".into());
+        }
+        let saved_revision = project.as_ref().map(Project::revision).transpose()?;
+        let unit = project
+            .as_ref()
+            .and_then(|p| p.document.units().find(|&id| p.document.is_bay(id)));
+        let bay = if let (Some(p), Some(id)) = (&project, unit) {
+            patchbay::Bay::from_project(p, id, patchbay::Side::Rear).ok_or("missing patchbay")?
+        } else if project.is_some() {
+            return Err("document contains no patchbay".into());
+        } else {
+            patchbay::Bay::reference()
+        };
+        let view = scene::viewport(width, height, scene::DEFAULT_SIDEBAR);
+        let overview = project.is_some();
+        let cam = project.as_ref().map_or_else(
+            || scene::initial_camera(view),
+            |project| studio::fit(project, view),
+        );
+        Ok(Self {
+            cam,
+            inactive_cam: scene::initial_camera(view),
+            sidebar: scene::DEFAULT_SIDEBAR,
+            bay,
+            project,
+            unit,
+            selected: None,
+            selected_port: None,
+            status: if overview {
+                "STUDIO / REAR | CLICK RACK | DRAG PORTS TO PATCH/REPATCH".into()
+            } else {
+                "READ ONLY | 12 PAIRS/PAGE | WHEEL ZOOM | DRAG PAN | R RELOAD GFX".into()
+            },
+            overview,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            saved_revision,
+            save_as,
+            exit_armed: false,
+            cable_drag: None,
+        })
+    }
+
+    pub(super) fn viewport(&mut self, w: i32, h: i32) {
+        self.cam.viewport = scene::viewport(w, h, self.sidebar);
+        self.inactive_cam.viewport = self.cam.viewport;
+    }
+
+    pub(super) fn click(&mut self, point: (i32, i32), w: i32, h: i32) -> bool {
+        self.exit_armed = false;
+        let (x, y) = point;
+        if (24..50).contains(&y) {
+            if x < 23 {
+                self.sidebar = if self.sidebar == scene::COLLAPSED {
+                    scene::DEFAULT_SIDEBAR
+                } else {
+                    scene::COLLAPSED
+                };
+                self.viewport(w, h);
+                return true;
+            }
+            let start = self.sidebar + 3;
+            if self.project.is_some() && (start + 218..start + 294).contains(&x) {
+                self.toggle_overview(w, h);
+                return true;
+            }
+            if x >= start && x < start + 48 {
+                self.set_side(patchbay::Side::Rear);
+                return true;
+            }
+            if !self.bay.reference && x >= start + 50 && x < start + 102 {
+                self.set_side(patchbay::Side::Front);
+                return true;
+            }
+            return false;
+        }
+        if x < self.sidebar && y >= scene::HEADER && y < h - scene::STATUS {
+            if y >= 72 {
+                let index = (y - 72) / 21;
+                if self.overview {
+                    if let Some(camera) = self
+                        .project
+                        .as_ref()
+                        .and_then(|p| studio::focus(p, self.cam.viewport, index as usize))
+                    {
+                        self.cam = camera;
+                        self.status = "RACK / REAR | DRAG PORTS TO PATCH/REPATCH".into();
+                        return true;
+                    }
+                    return false;
+                }
+                let next = self.project.as_ref().and_then(|p| {
+                    p.document
+                        .units()
+                        .filter(|&id| p.document.is_bay(id))
+                        .nth(index as usize)
+                });
+                if let (Some(p), Some(id)) = (self.project.as_ref(), next) {
+                    if let Some(bay) = patchbay::Bay::from_project(p, id, self.bay.side) {
+                        self.bay = bay;
+                        self.unit = Some(id);
+                        self.selected = None;
+                        self.selected_port = None;
+                        self.overview = false;
+                        self.cam = scene::initial_camera(self.cam.viewport);
+                        self.status =
+                            format!("{} / MODE CLICK / PORTS READ ONLY", p.document.name(id));
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if self.overview {
+            if let Some(p) = self.project.as_ref() {
+                if let Some(end) = studio::port_hit(p, self.cam, point, self.bay.side) {
+                    let doc = &p.document;
+                    let socket = doc.socket(&end).expect("visible port belongs to document");
+                    self.status = if let Some(cable_id) = doc.attached(&end) {
+                        format!(
+                            "{} / {} / CABLE #{cable_id} | DRAG TO REPATCH",
+                            doc.alias(end.unit),
+                            socket.label
+                        )
+                    } else {
+                        format!(
+                            "{} / {} / FREE | DRAG TO PATCH",
+                            doc.alias(end.unit),
+                            socket.label
+                        )
+                    };
+                    self.selected_port = Some(end);
+                    return true;
+                }
+                if let Some((id, pair, "MODE")) = studio::bay_hit(p, self.cam, point, self.bay.side)
+                {
+                    self.unit = Some(id);
+                    self.edit_mode(pair);
+                    return true;
+                }
+                if let Some(id) = studio::hit(p, self.cam, point) {
+                    self.selected_port = None;
+                    let name = p.document.name(id).to_owned();
+                    if p.document.is_bay(id) {
+                        if let Some(bay) = patchbay::Bay::from_project(p, id, self.bay.side) {
+                            self.bay = bay;
+                            self.unit = Some(id);
+                            self.switch_view();
+                            self.selected = None;
+                        }
+                    }
+                    self.status = format!(
+                        "{} / {}",
+                        name,
+                        if self.overview {
+                            "RACK / READ ONLY"
+                        } else {
+                            "PATCHBAY / MODE CLICK / PORTS READ ONLY"
+                        }
+                    );
+                    return true;
+                }
+            }
+            return false;
+        }
+        if let Some((number, row)) = self.bay.hit(self.cam, point) {
+            self.selected = Some((number, row));
+            if row == "MODE" && self.project.is_some() {
+                self.edit_mode(number);
+            } else {
+                self.status = format!("{} {} | {} | READ ONLY", row, number, self.bay.title);
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn toggle_overview(&mut self, w: i32, h: i32) {
+        if self.project.is_none() {
+            return;
+        }
+        self.viewport(w, h);
+        self.switch_view();
+    }
+
+    fn switch_view(&mut self) {
+        std::mem::swap(&mut self.cam, &mut self.inactive_cam);
+        self.overview = !self.overview;
+        self.selected = None;
+        self.selected_port = None;
+        self.status = if self.overview {
+            "STUDIO / REAR | CLICK RACK | DRAG PORTS TO PATCH/REPATCH".into()
+        } else {
+            "PATCHBAY / MODE CLICK / PORTS READ ONLY".into()
+        };
+    }
+
+    pub(super) fn set_side(&mut self, side: patchbay::Side) {
+        if self.bay.side == side || self.bay.reference {
+            return;
+        }
+        if let (Some(p), Some(id)) = (&self.project, self.unit) {
+            if let Some(bay) = patchbay::Bay::from_project(p, id, side) {
+                self.bay = bay;
+                self.selected = None;
+                self.selected_port = None;
+                self.status = format!(
+                    "{} / MODE CLICK / DRAG PORTS",
+                    if side == patchbay::Side::Rear {
+                        "REAR"
+                    } else {
+                        "FRONT"
+                    }
+                );
+            }
+        }
+    }
+
+    pub(super) fn refresh_bay(&mut self) {
+        if let (Some(p), Some(id)) = (&self.project, self.unit) {
+            if let Some(bay) = patchbay::Bay::from_project(p, id, self.bay.side) {
+                self.bay = bay;
+            }
+        }
+    }
+
+    pub(super) fn modified(&self) -> bool {
+        match (&self.project, self.saved_revision) {
+            (Some(p), Some(saved)) => p.revision().map_or(true, |revision| revision != saved),
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+}

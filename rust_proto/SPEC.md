@@ -1,6 +1,8 @@
 # Wirebay Graphic Prototype — direction active
 
-Prototype graphique Rust/X11 autonome ; Wirebay 1 est gelé à `5db6c72`.
+Prototype graphique Rust/X11 utilisant le document et les règles de Wirebay 1.
+La refonte porte sur la présentation ; le métier partagé et le format Project
+restent les sources de vérité. `../brief/wirebay_mockup/` fixe la composition.
 Référence esthétique : `../brief/wirebay_mockup/`, non prescription de
 dimensions. Pixel art workstation 1990 : bandeaux francs, cadres à relief
 bitmap discret, titres gras, fond sobre, câbles souples et colorés.
@@ -33,7 +35,9 @@ bitmap discret, titres gras, fond sobre, câbles souples et colorés.
   Top UMC1820 L/R, TAPE L/R, FOCUSRITE OCTOPRE OUT 1–8 ;
   modes TH ×4 puis HN ×8 ; Bottom UMC1820 IN 1–4 et
   MACKIE CR1604 IN 5–12. T12–T01 restent sans données inventées
-  dans la démonstration ; les documents réels restent l'autorité.
+   dans la démonstration ; les documents réels restent l'autorité. Une baie
+   réelle de 24 paires montre ses 24 paires simultanément dans le canvas ;
+   clipping et zoom remplacent toute pagination artificielle.
 - Primitives communes : surface, rectangles, lignes, courbes, glyphes Unicode,
   blits, sprites, 9-slice à bord répétitif et centre indépendant, clipping.
   Composition en `scene.rs`/`patchbay.rs`, rasterisation en
@@ -63,9 +67,10 @@ bitmap discret, titres gras, fond sobre, câbles souples et colorés.
   2–3 px, espacements 1–2 px, zones de clic non rapetissées ; sidebar
   repliable/redimensionnable, viewport agrandi à 800×600. Pas de contrôles
   décoratifs qui suggèrent une action inexistante.
-- Le document Rust existant est référencé en dépendance locale sans modifier
-  Wirebay 1. `--open` charge et valide un projet réel ; patchbays, modes,
-  labels et prises occupées sont rendus depuis le moteur métier, **en
-  lecture seule pour le moment**. Navigation, sélection de cellule, face,
-  pagination, caméra et sidebar sont interactives. Ne pas écrire de données
-  avant d'avoir des transactions, annulation et sauvegarde sûres.
+- Le document Rust existant est référencé en dépendance locale. `--open`
+  charge et valide un projet réel. Le canvas commun doit composer tous les
+  appareils (racks et libres), patchbays complètes, connexions et relations
+  depuis ce document. Front, Rear et Split sont des projections, pas des
+  documents concurrents. Historique transactionnel, sauvegardes répétées
+  atomiques et validation métier couvrent les gestes d'édition ; les
+  opérations non raccordées ne doivent pas apparaître fonctionnelles.

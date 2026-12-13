@@ -15,7 +15,7 @@ pub const X: i32 = 18;
 // Keep the bay frame below the rack's title bar (which ends at world y=39).
 pub const Y: i32 = 80;
 pub const CELL: i32 = 52;
-pub const COUNT: usize = 12;
+pub const COUNT: usize = 24;
 pub const WIDTH: i32 = CELL * COUNT as i32;
 pub const HEIGHT: i32 = 218;
 
@@ -50,7 +50,6 @@ pub struct Pair {
 pub struct Bay {
     pub title: String,
     pub pairs: Vec<Pair>,
-    pub page: usize,
     pub side: Side,
     pub reference: bool,
 }
@@ -71,7 +70,7 @@ impl Bay {
         let mut pairs = Vec::with_capacity(24);
         for number in (1..=24).rev() {
             let i = 24 - number;
-            let (top, bottom, mode) = if i < COUNT {
+            let (top, bottom, mode) = if i < 12 {
                 let top = if i < 2 {
                     label("UMC1820", "MAIN", if i == 0 { "L" } else { "R" }, 0x30616b)
                 } else if i < 4 {
@@ -114,7 +113,6 @@ impl Bay {
         Self {
             title: "PB2 / SAMSON S-PATCH PLUS".into(),
             pairs,
-            page: 0,
             side: Side::Rear,
             reference: true,
         }
@@ -180,30 +178,20 @@ impl Bay {
                 doc.name(unit).to_uppercase()
             ),
             pairs,
-            page: 0,
             side,
             reference: false,
         })
     }
 
-    pub fn pages(&self) -> usize {
-        self.pairs.len().div_ceil(COUNT)
-    }
     pub fn visible(&self) -> &[Pair] {
-        let start = self.page * COUNT;
-        &self.pairs[start.min(self.pairs.len())..(start + COUNT).min(self.pairs.len())]
-    }
-    pub fn select_page(&mut self, next: bool) {
-        if next {
-            self.page = (self.page + 1) % self.pages().max(1);
-        } else {
-            self.page = (self.page + self.pages().max(1) - 1) % self.pages().max(1);
-        }
+        &self.pairs
     }
     pub fn hit(&self, cam: Camera, screen: (i32, i32)) -> Option<(usize, &'static str)> {
         let x = ((screen.0 - cam.viewport.x) as f64 / cam.zoom + cam.x).floor() as i32;
         let y = ((screen.1 - cam.viewport.y) as f64 / cam.zoom + cam.y).floor() as i32;
-        if !(X..X + WIDTH).contains(&x) || !(Y + 26..Y + HEIGHT - 26).contains(&y) {
+        if !(X..X + CELL * self.pairs.len() as i32).contains(&x)
+            || !(Y + 26..Y + HEIGHT - 26).contains(&y)
+        {
             return None;
         }
         let pair = self.visible().get(((x - X) / CELL) as usize)?.number;
@@ -340,10 +328,11 @@ pub fn draw(
     bay: &Bay,
     selected: Option<(usize, &'static str)>,
 ) {
+    let width = CELL * bay.pairs.len() as i32;
     let outer = Rect {
         x: X - 5,
         y: Y - 36,
-        w: WIDTH + 10,
+        w: width + 10,
         h: HEIGHT + 44,
     };
     if !cam.visible(outer) {
@@ -356,7 +345,7 @@ pub fn draw(
         Rect {
             x: X - 2,
             y: Y - 33,
-            w: WIDTH + 4,
+            w: width + 4,
             h: 30,
         },
         0x172f3b,
@@ -367,22 +356,16 @@ pub fn draw(
         (X + 5, Y - 27),
         &bay.title,
         Face::Title,
-        WIDTH - 170,
+        width - 170,
         pal.text,
     );
     let segment = bay.visible();
     if let (Some(first), Some(last)) = (segment.first(), segment.last()) {
-        let page = format!(
-            "{}..{}  {}/{}",
-            first.number,
-            last.number,
-            bay.page + 1,
-            bay.pages()
-        );
+        let page = format!("{}..{}", first.number, last.number);
         p::text(
             f,
             cam,
-            (X + WIDTH - 137, Y - 24),
+            (X + width - 137, Y - 24),
             &page,
             Face::Body,
             133,
@@ -600,8 +583,9 @@ mod tests {
     use super::*;
     #[test]
     fn reference_has_only_the_twelve_known_columns() {
-        let mut bay = Bay::reference();
+        let bay = Bay::reference();
         let first = bay.visible();
+        assert_eq!(first.len(), 24);
         assert_eq!((first[0].number, first[11].number), (24, 13));
         assert_eq!(first[0].top.as_ref().unwrap().channel, "L");
         assert_eq!(first[3].top.as_ref().unwrap().section, "TAPE");
@@ -622,10 +606,10 @@ mod tests {
             (run_end(first, false, 0), run_end(first, false, 4)),
             (4, 12)
         );
-        bay.select_page(true);
         assert!(bay
             .visible()
             .iter()
+            .skip(12)
             .all(|p| p.top.is_none() && p.bottom.is_none() && p.mode.is_none()));
     }
     #[test]

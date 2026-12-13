@@ -74,7 +74,7 @@ pub fn initial_camera(view: Rect) -> Camera {
     Camera {
         x: 0.0,
         y: 0.0,
-        zoom: (f64::from(view.w) / 665.0)
+        zoom: (f64::from(view.w) / (patchbay::WIDTH + 40) as f64)
             .min(f64::from(view.h) / 514.0)
             .min(1.0),
         viewport: view,
@@ -371,7 +371,11 @@ pub fn draw_ui(
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
         } else if overview {
-            "STUDIO / REAR (PATCH)"
+            if bay.side == Side::Rear {
+                "STUDIO / REAR"
+            } else {
+                "STUDIO / FRONT"
+            }
         } else {
             "DOCUMENT / MODES EDIT"
         },
@@ -410,7 +414,7 @@ pub fn draw_ui(
             pal,
         );
     }
-    if !overview {
+    if !overview || project.is_some() {
         button(
             f,
             atlas,
@@ -441,44 +445,6 @@ pub fn draw_ui(
                 pal,
             );
         }
-        let pages = start + if bay.reference { 52 } else { 104 };
-        button(
-            f,
-            atlas,
-            screen,
-            Rect {
-                x: pages,
-                y: 25,
-                w: 20,
-                h: 21,
-            },
-            "<",
-            false,
-            pal,
-        );
-        button(
-            f,
-            atlas,
-            screen,
-            Rect {
-                x: pages + 22,
-                y: 25,
-                w: 20,
-                h: 21,
-            },
-            ">",
-            false,
-            pal,
-        );
-        p::screen_text(
-            f,
-            pages + 49,
-            30,
-            &format!("{}/{}", bay.page + 1, bay.pages()),
-            Face::Body,
-            66,
-            pal.text,
-        );
     }
     f.rect(
         Rect {
@@ -847,7 +813,7 @@ mod tests {
         let b = viewport(800, 600, COLLAPSED);
         assert_eq!(a.y, b.y);
         assert!(b.w > a.w);
-        assert!(initial_camera(a).zoom > 0.95);
+        assert!(initial_camera(a).zoom < 0.55); // All 24 pairs fit in the viewport.
     }
 
     #[test]
