@@ -209,6 +209,8 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         Pan((i32, i32)),
         Sidebar,
         Cable,
+        Rack(u32, (i32, i32)),
+        Unit(UnitId, (i32, i32)),
     }
     let mut drag: Option<Drag> = None;
     let mut dirty = true;
@@ -224,56 +226,84 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         dirty = true;
                     }
                 }
-                Event::ButtonPress(e) => match e.detail {
-                    1 => {
-                        let point = (e.event_x.into(), e.event_y.into());
-                        if point.0 >= state.sidebar - 3
-                            && point.0 <= state.sidebar + 2
-                            && point.1 >= scene::HEADER
-                            && point.1 < frame.height - scene::STATUS
-                            && state.sidebar != scene::COLLAPSED
-                        {
-                            drag = Some(Drag::Sidebar);
-                        } else if let Some(end) = state
-                            .project
-                            .as_ref()
-                            .filter(|_| state.overview)
-                            .and_then(|project| {
-                                studio::port_hit(project, state.cam, point, state.bay.side)
-                            })
-                        {
-                            state.click(point, frame.width, frame.height);
-                            state.cable_drag = Some((end, point));
-                            drag = Some(Drag::Cable);
-                            dirty = true;
-                        } else if state.click(point, frame.width, frame.height) {
-                            dirty = true;
-                        } else if point.0 >= state.cam.viewport.x
-                            && point.1 >= state.cam.viewport.y
-                            && point.1 < frame.height - scene::STATUS
-                        {
-                            drag = Some(Drag::Pan(point));
+                Event::ButtonPress(e) => {
+                    match e.detail {
+                        1 => {
+                            let point = (e.event_x.into(), e.event_y.into());
+                            if point.0 >= state.sidebar - 3
+                                && point.0 <= state.sidebar + 2
+                                && point.1 >= scene::HEADER
+                                && point.1 < frame.height - scene::STATUS
+                                && state.sidebar != scene::COLLAPSED
+                            {
+                                drag = Some(Drag::Sidebar);
+                            } else if let Some(end) =
+                                state.project.as_ref().filter(|_| state.overview).and_then(
+                                    |project| {
+                                        studio::port_hit(project, state.cam, point, state.bay.side)
+                                    },
+                                )
+                            {
+                                state.click(point, frame.width, frame.height);
+                                state.cable_drag = Some((end, point));
+                                drag = Some(Drag::Cable);
+                                dirty = true;
+                            } else if state.overview
+                                && state
+                                    .project
+                                    .as_ref()
+                                    .and_then(|project| {
+                                        studio::bay_hit(project, state.cam, point, state.bay.side)
+                                    })
+                                    .is_some_and(|(_, _, row)| row == "MODE")
+                            {
+                                dirty = state.click(point, frame.width, frame.height);
+                            } else if let Some(id) =
+                                state.project.as_ref().filter(|_| state.overview).and_then(
+                                    |project| studio::rack_header(project, state.cam, point),
+                                )
+                            {
+                                drag = Some(Drag::Rack(id, point));
+                                state.status = "DRAG RACK / ESC CANCEL".into();
+                                dirty = true;
+                            } else if let Some(id) = state
+                                .project
+                                .as_ref()
+                                .filter(|_| state.overview)
+                                .and_then(|project| studio::hit(project, state.cam, point))
+                            {
+                                drag = Some(Drag::Unit(id, point));
+                                state.status = "DRAG MODULE / ESC CANCEL".into();
+                                dirty = true;
+                            } else if state.click(point, frame.width, frame.height) {
+                                dirty = true;
+                            } else if point.0 >= state.cam.viewport.x
+                                && point.1 >= state.cam.viewport.y
+                                && point.1 < frame.height - scene::STATUS
+                            {
+                                drag = Some(Drag::Pan(point));
+                            }
                         }
-                    }
-                    2 if (e.event_x as i32) >= state.cam.viewport.x
-                        && (e.event_y as i32) >= state.cam.viewport.y
-                        && (e.event_y as i32) < frame.height - scene::STATUS =>
-                    {
-                        drag = Some(Drag::Pan((e.event_x.into(), e.event_y.into())))
-                    }
-                    4 | 5
-                        if (e.event_x as i32) >= state.cam.viewport.x
+                        2 if (e.event_x as i32) >= state.cam.viewport.x
                             && (e.event_y as i32) >= state.cam.viewport.y
                             && (e.event_y as i32) < frame.height - scene::STATUS =>
-                    {
-                        state.cam.anchor_zoom(
-                            (e.event_x.into(), e.event_y.into()),
-                            if e.detail == 4 { 1.25 } else { 0.8 },
-                        );
-                        dirty = true;
+                        {
+                            drag = Some(Drag::Pan((e.event_x.into(), e.event_y.into())))
+                        }
+                        4 | 5
+                            if (e.event_x as i32) >= state.cam.viewport.x
+                                && (e.event_y as i32) >= state.cam.viewport.y
+                                && (e.event_y as i32) < frame.height - scene::STATUS =>
+                        {
+                            state.cam.anchor_zoom(
+                                (e.event_x.into(), e.event_y.into()),
+                                if e.detail == 4 { 1.25 } else { 0.8 },
+                            );
+                            dirty = true;
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 Event::ButtonRelease(e) if e.detail == 1 || e.detail == 2 => {
                     if matches!(drag, Some(Drag::Cable)) {
                         if let Some((from, _)) = state.cable_drag.take() {
@@ -295,6 +325,25 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             dirty = true;
                         }
                     }
+                    let point: (i32, i32) = (e.event_x.into(), e.event_y.into());
+                    match drag {
+                        Some(Drag::Rack(_, start)) | Some(Drag::Unit(_, start))
+                            if (point.0 - start.0).abs() + (point.1 - start.1).abs() <= 4 =>
+                        {
+                            if matches!(drag, Some(Drag::Unit(..))) {
+                                dirty |= state.click(point, frame.width, frame.height);
+                            }
+                        }
+                        Some(Drag::Rack(id, start)) => {
+                            state.move_rack(id, start, point);
+                            dirty = true;
+                        }
+                        Some(Drag::Unit(id, start)) => {
+                            state.move_unit(id, start, point);
+                            dirty = true;
+                        }
+                        _ => {}
+                    }
                     drag = None;
                 }
                 Event::MotionNotify(e) => match drag {
@@ -315,6 +364,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             dirty = true;
                         }
                     }
+                    Some(Drag::Rack(..) | Drag::Unit(..)) => {}
                     None => {}
                 },
                 Event::KeyPress(e) => {
@@ -343,6 +393,10 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         }
                         0x73 | 0x53 if e.state.contains(KeyButMask::CONTROL) => {
                             state.save_copy();
+                            dirty = true;
+                        }
+                        0x46 if e.state.contains(KeyButMask::SHIFT) => {
+                            state.toggle_fold();
                             dirty = true;
                         }
                         0x31 => {
@@ -375,6 +429,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         0xff1b if matches!(drag, Some(Drag::Cable)) => {
                             state.cable_drag = None;
                             state.status = "REPATCH CANCELLED / ESC".into();
+                            drag = None;
+                            dirty = true;
+                        }
+                        0xff1b if matches!(drag, Some(Drag::Rack(..) | Drag::Unit(..))) => {
+                            state.status = "MOVE CANCELLED / ESC".into();
                             drag = None;
                             dirty = true;
                         }

@@ -24,6 +24,22 @@ pub(super) enum Edit {
         cable: Cable,
         routes: Vec<(RouteKey, RouteDrawing)>,
     },
+    MoveRack {
+        id: u32,
+        before: [i32; 2],
+        after: [i32; 2],
+    },
+    Arrange {
+        unit: UnitId,
+        before: Vec<(u32, StudioFrame)>,
+        after: Vec<(u32, StudioFrame)>,
+        old_position: [f64; 2],
+        new_position: [f64; 2],
+    },
+    Unfold {
+        unit: UnitId,
+        before: bool,
+    },
 }
 
 pub(super) struct State {
@@ -41,6 +57,7 @@ pub(super) struct State {
     pub(super) redo: Vec<Edit>,
     pub(super) saved_revision: Option<u64>,
     pub(super) save_as: Option<PathBuf>,
+    pub(super) saved_copy: Option<Vec<u8>>,
     pub(super) exit_armed: bool,
     pub(super) cable_drag: Option<(End, (i32, i32))>,
 }
@@ -62,7 +79,7 @@ impl State {
         let bay = if let (Some(p), Some(id)) = (&project, unit) {
             patchbay::Bay::from_project(p, id, patchbay::Side::Rear).ok_or("missing patchbay")?
         } else if project.is_some() {
-            return Err("document contains no patchbay".into());
+            patchbay::Bay::empty()
         } else {
             patchbay::Bay::reference()
         };
@@ -91,6 +108,7 @@ impl State {
             redo: Vec::new(),
             saved_revision,
             save_as,
+            saved_copy: None,
             exit_armed: false,
             cable_drag: None,
         })
@@ -115,7 +133,10 @@ impl State {
                 return true;
             }
             let start = self.sidebar + 3;
-            if self.project.is_some() && (start + 218..start + 294).contains(&x) {
+            if self.project.is_some()
+                && self.unit.is_some()
+                && (start + 218..start + 294).contains(&x)
+            {
                 self.toggle_overview(w, h);
                 return true;
             }
@@ -231,7 +252,7 @@ impl State {
     }
 
     pub(super) fn toggle_overview(&mut self, w: i32, h: i32) {
-        if self.project.is_none() {
+        if self.project.is_none() || self.unit.is_none() {
             return;
         }
         self.viewport(w, h);

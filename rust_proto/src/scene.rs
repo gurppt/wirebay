@@ -398,7 +398,7 @@ pub fn draw_ui(
         pal,
     );
     let start = sidebar + 3;
-    if project.is_some() {
+    if project.is_some() && unit.is_some() {
         button(
             f,
             atlas,
@@ -414,7 +414,7 @@ pub fn draw_ui(
             pal,
         );
     }
-    if !overview || project.is_some() {
+    if !overview || unit.is_some() {
         button(
             f,
             atlas,

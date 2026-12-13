@@ -19,32 +19,51 @@ ergonomique ou recette Atom/eCafé à ce stade.
   La hauteur des baies est contrainte à leur carte ; dessin et pointage
   partagent les mêmes positions de prises.
 - Toutes les connexions physiques **dont les deux extrémités sont visibles
-  sur la face courante** sont dessinées derrière les appareils ; câble
-  sélectionné distingué. Rear et Front montrent la même géométrie de racks
-  avec leurs propres prises. Clic sur cellule de mode dans le canvas ; glisser
-  de prise à prise et débranchement du câble simple sur fond vide utilisent
-  le métier Rust. Historique local borné et copie atomique non écrasante
-  hérités du lot précédent.
+  sur la face courante** sont dessinées derrière les appareils ; les câbles
+  simples entre mêmes appareils sont groupés en relation ×N par défaut.
+  Les assemblages Y/multipaires restent individuels. Sélection d'un câble
+  déploie sa relation ; Maj+F sur une prise sélectionnée bascule le repli de
+  cet appareil (persisté dans `ProjectLayout.unfolded`, annulable). Les couleurs
+  automatiques restent provisoires ; câble sélectionné distingué. Rear et
+  Front montrent la même géométrie de racks avec leurs propres prises.
+  Clic sur cellule de mode dans le canvas ; glisser de prise à prise et
+  débranchement du câble simple sur fond vide utilisent le métier Rust.
+- Glisser l'en-tête d'un rack déplace le rack ; glisser un module le réordonne,
+  le transfère vers un autre rack ou le place sur le canvas libre. Les
+  transformations portent sur `ProjectLayout.frames[].rack` / `rear.position`,
+  préservent IDs et câbles et participent à undo/redo ; les cadres verrouillés
+  ne sont pas modifiables. Historique local borné ; les sauvegardes suivantes
+  mettent à jour atomiquement uniquement la copie créée, si elle n'a pas
+  changé à l'extérieur. Le fichier ouvert reste intact. Déplacement confirmé
+  en Xvfb 800×600 avec copie enregistrée ; réouverture et IDs contrôlés en
+  test sans modifier la fixture.
+- Un projet sans patchbay s'ouvre dans le studio sans créer de baie fictive ;
+  les contrôles de détail sans cible ne sont pas affichés. Les placements
+  libres existants sont composés depuis `ProjectLayout.rear`.
 - Atlas Aseprite utilisateur inchangé. Captures Xvfb 800×600 Rear/Front
-  (`/tmp/opencode/wb-canvas-*-800.png`) et 1024×600 Rear
-  (`/tmp/opencode/wb-integration-1024.png`). `cargo fmt --check`,
-  `cargo check --locked --offline`, Clippy strict, 20 tests et release réussis
-  sur la station de développement après ces changements.
+  (`/tmp/opencode/wb-relations-rack-800.png`) et 1024×600 Rear
+  (`/tmp/opencode/wb-relations-1024.png`), déplacement
+  `/tmp/opencode/wb-move-ui-800.png`. `cargo fmt --check`,
+  `cargo check --locked --offline`, Clippy strict, `cargo test --locked
+  --offline` (24 tests) réussis sur la station de développement. Release
+  réussi avant la dernière suppression d'allocations de préfixes de prises
+  (changement ciblé recompilé en `check` et couvert par les tests).
 
 ## Manques explicites et suite
-- Les cartes génériques restent sommaires ; les prises sont masquées sous
+- Les cartes génériques restent sommaires ; le glisser n'a pas encore d'aperçu
+  fantôme, ni de prévention du chevauchement après dépôt. Prises masquées sous
   le seuil de zoom de travail et les groupes/labels de baie trop petits à
-  800×600. Les couleurs automatiques des câbles, les relations ×N, le repli,
-  les multipaires, les Y et les liens entre faces ne sont pas encore
-  représentés fidèlement. Front n'est pas encore Split.
-- Déplacement/transfert d'appareils et de racks, sélection multiple et
+  800×600. Les couleurs automatiques des câbles, les badges ×N, les
+  multipaires, les Y et les liens entre faces ne sont pas encore représentés
+  fidèlement. Front n'est pas encore Split.
+- Sélection multiple et
   rectangulaire, branchement par plages, menus contextuels, suppression
-  groupée et historique transactionnel complet restent absents. Sauvegardes
-  successives, Nouveau/Ouvrir/Enregistrer, bibliothèque, Matrix, éditeur,
+  groupée et historique transactionnel complet restent absents.
+  Nouveau/Ouvrir/Enregistrer dans le fichier d'origine, bibliothèque, Matrix, éditeur,
   préférences, simulation et inventaire non réintégrés. Ne pas présenter ces
   fonctions comme réalisées.
-- Continuer par composition/gestes sur le canvas, regroupement des câbles,
-  faces/Split, puis extraction minimale de l'historique métier de Wirebay 1
+- Continuer par qualité des cartes/gestes, faces/Split, puis extraction
+  minimale de l'historique métier de Wirebay 1
   dans un commit dédié si nécessaire. Regrouper les recettes sous Xvfb ;
   vérifier à 800×600 et 1024×600. Ne pas bloquer l'intégration sur le zoom
   fractionnaire, mais conserver le défaut comme limite graphique.

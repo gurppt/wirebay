@@ -3,7 +3,7 @@ use paint::{Camera, Frame};
 use std::{collections::VecDeque, error::Error, path::PathBuf, time::Instant};
 use wirebay::{
     document::{
-        project::{Project, RouteDrawing, RouteKey},
+        project::{Project, RouteDrawing, RouteKey, StudioFrame},
         Cable, End, NormalMode,
     },
     instance::UnitId,

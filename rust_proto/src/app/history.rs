@@ -1,6 +1,149 @@
 use super::*;
 
 impl State {
+    pub(super) fn toggle_fold(&mut self) {
+        let Some(unit) = self.selected_port.as_ref().map(|end| end.unit) else {
+            self.status = "SELECT A PORT TO FOLD / UNFOLD ITS RELATIONS".into();
+            return;
+        };
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        let before = project.layout.unfolded.contains(&unit);
+        if before {
+            project.layout.unfolded.remove(&unit);
+        } else {
+            project.layout.unfolded.insert(unit);
+        }
+        let name = project.document.alias(unit).to_owned();
+        self.push_edit(Edit::Unfold { unit, before });
+        self.exit_armed = false;
+        self.status = format!(
+            "MODULE {} RELATIONS {} / CTRL Z UNDO",
+            name,
+            if before { "FOLDED" } else { "UNFOLDED" }
+        );
+    }
+
+    pub(super) fn move_rack(&mut self, id: u32, start: (i32, i32), end: (i32, i32)) {
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        let (a, b) = (
+            studio::world_point(self.cam, start),
+            studio::world_point(self.cam, end),
+        );
+        let Some(frame) = project.layout.frames.get_mut(&id) else {
+            return;
+        };
+        if frame.locked {
+            return;
+        }
+        let Some(rack) = frame.rack.as_mut() else {
+            return;
+        };
+        let before = rack.origin;
+        let limit = i32::MAX / 4;
+        let after = [
+            (before[0] + b.0 - a.0).clamp(-limit, limit),
+            (before[1] + b.1 - a.1).clamp(-limit, limit),
+        ];
+        if before == after {
+            return;
+        }
+        rack.origin = after;
+        self.push_edit(Edit::MoveRack { id, before, after });
+        self.exit_armed = false;
+        self.status = format!("RACK {id} MOVED / UNSAVED | CTRL Z UNDO");
+    }
+
+    pub(super) fn move_unit(&mut self, unit: UnitId, start: (i32, i32), end: (i32, i32)) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let source = project
+            .layout
+            .frames
+            .iter()
+            .find(|(_, frame)| frame.members.contains(&unit))
+            .map(|(&id, frame)| (id, frame));
+        if source.is_some_and(|(_, frame)| frame.locked || frame.rack.is_none()) {
+            self.status = "LOCKED / NON-RACK FRAME: MOVE IN FULL EDITOR".into();
+            return;
+        }
+        let target = studio::rack_at(project, self.cam, end);
+        let Some(rect) = studio::unit_rect(project, unit) else {
+            return;
+        };
+        let (a, b) = (
+            studio::world_point(self.cam, start),
+            studio::world_point(self.cam, end),
+        );
+        let before_id = source.map(|(id, _)| id);
+        let affected: Vec<_> = project
+            .layout
+            .frames
+            .iter()
+            .filter(|(&id, _)| Some(id) == before_id || Some(id) == target)
+            .map(|(&id, frame)| (id, frame.clone()))
+            .collect();
+        let old_position = project
+            .layout
+            .rear
+            .get(&unit)
+            .map(|p| p.position)
+            .unwrap_or([f64::from(rect.x), f64::from(rect.y)]);
+        let insert_before = target.and_then(|id| studio::insert_before(project, id, b));
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        if let Some(id) = before_id {
+            let frame = &mut project.layout.frames.get_mut(&id).unwrap();
+            frame.members.remove(&unit);
+            frame
+                .rack
+                .as_mut()
+                .unwrap()
+                .order
+                .retain(|member| *member != unit);
+        }
+        let mut new_position = old_position;
+        if let Some(id) = target {
+            let frame = &mut project.layout.frames.get_mut(&id).unwrap();
+            frame.members.insert(unit);
+            let order = &mut frame.rack.as_mut().unwrap().order;
+            let index = insert_before
+                .and_then(|before| order.iter().position(|&id| id == before))
+                .unwrap_or(order.len());
+            order.insert(index, unit);
+        } else {
+            let limit = f64::from(i32::MAX) / 4.;
+            new_position = [
+                f64::from(rect.x + b.0 - a.0).clamp(-limit, limit),
+                f64::from(rect.y + b.1 - a.1).clamp(-limit, limit),
+            ];
+            if let Some(placement) = project.layout.rear.get_mut(&unit) {
+                placement.position = new_position;
+            }
+        }
+        let after: Vec<_> = affected
+            .iter()
+            .map(|(id, _)| (*id, project.layout.frames[id].clone()))
+            .collect();
+        if affected == after && old_position == new_position {
+            return;
+        }
+        self.push_edit(Edit::Arrange {
+            unit,
+            before: affected,
+            after,
+            old_position,
+            new_position,
+        });
+        self.exit_armed = false;
+        self.status = "MODULE MOVED / UNSAVED | CTRL Z UNDO".into();
+    }
+
     pub(super) fn edit_mode(&mut self, pair: usize) {
         let (Some(p), Some(unit)) = (self.project.as_mut(), self.unit) else {
             return;
@@ -196,6 +339,66 @@ impl State {
                     Ok(())
                 }
             }
+            Edit::MoveRack { id, before, after } => {
+                let expected = if redo { before } else { after };
+                let next = if redo { after } else { before };
+                match project
+                    .layout
+                    .frames
+                    .get_mut(id)
+                    .and_then(|frame| frame.rack.as_mut())
+                {
+                    Some(rack) if rack.origin == *expected => {
+                        rack.origin = *next;
+                        Ok(())
+                    }
+                    _ => Err("rack changed outside history"),
+                }
+            }
+            Edit::Arrange {
+                unit,
+                before,
+                after,
+                old_position,
+                new_position,
+            } => {
+                let (expected, next, old, new) = if redo {
+                    (before, after, old_position, new_position)
+                } else {
+                    (after, before, new_position, old_position)
+                };
+                let consistent = expected
+                    .iter()
+                    .all(|(id, frame)| project.layout.frames.get(id) == Some(frame))
+                    && project
+                        .layout
+                        .rear
+                        .get(unit)
+                        .is_some_and(|p| p.position == *old);
+                if consistent {
+                    for (id, frame) in next {
+                        project.layout.frames.insert(*id, frame.clone());
+                    }
+                    project.layout.rear.get_mut(unit).unwrap().position = *new;
+                    Ok(())
+                } else {
+                    Err("module placement changed outside history")
+                }
+            }
+            Edit::Unfold { unit, before } => {
+                let expected = if redo { *before } else { !*before };
+                let next = if redo { !*before } else { *before };
+                if project.layout.unfolded.contains(unit) != expected {
+                    Err("relation visibility changed outside history")
+                } else {
+                    if next {
+                        project.layout.unfolded.insert(*unit);
+                    } else {
+                        project.layout.unfolded.remove(unit);
+                    }
+                    Ok(())
+                }
+            }
         };
         if let Err(error) = outcome {
             if redo {
@@ -224,6 +427,9 @@ impl State {
                 self.selected_port = Some(cable.a.clone());
                 format!("CABLE #{id}")
             }
+            Edit::MoveRack { id, .. } => format!("RACK {id}"),
+            Edit::Arrange { unit, .. } => format!("MODULE {}", project.document.alias(*unit)),
+            Edit::Unfold { unit, .. } => format!("RELATIONS {}", project.document.alias(*unit)),
         };
         if redo {
             self.undo.push_back(entry);
@@ -249,12 +455,32 @@ impl State {
             self.status = "NO CHANGES TO SAVE".into();
             return;
         }
-        match project.save(path, false) {
-            Ok(()) => {
-                self.saved_revision = project.revision().ok();
-                self.status = format!("SAVED COPY: {}", path.display());
-                self.exit_armed = false;
+        let replace = self.saved_copy.is_some();
+        if let Some(baseline) = &self.saved_copy {
+            match std::fs::read(path) {
+                Ok(bytes) if &bytes == baseline => {}
+                Ok(_) => {
+                    self.status = "SAVE REFUSED: COPY CHANGED OUTSIDE WIREBAY".into();
+                    return;
+                }
+                Err(error) => {
+                    self.status = format!("SAVE REFUSED: CANNOT CHECK COPY: {error}");
+                    return;
+                }
             }
+        }
+        match project.save(path, replace) {
+            Ok(()) => match std::fs::read(path) {
+                Ok(bytes) => {
+                    self.saved_copy = Some(bytes);
+                    self.saved_revision = project.revision().ok();
+                    self.status = format!("SAVED COPY: {}", path.display());
+                    self.exit_armed = false;
+                }
+                Err(error) => {
+                    self.status = format!("SAVED BUT COPY CANNOT BE READ BACK: {error}");
+                }
+            },
             Err(error) => self.status = format!("SAVE FAILED (SOURCE UNTOUCHED): {error}"),
         }
     }

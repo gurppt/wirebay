@@ -66,6 +66,15 @@ fn label(section: &str, family: &str, channel: &str, tint: Color) -> Label {
 }
 
 impl Bay {
+    pub fn empty() -> Self {
+        Self {
+            title: "NO PATCHBAY".into(),
+            pairs: Vec::new(),
+            side: Side::Rear,
+            reference: false,
+        }
+    }
+
     pub fn reference() -> Self {
         let mut pairs = Vec::with_capacity(24);
         for number in (1..=24).rev() {

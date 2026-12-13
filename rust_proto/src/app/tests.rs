@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn document_without_patchbay_still_opens_in_studio() {
+    let project = Project {
+        document: wirebay::document::Document::empty(),
+        layout: Default::default(),
+        sources: Vec::new(),
+        tests: Vec::new(),
+    };
+    let mut state = State::new(800, 600, Some(project), None).unwrap();
+    assert!(state.overview);
+    assert!(state.bay.pairs.is_empty());
+    state.toggle_overview(800, 600);
+    assert!(state.overview);
+}
+
+#[test]
 fn studio_navigation_opens_real_patchbay_and_returns_to_racks() {
     let project = Project::load(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -86,9 +101,26 @@ fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
     );
     let saved = std::fs::read(&copy).unwrap();
     state.edit_mode(1);
-    state.save_copy(); // Refuses to replace even its own previous copy.
-    assert!(state.status.starts_with("SAVE FAILED"));
-    assert_eq!(std::fs::read(&copy).unwrap(), saved);
+    state.save_copy(); // Replaces only the copy it created, atomically.
+    let updated = std::fs::read(&copy).unwrap();
+    assert_ne!(updated, saved);
+    assert!(!state.modified());
+    assert_eq!(
+        Project::load(&copy).unwrap().document.normal_mode(unit, 1),
+        state
+            .project
+            .as_ref()
+            .unwrap()
+            .document
+            .normal_mode(unit, 1)
+    );
+    state.edit_mode(1);
+    std::fs::write(&copy, [updated.as_slice(), b"\n"].concat()).unwrap();
+    let externally_changed = std::fs::read(&copy).unwrap();
+    state.save_copy();
+    assert!(state.status.starts_with("SAVE REFUSED: COPY CHANGED"));
+    assert_eq!(std::fs::read(&copy).unwrap(), externally_changed);
+    assert!(state.modified());
     assert_eq!(std::fs::read(fixture).unwrap(), original_file);
     std::fs::remove_file(copy).unwrap();
 }
@@ -240,5 +272,128 @@ fn disconnect_on_studio_background_restores_cable_and_routes_on_undo() {
         .document
         .cables
         .contains_key(&id));
+    std::fs::remove_file(copy).unwrap();
+}
+
+#[test]
+fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let project = Project::load(&fixture).unwrap();
+    let mut state = State::new(800, 600, Some(project), None).unwrap();
+    let (rack_id, unit) = state
+        .project
+        .as_ref()
+        .unwrap()
+        .layout
+        .frames
+        .iter()
+        .find_map(|(&id, frame)| frame.rack.as_ref().map(|rack| (id, rack.order[0])))
+        .unwrap();
+    let before = state.project.as_ref().unwrap().layout.frames[&rack_id]
+        .rack
+        .as_ref()
+        .unwrap()
+        .origin;
+    let start = state
+        .cam
+        .point(f64::from(before[0] + 30), f64::from(before[1] + 10));
+    let end = state
+        .cam
+        .point(f64::from(before[0] + 74), f64::from(before[1] + 42));
+    state.move_rack(rack_id, start, end);
+    let moved = state.project.as_ref().unwrap().layout.frames[&rack_id]
+        .rack
+        .as_ref()
+        .unwrap()
+        .origin;
+    assert_ne!(before, moved);
+    state.step_edit(false);
+    assert_eq!(
+        state.project.as_ref().unwrap().layout.frames[&rack_id]
+            .rack
+            .as_ref()
+            .unwrap()
+            .origin,
+        before
+    );
+    state.step_edit(true);
+    assert_eq!(
+        state.project.as_ref().unwrap().layout.frames[&rack_id]
+            .rack
+            .as_ref()
+            .unwrap()
+            .origin,
+        moved
+    );
+    let original_cables = state.project.as_ref().unwrap().document.cables.clone();
+    let row = studio::unit_rect(state.project.as_ref().unwrap(), unit).unwrap();
+    let from = state.cam.point(f64::from(row.x + 30), f64::from(row.y + 5));
+    let to = state.cam.point(2800., 1200.);
+    state.move_unit(unit, from, to);
+    let project = state.project.as_ref().unwrap();
+    assert!(!project.layout.frames[&rack_id].members.contains(&unit));
+    assert_eq!(project.document.cables, original_cables);
+    assert!(studio::unit_rect(project, unit).is_some());
+    state.step_edit(false);
+    assert!(state.project.as_ref().unwrap().layout.frames[&rack_id]
+        .members
+        .contains(&unit));
+    state.step_edit(true);
+    let copy = PathBuf::from(format!(
+        "/tmp/opencode/wb-move-test-{}.wirebay.json",
+        std::process::id()
+    ));
+    assert!(!copy.exists());
+    state.project.as_ref().unwrap().save(&copy, false).unwrap();
+    let loaded = Project::load(&copy).unwrap();
+    assert!(!loaded.layout.frames[&rack_id].members.contains(&unit));
+    assert_eq!(loaded.document.cables, original_cables);
+    std::fs::remove_file(copy).unwrap();
+}
+
+#[test]
+fn fold_state_is_persisted_and_participates_in_undo_redo() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let project = Project::load(&fixture).unwrap();
+    let mut state = State::new(800, 600, Some(project), None).unwrap();
+    let unit = state.unit.unwrap();
+    assert!(!state
+        .project
+        .as_ref()
+        .unwrap()
+        .layout
+        .unfolded
+        .contains(&unit));
+    state.selected_port = Some(End::new(unit, "rear-top-24"));
+    state.toggle_fold();
+    assert!(state
+        .project
+        .as_ref()
+        .unwrap()
+        .layout
+        .unfolded
+        .contains(&unit));
+    state.step_edit(false);
+    assert!(!state
+        .project
+        .as_ref()
+        .unwrap()
+        .layout
+        .unfolded
+        .contains(&unit));
+    state.step_edit(true);
+    let copy = PathBuf::from(format!(
+        "/tmp/opencode/wb-fold-test-{}.wirebay.json",
+        std::process::id()
+    ));
+    assert!(!copy.exists());
+    state.project.as_ref().unwrap().save(&copy, false).unwrap();
+    assert!(Project::load(&copy)
+        .unwrap()
+        .layout
+        .unfolded
+        .contains(&unit));
     std::fs::remove_file(copy).unwrap();
 }
