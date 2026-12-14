@@ -64,6 +64,11 @@ fn fixture_canvas_composes_every_real_unit_and_all_physical_bay_pairs() {
     .unwrap();
     let racks = layout::racks(&project);
     assert_eq!(racks.len(), 6);
+    for (i, rack) in racks.iter().enumerate() {
+        assert!(racks[..i]
+            .iter()
+            .all(|other| !other.rect.intersection(rack.rect).visible()));
+    }
     let mut units: Vec<_> = racks
         .iter()
         .flat_map(|rack| rack.members.iter().map(|(id, _)| *id))
@@ -86,30 +91,36 @@ fn fixture_canvas_composes_every_real_unit_and_all_physical_bay_pairs() {
                 .find(|(member, _)| *member == id)
                 .unwrap()
                 .1;
-            let cam = layout::bay_camera(
-                Camera {
-                    x: 0.0,
-                    y: 0.0,
-                    zoom: 1.0,
-                    viewport: Rect {
-                        x: 0,
-                        y: 0,
-                        w: 2000,
-                        h: 2000,
-                    },
-                },
-                row,
-                bay.pairs.len(),
-            );
-            let corner = cam.point((patchbay::X - 5) as f64, (patchbay::Y - 36) as f64);
-            let end = cam.point(
-                (patchbay::X + patchbay::CELL * bay.pairs.len() as i32 + 5) as f64,
-                (patchbay::Y + patchbay::HEIGHT + 8) as f64,
-            );
-            assert!(corner.0 >= row.x && corner.1 >= row.y);
-            assert!(end.0 <= row.x + row.w && end.1 <= row.y + row.h);
+            assert_eq!(row.h, patchbay::HEIGHT);
+            assert!(row.w >= patchbay::Geometry::width(bay.pairs.len()));
+            let geometry = patchbay::Geometry::in_panel(row, bay.pairs.len());
+            assert!(row.contains(geometry.jack(0, true)));
+            assert!(row.contains(geometry.jack(bay.pairs.len() - 1, false)));
         }
     }
+}
+
+#[test]
+fn dense_modules_use_distinct_rows_with_the_same_card_on_both_faces() {
+    let project = Project::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/wirebay-lab-base.wirebay.json"),
+    )
+    .unwrap();
+    let unit = project.document.find_alias("mackie").unwrap();
+    let row = unit_rect(&project, unit).unwrap();
+    let mut positions = BTreeSet::new();
+    let mut levels = BTreeSet::new();
+    ports(&project.document, unit, row, Side::Rear, |_, point| {
+        assert!(row.contains(point));
+        assert!(positions.insert(point));
+        levels.insert(point.1);
+    });
+    assert!(levels.len() > 2);
+    assert!(row.h > 150);
+    ports(&project.document, unit, row, Side::Front, |_, point| {
+        assert!(row.contains(point))
+    });
 }
 
 #[test]
@@ -246,7 +257,7 @@ fn socket_hit_uses_rear_physical_id_and_document_cables() {
         .unwrap();
     let unit = rack.order[0];
     let row = layout::racks(&project)[0].members[0].1;
-    let mut cam = focus(
+    let cam = focus(
         &project,
         Rect {
             x: 142,
@@ -257,7 +268,7 @@ fn socket_hit_uses_rear_physical_id_and_document_cables() {
         0,
     )
     .unwrap();
-    cam.zoom = 1.5; // Jack hit-testing is enabled at working zoom.
+    assert_eq!(cam.zoom, 1.);
     let mut endpoints = Vec::new();
     ports(&project.document, unit, row, Side::Rear, |socket, point| {
         endpoints.push((socket.id.clone(), point));

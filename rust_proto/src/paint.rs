@@ -10,6 +10,10 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn contains(self, (x, y): (i32, i32)) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
     pub fn intersection(self, other: Self) -> Self {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
@@ -139,10 +143,21 @@ pub struct Camera {
 }
 
 impl Camera {
+    pub fn world(self, point: (i32, i32)) -> (i32, i32) {
+        (
+            (f64::from(point.0 - self.viewport.x) / self.zoom + self.x).floor() as i32,
+            (f64::from(point.1 - self.viewport.y) / self.zoom + self.y).floor() as i32,
+        )
+    }
+
     pub fn point(self, x: f64, y: f64) -> (i32, i32) {
         (
-            self.viewport.x + ((x - self.x) * self.zoom).round() as i32,
-            self.viewport.y + ((y - self.y) * self.zoom).round() as i32,
+            self.viewport
+                .x
+                .saturating_add(((x - self.x) * self.zoom).round() as i32),
+            self.viewport
+                .y
+                .saturating_add(((y - self.y) * self.zoom).round() as i32),
         )
     }
     pub fn rect(self, r: Rect) -> Rect {
@@ -151,8 +166,8 @@ impl Camera {
         Rect {
             x,
             y,
-            w: right - x,
-            h: bottom - y,
+            w: right.saturating_sub(x),
+            h: bottom.saturating_sub(y),
         }
     }
     pub fn visible(self, r: Rect) -> bool {
@@ -186,6 +201,16 @@ pub enum Face {
     Micro,
     Alt,
 }
+impl Face {
+    pub fn font(self) -> &'static crate::font::Font {
+        match self {
+            Self::Title => &crate::font::UNSCII16,
+            Self::Body => &crate::font::COZETTE,
+            Self::Micro => &crate::font::UNSCII8,
+            Self::Alt => &crate::font::UNSCII8_ALT,
+        }
+    }
+}
 pub fn text(
     f: &mut Frame,
     cam: Camera,
@@ -203,13 +228,30 @@ pub fn text(
     if cam.zoom < min_zoom {
         return;
     }
-    let font = match face {
-        Face::Title => &crate::font::UNSCII16,
-        Face::Body => &crate::font::COZETTE,
-        Face::Micro => &crate::font::UNSCII8,
-        Face::Alt => &crate::font::UNSCII8_ALT,
-    };
-    crate::font::draw(f, cam, pos, s, font, max_width, color);
+    crate::font::draw(f, cam, pos, s, face.font(), max_width, color);
+}
+
+pub fn caption(f: &mut Frame, cam: Camera, rect: Rect, s: &str, face: Face, color: Color) {
+    let font = face.font();
+    let width = rect.w - 8;
+    let capacity = (rect.h / font.height).max(0) as usize;
+    if width <= 0 || !cam.visible(rect) {
+        return;
+    }
+    let lines = || font.lines(s, width).take(capacity);
+    let top = rect.y + (rect.h - lines().count() as i32 * font.height) / 2;
+    for (i, line) in lines().enumerate() {
+        let x = rect.x + (rect.w - font.width(line)).max(0) / 2;
+        text(
+            f,
+            cam,
+            (x, top + i as i32 * font.height),
+            line,
+            face,
+            width,
+            color,
+        );
+    }
 }
 pub fn screen_text(f: &mut Frame, x: i32, y: i32, s: &str, face: Face, max: i32, color: Color) {
     text(

@@ -146,8 +146,7 @@ impl State {
         let a = studio::world_point(self.cam, preview.start);
         let end_cam = destination_cam.unwrap_or(self.cam);
         let b = studio::world_point(end_cam, end);
-        let translate = |x: i32, from: i32, to: i32| {
-            let limit = i32::MAX / 4;
+        let translate = |x: i32, from: i32, to: i32, limit: i32| {
             x.saturating_add(to.saturating_sub(from))
                 .clamp(-limit, limit)
         };
@@ -158,9 +157,12 @@ impl State {
             Moving::Rack(id) => {
                 let frame = &project.layout.frames[&id];
                 let before = frame.rack.as_ref().unwrap().origin;
+                let delta =
+                    |a, b| ((f64::from(b) - f64::from(a)) / studio::PLACEMENT_SCALE).round() as i32;
+                let limit = i32::MAX / 4;
                 let after = [
-                    translate(before[0], a.0, b.0),
-                    translate(before[1], a.1, b.1),
+                    translate(before[0], 0, delta(a.0, b.0), limit),
+                    translate(before[1], 0, delta(a.1, b.1), limit),
                 ];
                 preview.conflict |= frame.locked;
                 Edit::MoveRack { id, before, after }
@@ -173,8 +175,8 @@ impl State {
                         (
                             id,
                             Rect {
-                                x: translate(rect.x, a.0, b.0),
-                                y: translate(rect.y, a.1, b.1),
+                                x: translate(rect.x, a.0, b.0, i32::MAX / 2),
+                                y: translate(rect.y, a.1, b.1, i32::MAX / 2),
                                 ..rect
                             },
                         )
@@ -304,7 +306,7 @@ fn arrange(project: &Project, preview: &Preview, at: (i32, i32)) -> Option<Edit>
         .map(|&(id, rect)| {
             let old = project.layout.rear.get(&id)?.position;
             let new = if preview.destination.is_none() {
-                [f64::from(rect.x), f64::from(rect.y)]
+                [rect.x, rect.y].map(|value| f64::from(value) / studio::PLACEMENT_SCALE)
             } else {
                 old
             };

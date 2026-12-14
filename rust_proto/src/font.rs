@@ -35,6 +35,46 @@ pub static COZETTE: Font = Font {
 };
 
 impl Font {
+    pub fn width(&'static self, text: &str) -> i32 {
+        text.chars()
+            .filter_map(|ch| self.find(ch).1)
+            .map(|glyph| i32::from(glyph[4]))
+            .sum()
+    }
+
+    /// Word wrapping in native pixels; split a single long word at a glyph boundary.
+    pub fn lines<'a>(
+        &'static self,
+        mut text: &'a str,
+        width: i32,
+    ) -> impl Iterator<Item = &'a str> {
+        std::iter::from_fn(move || {
+            text = text.trim_start();
+            if text.is_empty() {
+                return None;
+            }
+            let mut used = 0;
+            let mut word_break = None;
+            for (index, ch) in text.char_indices() {
+                if ch.is_whitespace() {
+                    word_break = Some(index);
+                }
+                used += self.find(ch).1.map_or(0, |glyph| i32::from(glyph[4]));
+                if used > width {
+                    let end = word_break.filter(|&end| end > 0).unwrap_or(if index == 0 {
+                        ch.len_utf8()
+                    } else {
+                        index
+                    });
+                    let (line, rest) = text.split_at(end);
+                    text = rest;
+                    return Some(line.trim_end());
+                }
+            }
+            Some(std::mem::take(&mut text).trim_end())
+        })
+    }
+
     fn glyph(&self, ch: char) -> Option<&'static [u8]> {
         let code = ch as u32;
         let (mut lo, mut hi) = (0, self.data.len() / RECORD);

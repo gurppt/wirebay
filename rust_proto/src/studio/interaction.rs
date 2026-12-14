@@ -84,33 +84,18 @@ pub fn select_units(
 }
 
 pub fn port_hit(project: &Project, cam: Camera, point: (i32, i32), side: Side) -> Option<End> {
-    if cam.zoom < 0.75
-        || point.0 < cam.viewport.x
-        || point.0 >= cam.viewport.x + cam.viewport.w
-        || point.1 < cam.viewport.y
-        || point.1 >= cam.viewport.y + cam.viewport.h
-    {
+    if cam.zoom < 0.65 {
         return None;
     }
-    let unit = hit(project, cam, point)?;
-    for (id, row) in layout::racks(project)
-        .into_iter()
-        .flat_map(|rack| rack.members)
-        .chain(layout::free(project))
-    {
-        if id != unit {
-            continue;
+    let (unit, row) = unit_at(project, cam, point)?;
+    let mut found = None;
+    ports(&project.document, unit, row, side, |socket, (x, y)| {
+        let (sx, sy) = cam.point(x as f64, y as f64);
+        if (point.0 - sx).abs() <= 7 && (point.1 - sy).abs() <= 7 {
+            found = Some(End::new(unit, &socket.id));
         }
-        let mut found = None;
-        ports(&project.document, unit, row, side, |socket, (x, y)| {
-            let (sx, sy) = cam.point(x as f64, y as f64);
-            if (point.0 - sx).abs() <= 7 && (point.1 - sy).abs() <= 7 {
-                found = Some(End::new(unit, socket.id.clone()));
-            }
-        });
-        return found;
-    }
-    None
+    });
+    found
 }
 
 pub fn bay_hit(
@@ -119,19 +104,13 @@ pub fn bay_hit(
     point: (i32, i32),
     side: Side,
 ) -> Option<(UnitId, usize, &'static str)> {
-    let id = hit(project, cam, point)?;
-    if !project.document.is_bay(id) {
+    let (id, row) = unit_at(project, cam, point)?;
+    let count = project.document.patch_pairs(id);
+    if count == 0 {
         return None;
     }
-    let row = layout::racks(project)
-        .into_iter()
-        .flat_map(|rack| rack.members)
-        .chain(layout::free(project))
-        .find(|(unit, _)| *unit == id)?
-        .1;
-    let bay = patchbay::Bay::from_project(project, id, side)?;
-    let (pair, kind) = bay.hit(layout::bay_camera(cam, row, bay.pairs.len()), point)?;
-    Some((id, pair, kind))
+    let (slot, kind) = patchbay::hit_cell(patchbay::Geometry::in_panel(row, count), cam, point)?;
+    Some((id, patchbay::number(side, slot, count), kind))
 }
 
 pub fn empty_canvas(project: &Project, cam: Camera, point: (i32, i32)) -> bool {
@@ -152,39 +131,19 @@ pub fn empty_canvas(project: &Project, cam: Camera, point: (i32, i32)) -> bool {
 }
 
 pub fn fit(project: &Project, viewport: Rect) -> Camera {
-    let mut bounds: Option<Rect> = None;
-    for r in layout::racks(project)
-        .iter()
+    let (x, y, right, bottom) = layout::racks(project)
+        .into_iter()
         .map(|rack| rack.rect)
-        .chain(layout::free(project).iter().map(|(_, rect)| *rect))
-    {
-        bounds = Some(if let Some(old) = bounds {
-            let x = old.x.min(r.x);
-            let y = old.y.min(r.y);
-            let right = (old.x + old.w).max(r.x + r.w);
-            let bottom = (old.y + old.h).max(r.y + r.h);
-            Rect {
-                x,
-                y,
-                w: right - x,
-                h: bottom - y,
-            }
-        } else {
-            r
-        });
-    }
-    let b = bounds.unwrap_or(Rect {
-        x: 0,
-        y: 0,
-        w: 720,
-        h: 500,
-    });
-    let zoom = (viewport.w as f64 / (b.w + 30) as f64)
-        .min(viewport.h as f64 / (b.h + 30) as f64)
+        .chain(layout::free(project).into_iter().map(|(_, rect)| rect))
+        .map(|r| (r.x, r.y, r.x + r.w, r.y + r.h))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .unwrap_or((0, 0, 720, 500));
+    let zoom = (f64::from(viewport.w) / (f64::from(right) - f64::from(x) + 30.))
+        .min(f64::from(viewport.h) / (f64::from(bottom) - f64::from(y) + 30.))
         .min(1.0);
     Camera {
-        x: (b.x - 15) as f64,
-        y: (b.y - 15) as f64,
+        x: f64::from(x) - 15.,
+        y: f64::from(y) - 15.,
         zoom,
         viewport,
     }
@@ -192,32 +151,36 @@ pub fn fit(project: &Project, viewport: Rect) -> Camera {
 
 pub fn focus(project: &Project, viewport: Rect, index: usize) -> Option<Camera> {
     let rect = layout::racks(project).get(index)?.rect;
-    let zoom = (viewport.w as f64 / (rect.w + 30) as f64)
-        .min(viewport.h as f64 / (rect.h + 30) as f64)
-        .min(1.0);
     Some(Camera {
         x: (rect.x - 15) as f64,
         y: (rect.y - 15) as f64,
-        zoom,
+        zoom: 1.0,
         viewport,
     })
 }
 
 pub fn hit(project: &Project, cam: Camera, point: (i32, i32)) -> Option<UnitId> {
-    if point.0 < cam.viewport.x
-        || point.0 >= cam.viewport.x + cam.viewport.w
-        || point.1 < cam.viewport.y
-        || point.1 >= cam.viewport.y + cam.viewport.h
-    {
+    unit_at(project, cam, point).map(|(id, _)| id)
+}
+
+fn unit_at(project: &Project, cam: Camera, point: (i32, i32)) -> Option<(UnitId, Rect)> {
+    if !in_view(cam, point) {
         return None;
     }
-    let world = layout::world_point(cam, point);
-    layout::racks(project)
+    let world = cam.world(point);
+    layout::free(project)
         .into_iter()
-        .flat_map(|rack| rack.members)
-        .chain(layout::free(project))
-        .find(|(_, rect)| layout::contains(*rect, world))
-        .map(|(id, _)| id)
+        .rev()
+        .find(|(_, row)| row.contains(world))
+        .or_else(|| {
+            let rack = layout::racks(project)
+                .into_iter()
+                .rev()
+                .find(|rack| rack.rect.contains(world))?;
+            rack.members
+                .into_iter()
+                .find(|(_, row)| row.contains(world))
+        })
 }
 
 pub fn rack_header(project: &Project, cam: Camera, point: (i32, i32)) -> Option<u32> {

@@ -236,7 +236,7 @@ fn disconnect_on_studio_background_restores_cable_and_routes_on_undo() {
     assert!(studio::empty_canvas(
         state.project.as_ref().unwrap(),
         state.cam,
-        (state.cam.viewport.x + 3, state.cam.viewport.y + 3)
+        (state.cam.viewport.x + 1, state.cam.viewport.y + 1)
     ));
     state.disconnect(from.clone());
     assert!(state
@@ -329,7 +329,7 @@ fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
         .unwrap()
         .origin;
     state.cam.x = -150.;
-    state.cam.y = -150.;
+    state.cam.y = -700.;
     state.cam.zoom = 0.18;
     let start = state
         .cam
@@ -382,7 +382,7 @@ fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
     let original_cables = state.project.as_ref().unwrap().document.cables.clone();
     let row = studio::unit_rect(state.project.as_ref().unwrap(), unit).unwrap();
     let from = state.cam.point(f64::from(row.x + 30), f64::from(row.y + 5));
-    let to = state.cam.point(2800., -50.);
+    let to = state.cam.point(2200., -570.);
     state.move_unit(unit, from, to);
     let project = state.project.as_ref().unwrap();
     assert!(!project.layout.frames[&rack_id].members.contains(&unit));
@@ -426,7 +426,7 @@ fn group_drop_previews_an_ordered_insertion_and_undoes_in_one_step() {
         .rack
         .as_mut()
         .unwrap()
-        .origin = [1000, -1800];
+        .origin = [1000, -900];
     let original_source = rack(&project, 1);
     let original_target = rack(&project, 2);
     let moved = &original_source[..2];
@@ -439,7 +439,7 @@ fn group_drop_previews_an_ordered_insertion_and_undoes_in_one_step() {
     let start = state
         .cam
         .point(f64::from(row.x + 10), f64::from(row.y + 10));
-    let target = state.cam.point(1120., -1780.);
+    let target = state.cam.point(2120., -1780.);
     state.selected_units.extend(moved.iter().copied());
     state.begin_preview(placement::Moving::Module(moved[0]), start);
     state.preview_move((target.0 + 2, target.1 + 3));

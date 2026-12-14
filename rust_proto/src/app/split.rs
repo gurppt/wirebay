@@ -184,8 +184,8 @@ impl State {
             saved.filter(|camera| !camera.auto_fit).map_or_else(
                 || studio::fit(project, viewport),
                 |camera| Camera {
-                    x: camera.origin[0],
-                    y: camera.origin[1],
+                    x: camera.origin[0] * studio::PLACEMENT_SCALE,
+                    y: camera.origin[1] * studio::PLACEMENT_SCALE,
                     zoom: camera.zoom,
                     viewport,
                 },

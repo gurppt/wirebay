@@ -1,23 +1,16 @@
 //! Patchbay view: each logical column is exactly one physical pair.
 //! Labels come from the shared document when present; the reference page
 //! contains only the twelve columns supplied by the user.
-use crate::{
-    atlas::Atlas,
-    paint::{self as p, Camera, Color, Face, Frame, Rect},
-    scene::Palette,
-};
+use crate::paint::{Camera, Color};
 use wirebay::{
     document::{project::Project, End, NormalMode},
     instance::UnitId,
 };
 
-pub const X: i32 = 18;
-// Keep the bay frame below the rack's title bar (which ends at world y=39).
-pub const Y: i32 = 80;
-pub const CELL: i32 = 52;
-pub const COUNT: usize = 24;
-pub const WIDTH: i32 = CELL * COUNT as i32;
-pub const HEIGHT: i32 = 218;
+mod geometry;
+pub use geometry::{Geometry, HEIGHT};
+mod render;
+pub use render::draw;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
@@ -204,66 +197,58 @@ impl Bay {
         &self.pairs
     }
     pub fn hit(&self, cam: Camera, screen: (i32, i32)) -> Option<(usize, &'static str)> {
-        let x = ((screen.0 - cam.viewport.x) as f64 / cam.zoom + cam.x).floor() as i32;
-        let y = ((screen.1 - cam.viewport.y) as f64 / cam.zoom + cam.y).floor() as i32;
-        if !(X..X + CELL * self.pairs.len() as i32).contains(&x)
-            || !(Y + 26..Y + HEIGHT - 26).contains(&y)
-        {
-            return None;
-        }
-        let pair = self.visible().get(((x - X) / CELL) as usize)?.number;
-        let row = if y < Y + 26 + 70 {
-            "TOP"
-        } else if y < Y + 26 + 96 {
-            "MODE"
-        } else {
-            "BOTTOM"
-        };
-        Some((pair, row))
+        let (slot, row) = hit_cell(Geometry::detail(self.pairs.len()), cam, screen)?;
+        Some((self.pairs[slot].number, row))
     }
 }
 
-fn lighter(color: Color) -> Color {
-    let c = |shift: u32| ((color >> shift & 255) + 32).min(255) << shift;
-    c(16) | c(8) | c(0)
-}
-fn legible_ink(background: Color, light: Color) -> Color {
-    let brightness =
-        ((background >> 16 & 255) * 3 + (background >> 8 & 255) * 6 + (background & 255)) / 10;
-    if brightness > 123 {
-        0x152934
-    } else {
-        light
-    }
-}
-
-fn captions(
-    f: &mut Frame,
+pub fn hit_cell(
+    geometry: Geometry,
     cam: Camera,
-    r: Rect,
-    pal: &Palette,
-    text: &str,
-    face: Face,
-    color: Color,
-) {
-    let width = match face {
-        Face::Title | Face::Micro | Face::Alt => 8,
-        Face::Body => 6,
+    point: (i32, i32),
+) -> Option<(usize, &'static str)> {
+    let (x, y) = cam.world(point);
+    if !cam.viewport.contains(point) {
+        return None;
+    }
+    let slot = geometry.slot(x)?;
+    [
+        ("TOP", geometry.row(slot, true)),
+        ("MODE", geometry.mode(slot)),
+        ("BOTTOM", geometry.row(slot, false)),
+    ]
+    .into_iter()
+    .find(|&(_, rect)| rect.contains((x, y)))
+    .map(|(row, _)| (slot, row))
+}
+
+pub fn slot(side: Side, number: usize, count: usize) -> usize {
+    match side {
+        Side::Rear => count - number,
+        Side::Front => number - 1,
+    }
+}
+
+pub fn number(side: Side, slot: usize, count: usize) -> usize {
+    match side {
+        Side::Rear => count - slot,
+        Side::Front => slot + 1,
+    }
+}
+
+pub fn socket(id: &str, side: Side, count: usize) -> Option<(usize, bool)> {
+    let face = id.strip_prefix(match side {
+        Side::Rear => "rear-",
+        Side::Front => "front-",
+    })?;
+    let (row, number) = face.split_once('-')?;
+    let top = match row {
+        "top" => true,
+        "bottom" => false,
+        _ => return None,
     };
-    let size = text.chars().count() as i32 * width;
-    p::text(
-        f,
-        cam,
-        (
-            r.x + (r.w - size).max(0) / 2,
-            r.y + (r.h - if matches!(face, Face::Title) { 16 } else { 13 }) / 2,
-        ),
-        text,
-        face,
-        r.w - 4,
-        color,
-    );
-    let _ = pal;
+    let number = number.parse().ok()?;
+    (1..=count).contains(&number).then_some((number, top))
 }
 
 fn row_label(pair: &Pair, top: bool) -> Option<&Label> {
@@ -293,311 +278,10 @@ fn run_end(labels: &[Pair], top: bool, start: usize) -> usize {
     }
     end
 }
-fn groups(f: &mut Frame, cam: Camera, labels: &[Pair], top: bool, y: i32, pal: &Palette) {
-    let mut i = 0;
-    while i < labels.len() {
-        let Some(label) = row_label(&labels[i], top) else {
-            i += 1;
-            continue;
-        };
-        let end = run_end(labels, top, i);
-        let area = Rect {
-            x: X + i as i32 * CELL,
-            y,
-            w: (end - i) as i32 * CELL,
-            h: 26,
-        };
-        p::rect_world(f, cam, area, label.tint);
-        p::rect_world(
-            f,
-            cam,
-            Rect {
-                x: area.x,
-                y,
-                w: area.w,
-                h: 1,
-            },
-            lighter(label.tint),
-        );
-        let name = if (label.section.chars().count() as i32 * 6) <= area.w - 5 {
-            &label.section
-        } else {
-            &label.alias
-        };
-        captions(
-            f,
-            cam,
-            area,
-            pal,
-            name,
-            Face::Body,
-            legible_ink(label.tint, pal.text),
-        );
-        i = end;
-    }
-}
-
-pub fn draw(
-    f: &mut Frame,
-    cam: Camera,
-    pal: &Palette,
-    atlas: &Atlas,
-    bay: &Bay,
-    selected: Option<(usize, &'static str)>,
-) {
-    let width = CELL * bay.pairs.len() as i32;
-    let outer = Rect {
-        x: X - 5,
-        y: Y - 36,
-        w: width + 10,
-        h: HEIGHT + 44,
-    };
-    if !cam.visible(outer) {
-        return;
-    }
-    atlas.frame(f, cam, "frame.window", outer, Some(0x1b3540));
-    p::rect_world(
-        f,
-        cam,
-        Rect {
-            x: X - 2,
-            y: Y - 33,
-            w: width + 4,
-            h: 30,
-        },
-        0x172f3b,
-    );
-    p::text(
-        f,
-        cam,
-        (X + 5, Y - 27),
-        &bay.title,
-        Face::Title,
-        width - 170,
-        pal.text,
-    );
-    let segment = bay.visible();
-    if let (Some(first), Some(last)) = (segment.first(), segment.last()) {
-        let page = format!("{}..{}", first.number, last.number);
-        p::text(
-            f,
-            cam,
-            (X + width - 137, Y - 24),
-            &page,
-            Face::Body,
-            133,
-            pal.muted,
-        );
-    }
-    groups(f, cam, segment, true, Y, pal);
-    groups(f, cam, segment, false, Y + HEIGHT - 26, pal);
-    for (index, pair) in segment.iter().enumerate() {
-        let x = X + index as i32 * CELL;
-        let top = pair.top.as_ref();
-        let bottom = pair.bottom.as_ref();
-        let top_color = top.map_or(0x25424b, |info| info.tint);
-        let bottom_color = bottom.map_or(0x25424b, |info| info.tint);
-        for (row_y, tint) in [(Y + 26, top_color), (Y + 122, bottom_color)] {
-            p::rect_world(
-                f,
-                cam,
-                Rect {
-                    x,
-                    y: row_y,
-                    w: CELL,
-                    h: 70,
-                },
-                0x1d343f,
-            );
-            p::rect_world(
-                f,
-                cam,
-                Rect {
-                    x,
-                    y: row_y,
-                    w: 2,
-                    h: 70,
-                },
-                tint,
-            );
-            p::rect_world(
-                f,
-                cam,
-                Rect {
-                    x: x + CELL - 1,
-                    y: row_y,
-                    w: 1,
-                    h: 70,
-                },
-                0x42606a,
-            );
-        }
-        let mode_tint = match pair.mode {
-            Some(NormalMode::Thru) => 0x83a6ca,
-            Some(NormalMode::HalfNormal) => 0x4ab7ad,
-            Some(_) => 0xba9e78,
-            None => 0x344c53,
-        };
-        p::rect_world(
-            f,
-            cam,
-            Rect {
-                x,
-                y: Y + 96,
-                w: CELL - 1,
-                h: 26,
-            },
-            mode_tint,
-        );
-        if let Some(mode) = pair.mode {
-            let abbreviation = if mode == NormalMode::Thru {
-                "TH"
-            } else {
-                mode.abbreviation()
-            };
-            captions(
-                f,
-                cam,
-                Rect {
-                    x,
-                    y: Y + 96,
-                    w: CELL,
-                    h: 26,
-                },
-                pal,
-                abbreviation,
-                Face::Body,
-                0x102632,
-            );
-        } else {
-            captions(
-                f,
-                cam,
-                Rect {
-                    x,
-                    y: Y + 96,
-                    w: CELL,
-                    h: 26,
-                },
-                pal,
-                "?",
-                Face::Body,
-                pal.muted,
-            );
-        }
-        if let Some(closed) = pair.continuity {
-            p::rect_world(
-                f,
-                cam,
-                Rect {
-                    x: x + CELL - 6,
-                    y: Y + 107,
-                    w: 3,
-                    h: 4,
-                },
-                if closed { pal.accent } else { pal.muted },
-            );
-        }
-        for (is_top, info, occupied) in [
-            (true, top, pair.top_occupied),
-            (false, bottom, pair.bottom_occupied),
-        ] {
-            let base = Y + if is_top { 26 } else { 122 };
-            let number = format!("{}{}", if is_top { "T" } else { "B" }, pair.number);
-            captions(
-                f,
-                cam,
-                Rect {
-                    x,
-                    y: base + 4,
-                    w: CELL,
-                    h: 15,
-                },
-                pal,
-                &number,
-                Face::Body,
-                pal.muted,
-            );
-            let socket_x = x + CELL / 2;
-            atlas.sprite_at_pivot(f, cam, "port.trs", socket_x, base + 35);
-            if occupied {
-                p::rect_world(
-                    f,
-                    cam,
-                    Rect {
-                        x: socket_x + 6,
-                        y: base + 28,
-                        w: 3,
-                        h: 3,
-                    },
-                    pal.accent,
-                );
-            }
-            let name = info.map_or("—", |label| label.channel.as_str());
-            captions(
-                f,
-                cam,
-                Rect {
-                    x,
-                    y: base + 49,
-                    w: CELL,
-                    h: 15,
-                },
-                pal,
-                name,
-                Face::Body,
-                pal.text,
-            );
-        }
-        if let Some((number, row)) = selected {
-            if pair.number == number {
-                let y = Y + match row {
-                    "TOP" => 26,
-                    "MODE" => 96,
-                    _ => 122,
-                };
-                let area = Rect {
-                    x,
-                    y,
-                    w: CELL,
-                    h: if row == "MODE" { 26 } else { 70 },
-                };
-                for edge in [
-                    Rect {
-                        x: area.x,
-                        y: area.y,
-                        w: area.w,
-                        h: 2,
-                    },
-                    Rect {
-                        x: area.x,
-                        y: area.y + area.h - 2,
-                        w: area.w,
-                        h: 2,
-                    },
-                    Rect {
-                        x: area.x,
-                        y: area.y,
-                        w: 2,
-                        h: area.h,
-                    },
-                    Rect {
-                        x: area.x + area.w - 2,
-                        y: area.y,
-                        w: 2,
-                        h: area.h,
-                    },
-                ] {
-                    p::rect_world(f, cam, edge, pal.accent);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::Rect;
     #[test]
     fn reference_has_only_the_twelve_known_columns() {
         let bay = Bay::reference();
@@ -674,12 +358,12 @@ mod tests {
                 h: 531,
             },
         };
+        let geometry = Geometry::detail(24);
+        let mode = cam.rect(geometry.mode(0));
+        let (x, y) = geometry.jack(11, true);
+        assert_eq!(bay.hit(cam, (mode.x + 10, mode.y + 10)), Some((24, "MODE")));
         assert_eq!(
-            bay.hit(cam, (142 + X + 26, 49 + Y + 96 + 13)),
-            Some((24, "MODE"))
-        );
-        assert_eq!(
-            bay.hit(cam, (142 + X + 11 * CELL + 26, 49 + Y + 35)),
+            bay.hit(cam, cam.point(x.into(), y.into())),
             Some((13, "TOP"))
         );
     }

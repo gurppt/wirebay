@@ -83,9 +83,7 @@ pub fn initial_camera(view: Rect) -> Camera {
     Camera {
         x: 0.0,
         y: 0.0,
-        zoom: (f64::from(view.w) / (patchbay::WIDTH + 40) as f64)
-            .min(f64::from(view.h) / 514.0)
-            .min(1.0),
+        zoom: 1.0,
         viewport: view,
     }
 }
@@ -174,16 +172,13 @@ pub fn draw_world(
             p::rect_world(f, cam, Rect { x, y, w: 1, h: 1 }, pal.grid);
         }
     }
+    let bay_geometry = patchbay::Geometry::detail(bay.pairs.len());
+    let bay_bottom = bay_geometry.panel.y + bay_geometry.panel.h;
     let rack = Rect {
         x: 8,
         y: 8,
-        w: 646,
-        // Document rack ends six logical pixels below the patchbay frame.
-        h: if bay.reference {
-            499
-        } else {
-            patchbay::Y + patchbay::HEIGHT + 6
-        },
+        w: (bay_geometry.panel.w + 16).max(646),
+        h: bay_bottom + if bay.reference { 194 } else { 6 } - 8,
     };
     atlas.frame(f, cam, "frame.window", rack, Some(0x102632));
     world_title(
@@ -192,7 +187,7 @@ pub fn draw_world(
         Rect {
             x: 12,
             y: 12,
-            w: 638,
+            w: rack.w - 8,
             h: 27,
         },
         if bay.reference {
@@ -202,8 +197,13 @@ pub fn draw_world(
         },
         pal,
     );
-    patchbay::draw(f, cam, pal, atlas, bay, selected);
+    patchbay::draw(f, cam, pal, atlas, bay_geometry, bay, selected);
     if bay.reference {
+        // Keep the specimens below the full-height bay without changing their scale.
+        let cam = Camera {
+            y: cam.y - f64::from(bay_bottom + 16 - 328),
+            ..cam
+        };
         module(
             f,
             cam,
@@ -587,7 +587,7 @@ pub fn draw_ui(
                 f,
                 7,
                 118,
-                "P0 / GRAPHIC",
+                "NATIVE PREVIEW",
                 Face::Body,
                 sidebar - 12,
                 pal.muted,
@@ -861,15 +861,23 @@ mod tests {
         let b = viewport(800, 600, COLLAPSED);
         assert_eq!(a.y, b.y);
         assert!(b.w > a.w);
-        assert!(initial_camera(a).zoom < 0.55); // All 24 pairs fit in the viewport.
+        assert_eq!(initial_camera(a).zoom, 1.0);
+        assert_eq!(initial_camera(b).zoom, 1.0);
     }
 
     #[test]
-    fn patchbay_fits_below_rack_header_and_inside_rack() {
-        let bay_frame_top = patchbay::Y - 36;
-        let bay_frame_bottom = bay_frame_top + patchbay::HEIGHT + 44;
-        assert!(bay_frame_top >= 12 + 27 + 4);
-        assert_eq!(bay_frame_bottom + 6, 8 + patchbay::Y + patchbay::HEIGHT + 6);
-        assert!(bay_frame_bottom + 16 <= 8 + 499);
+    fn reference_shows_known_columns_at_native_scale_below_the_rack_header() {
+        let bay = patchbay::Geometry::detail(24);
+        let view = viewport(800, 600, DEFAULT_SIDEBAR);
+        let cam = initial_camera(view);
+        assert!(bay.panel.y >= 12 + 27 + 4);
+        assert!(view.contains(cam.point(
+            f64::from(bay.jack(11, true).0),
+            f64::from(bay.jack(11, true).1)
+        )));
+        assert!(!view.contains(cam.point(
+            f64::from(bay.jack(23, true).0),
+            f64::from(bay.jack(23, true).1)
+        )));
     }
 }

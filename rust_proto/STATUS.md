@@ -17,8 +17,13 @@ ergonomique ou recette Atom/eCafé à ce stade.
   patchbays réelles ont toutes leurs paires simultanément, dont 24 sur
   Samson ; mêmes labels, groupes contigus, modes et numéros physiques que la
   vue détaillée. Aucune donnée inventée pour la page inconnue de la référence.
-  La hauteur des baies est contrainte à leur carte ; dessin et pointage
-  partagent les mêmes positions de prises.
+  Composition à 1× sans réduction locale : cellules de paire de 52 px,
+  groupes et désignations sur jusqu'à trois lignes Cozette 6×13, titres
+  Unscii-16. Les cartes des appareils suivent leur nombre de rangées de
+  prises et la hauteur U déclarée ; dessin, pointage et câbles partagent les
+  positions de prises. La projection espace les placements historiques
+  d'un facteur deux et reconvertit au dépôt, sans migration du fichier.
+  Le clic dans la liste des racks cadre à 100 % ; `1` cadre l'ensemble.
 - Toutes les connexions physiques **dont les deux extrémités sont visibles
   sur la face courante** sont dessinées derrière les appareils ; les câbles
   simples entre mêmes appareils sont groupés en relation ×N par défaut.
@@ -68,13 +73,15 @@ ergonomique ou recette Atom/eCafé à ce stade.
   (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
   (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (30 tests), vérifications Wirebay 1 et release réussis sur la
+  --offline` (31 tests), vérifications Wirebay 1 et release réussis sur la
   station de développement. Pas de mesure sur matériel Atom/eCafé.
+  Recette de composition native à 800×600 et 1024×600 :
+  `/tmp/opencode/wb-native/`. À 800×600, les douze colonnes documentées de
+  la référence sont lisibles ensemble à 100 % ; la suite se parcourt au pan.
 
 ## Manques explicites et suite
-- Les cartes génériques restent sommaires. Prises masquées sous
-  le seuil de zoom de travail et les groupes/labels de baie trop petits à
-  800×600. Les règles de couleur des câbles de cas particuliers, badges ×N, les
+- Le cadrage global des 33 appareils reste une vue d'ensemble : textes détaillés
+  et prises masqués sous leurs seuils. Les couleurs de cas particuliers, badges ×N, les
   multipaires et les Y demandent encore une représentation fidèle.
 - Branchement par plages, menus contextuels et historique transactionnel
   commun pour l'ensemble des éditions restent à intégrer.

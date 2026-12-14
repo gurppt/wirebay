@@ -1,0 +1,197 @@
+use super::{Bay, Geometry, Pair};
+use crate::{
+    atlas::Atlas,
+    paint::{self as p, Camera, Color, Face, Frame, Rect},
+    scene::Palette,
+};
+use wirebay::document::NormalMode;
+
+fn contrast(background: Color, light: Color) -> Color {
+    let brightness =
+        ((background >> 16 & 255) * 3 + (background >> 8 & 255) * 6 + (background & 255)) / 10;
+    if brightness > 123 {
+        0x152934
+    } else {
+        light
+    }
+}
+
+fn groups(
+    f: &mut Frame,
+    cam: Camera,
+    geometry: Geometry,
+    labels: &[Pair],
+    top: bool,
+    pal: &Palette,
+) {
+    let mut i = 0;
+    while i < labels.len() {
+        let Some(label) = super::row_label(&labels[i], top) else {
+            i += 1;
+            continue;
+        };
+        let end = super::run_end(labels, top, i);
+        let area = geometry.group(i, end, top);
+        if cam.visible(area) {
+            p::rect_world(
+                f,
+                cam,
+                Rect {
+                    w: area.w - 1,
+                    ..area
+                },
+                label.tint,
+            );
+            let font = Face::Body.font();
+            let name = if font.lines(&label.section, area.w - 8).take(4).count() <= 3 {
+                &label.section
+            } else {
+                &label.alias
+            };
+            p::caption(
+                f,
+                cam,
+                area,
+                name,
+                Face::Body,
+                contrast(label.tint, pal.text),
+            );
+        }
+        i = end;
+    }
+}
+
+pub fn draw(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    atlas: &Atlas,
+    geometry: Geometry,
+    bay: &Bay,
+    selected: Option<(usize, &'static str)>,
+) {
+    if !cam.visible(geometry.panel) {
+        return;
+    }
+    atlas.frame(f, cam, "frame.window", geometry.panel, Some(pal.panel));
+    let title = geometry.title();
+    p::rect_world(f, cam, title, pal.chrome);
+    if cam.visible(title) {
+        p::text(
+            f,
+            cam,
+            (title.x + 5, title.y + 5),
+            &bay.title,
+            Face::Title,
+            title.w - 10,
+            pal.text,
+        );
+    }
+    let pairs = bay.visible();
+    groups(f, cam, geometry, pairs, true, pal);
+    groups(f, cam, geometry, pairs, false, pal);
+    for (index, pair) in pairs.iter().enumerate() {
+        let mode = geometry.mode(index);
+        if cam.visible(mode) {
+            let (ink, label) = match pair.mode {
+                Some(NormalMode::Thru) => (0x83a6ca, "TH"),
+                Some(NormalMode::HalfNormal) => (0x4ab7ad, "HN"),
+                Some(other) => (0xba9e78, other.abbreviation()),
+                None => (pal.panel, "?"),
+            };
+            p::rect_world(
+                f,
+                cam,
+                Rect {
+                    w: mode.w - 1,
+                    ..mode
+                },
+                ink,
+            );
+            p::caption(f, cam, mode, label, Face::Body, contrast(ink, pal.text));
+            if let Some(closed) = pair.continuity {
+                p::rect_world(
+                    f,
+                    cam,
+                    Rect {
+                        x: mode.x + mode.w - 7,
+                        y: mode.y + 10,
+                        w: 3,
+                        h: 4,
+                    },
+                    if closed { pal.text } else { pal.border },
+                );
+            }
+        }
+        for (top, label, occupied) in [
+            (true, &pair.top, pair.top_occupied),
+            (false, &pair.bottom, pair.bottom_occupied),
+        ] {
+            let row = geometry.row(index, top);
+            if !cam.visible(row) {
+                continue;
+            }
+            p::rect_world(
+                f,
+                cam,
+                Rect {
+                    w: row.w - 1,
+                    ..row
+                },
+                pal.canvas,
+            );
+            p::rect_world(
+                f,
+                cam,
+                Rect { w: 2, ..row },
+                label.as_ref().map_or(pal.border, |l| l.tint),
+            );
+            let number = format!("{}{:02}", if top { 'T' } else { 'B' }, pair.number);
+            p::caption(
+                f,
+                cam,
+                Rect {
+                    y: row.y + 2,
+                    h: 17,
+                    ..row
+                },
+                &number,
+                Face::Body,
+                pal.muted,
+            );
+            let (x, y) = geometry.jack(index, top);
+            atlas.sprite_at_pivot(f, cam, if occupied { "plug.trs" } else { "port.trs" }, x, y);
+            if let Some(label) = label {
+                p::caption(
+                    f,
+                    cam,
+                    Rect {
+                        y: row.y + 42,
+                        h: 39,
+                        ..row
+                    },
+                    &label.channel,
+                    Face::Body,
+                    pal.text,
+                );
+            }
+        }
+        if let Some((_, row)) = selected.filter(|(number, _)| *number == pair.number) {
+            let area = match row {
+                "TOP" => geometry.row(index, true),
+                "BOTTOM" => geometry.row(index, false),
+                _ => mode,
+            };
+            let rect = cam.rect(area);
+            f.rect(Rect { h: 2, ..rect }, pal.accent);
+            f.rect(
+                Rect {
+                    y: rect.y + rect.h - 2,
+                    h: 2,
+                    ..rect
+                },
+                pal.accent,
+            );
+        }
+    }
+}

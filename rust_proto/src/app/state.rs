@@ -116,7 +116,7 @@ impl State {
             status: if overview {
                 "STUDIO / REAR | CLICK RACK | DRAG PORTS TO PATCH/REPATCH".into()
             } else {
-                "READ ONLY | 12 PAIRS/PAGE | WHEEL ZOOM | DRAG PAN | R RELOAD GFX".into()
+                "REFERENCE | 24 PAIRS / 12 DOCUMENTED | DRAG TO PAN | R RELOAD GFX".into()
             },
             overview,
             undo: VecDeque::new(),
