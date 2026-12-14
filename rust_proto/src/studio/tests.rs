@@ -1,4 +1,59 @@
 use super::*;
+use wirebay::selection_mode::SelectionMode;
+
+#[test]
+fn box_selection_uses_effective_rack_geometry_and_set_modes() {
+    let project = Project::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/wirebay-lab-base.wirebay.json"),
+    )
+    .unwrap();
+    let rack = &layout::racks(&project)[0];
+    let (unit, rect) = rack.members[0];
+    let cam = Camera {
+        x: rect.x as f64 - 20.0,
+        y: rect.y as f64 - 20.0,
+        zoom: 1.0,
+        viewport: Rect {
+            x: 100,
+            y: 50,
+            w: 800,
+            h: 500,
+        },
+    };
+    let point = cam.point((rect.x + 5) as f64, (rect.y + 5) as f64);
+    let selected = select_units(
+        &project,
+        cam,
+        point,
+        (point.0 + 2, point.1 + 2),
+        &BTreeSet::new(),
+        SelectionMode::Replace,
+    );
+    assert_eq!(selected, BTreeSet::from([unit]));
+    assert_eq!(
+        select_units(
+            &project,
+            cam,
+            point,
+            point,
+            &selected,
+            SelectionMode::Toggle
+        ),
+        BTreeSet::new()
+    );
+    assert_eq!(
+        select_units(
+            &project,
+            cam,
+            (cam.viewport.x - 20, cam.viewport.y - 20),
+            (cam.viewport.x - 10, cam.viewport.y - 10),
+            &selected,
+            SelectionMode::Replace
+        ),
+        BTreeSet::new()
+    );
+}
 
 #[test]
 fn fixture_canvas_composes_every_real_unit_and_all_physical_bay_pairs() {
@@ -217,17 +272,13 @@ fn socket_hit_uses_rear_physical_id_and_document_cables() {
     assert_eq!(found, End::new(unit, "rear-top-24"));
     assert!(project.document.socket(&found).is_some());
     assert!(endpoints.iter().all(|(id, _)| !id.starts_with("front-")));
+    let rows = unit_rects(&project).into_iter().collect();
+    let anchor = |end: &End| cable::anchor(&project, &rows, end, Side::Rear);
     let a = project
         .document
         .cables
         .values()
-        .find(|c| {
-            anchor(&project, &c.a, Side::Rear).is_some()
-                && anchor(&project, &c.b, Side::Rear).is_some()
-        })
+        .find(|c| anchor(&c.a).is_some() && anchor(&c.b).is_some())
         .unwrap();
-    assert_ne!(
-        anchor(&project, &a.a, Side::Rear),
-        anchor(&project, &a.b, Side::Rear)
-    );
+    assert_ne!(anchor(&a.a), anchor(&a.b));
 }

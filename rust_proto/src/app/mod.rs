@@ -16,6 +16,8 @@ use x11rb::{
 };
 
 mod history;
+mod placement;
+mod pointer;
 mod state;
 use state::{Edit, ModeChange, State};
 #[cfg(test)]

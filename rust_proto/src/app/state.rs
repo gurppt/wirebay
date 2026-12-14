@@ -1,4 +1,8 @@
 use super::*;
+use std::collections::BTreeSet;
+use wirebay::selection_mode::SelectionMode;
+
+pub(super) type SelectionBox = ((i32, i32), (i32, i32), SelectionMode);
 
 #[derive(Clone, Copy)]
 pub(super) struct ModeChange {
@@ -30,11 +34,9 @@ pub(super) enum Edit {
         after: [i32; 2],
     },
     Arrange {
-        unit: UnitId,
+        positions: Vec<(UnitId, [f64; 2], [f64; 2])>,
         before: Vec<(u32, StudioFrame)>,
         after: Vec<(u32, StudioFrame)>,
-        old_position: [f64; 2],
-        new_position: [f64; 2],
     },
     Unfold {
         unit: UnitId,
@@ -60,6 +62,9 @@ pub(super) struct State {
     pub(super) saved_copy: Option<Vec<u8>>,
     pub(super) exit_armed: bool,
     pub(super) cable_drag: Option<(End, (i32, i32))>,
+    pub(super) selected_units: BTreeSet<UnitId>,
+    pub(super) selection_box: Option<SelectionBox>,
+    pub(super) preview: Option<placement::Preview>,
 }
 
 impl State {
@@ -111,7 +116,36 @@ impl State {
             saved_copy: None,
             exit_armed: false,
             cable_drag: None,
+            selected_units: BTreeSet::new(),
+            selection_box: None,
+            preview: None,
         })
+    }
+
+    pub(super) fn select_unit(&mut self, unit: UnitId, mode: SelectionMode) {
+        self.selected_units = mode.combine(
+            std::mem::take(&mut self.selected_units),
+            BTreeSet::from([unit]),
+        );
+        self.selected_port = None;
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|p| p.document.is_bay(unit))
+        {
+            self.unit = Some(unit);
+            self.refresh_bay();
+        }
+        self.status = format!("{} MODULE(S) SELECTED", self.selected_units.len());
+    }
+
+    pub(super) fn select_box(&mut self, start: (i32, i32), end: (i32, i32), mode: SelectionMode) {
+        if let Some(project) = &self.project {
+            self.selected_units =
+                studio::select_units(project, self.cam, start, end, &self.selected_units, mode);
+            self.selected_port = None;
+            self.status = format!("{} MODULE(S) SELECTED", self.selected_units.len());
+        }
     }
 
     pub(super) fn viewport(&mut self, w: i32, h: i32) {
@@ -206,6 +240,7 @@ impl State {
                         )
                     };
                     self.selected_port = Some(end);
+                    self.selected_units.clear();
                     return true;
                 }
                 if let Some((id, pair, "MODE")) = studio::bay_hit(p, self.cam, point, self.bay.side)
@@ -216,6 +251,7 @@ impl State {
                 }
                 if let Some(id) = studio::hit(p, self.cam, point) {
                     self.selected_port = None;
+                    self.selected_units.clear();
                     let name = p.document.name(id).to_owned();
                     if p.document.is_bay(id) {
                         if let Some(bay) = patchbay::Bay::from_project(p, id, self.bay.side) {
@@ -264,6 +300,7 @@ impl State {
         self.overview = !self.overview;
         self.selected = None;
         self.selected_port = None;
+        self.selected_units.clear();
         self.status = if self.overview {
             "STUDIO / REAR | CLICK RACK | DRAG PORTS TO PATCH/REPATCH".into()
         } else {

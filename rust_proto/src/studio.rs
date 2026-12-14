@@ -6,8 +6,12 @@ use crate::{
     patchbay::{self, Side},
     scene::Palette,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use wirebay::{
-    document::{project::Project, Cable, Document, End, PatchColor, Socket},
+    document::{
+        project::{Project, ProjectLayout},
+        Cable, CabledPorts, Document, End, PatchColor, Socket,
+    },
     instance::UnitId,
 };
 
@@ -119,13 +123,55 @@ fn module_tint(project: &Project, pal: &Palette, unit: UnitId) -> u32 {
 }
 
 mod cable;
-use cable::anchor;
 
 mod interaction;
+#[cfg(test)]
+pub use interaction::unit_rect;
 pub use interaction::{
-    bay_hit, empty_canvas, fit, focus, hit, insert_before, port_hit, rack_at, rack_header,
-    unit_rect, world_point,
+    bay_hit, empty_canvas, fit, focus, hit, in_view, insert_before, placement_conflicts, port_hit,
+    rack_at, rack_header, select_units, unit_rects, world_point,
 };
+
+pub struct PlacementView<'a> {
+    pub layout: &'a ProjectLayout,
+    pub lifted: &'a [(UnitId, Rect)],
+    pub destination: Option<u32>,
+    pub moving_rack: Option<u32>,
+    pub conflict: bool,
+}
+
+fn drag_rect(start: (i32, i32), end: (i32, i32)) -> Rect {
+    Rect {
+        x: start.0.min(end.0),
+        y: start.1.min(end.1),
+        w: (start.0 - end.0).abs().max(1),
+        h: (start.1 - end.1).abs().max(1),
+    }
+}
+
+fn outline(f: &mut Frame, rect: Rect, color: u32) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    f.rect(Rect { h: 2, ..rect }, color);
+    f.rect(
+        Rect {
+            y: rect.y + rect.h - 2,
+            h: 2,
+            ..rect
+        },
+        color,
+    );
+    f.rect(Rect { w: 2, ..rect }, color);
+    f.rect(
+        Rect {
+            x: rect.x + rect.w - 2,
+            w: 2,
+            ..rect
+        },
+        color,
+    );
+}
 
 #[allow(clippy::too_many_arguments)] // Scene, projection and input state are independent.
 pub fn draw(
@@ -137,14 +183,38 @@ pub fn draw(
     selected: Option<&End>,
     drag: Option<(&End, (i32, i32))>,
     side: Side,
+    selected_units: &BTreeSet<UnitId>,
+    selection_box: Option<((i32, i32), (i32, i32))>,
+    preview: PlacementView<'_>,
 ) {
     f.clip(cam.viewport);
     f.rect(cam.viewport, pal.canvas);
-    let cabled = (cam.zoom >= 0.75).then(|| project.document.cabled_ports());
-    // Draw physical links behind panels; the selected cable remains distinct.
-    cable::draw_all(f, cam, pal, project, selected, side);
-    let selected_id = selected.and_then(|end| project.document.attached(end));
-    for rack in layout::racks(project) {
+    let cabled = project.document.cabled_ports();
+    let selected_id = selected.and_then(|end| cabled.attached(end));
+    let racks = layout::racks_in(project, preview.layout);
+    let free = layout::free_in(&project.document, preview.layout);
+    let moving: BTreeMap<_, _> = preview.lifted.iter().copied().collect();
+    let rows = racks
+        .iter()
+        .flat_map(|rack| rack.members.iter().copied())
+        .chain(free.iter().copied())
+        .chain(preview.lifted.iter().copied())
+        .collect();
+    let feedback = if preview.conflict {
+        0xe87564
+    } else {
+        pal.accent
+    };
+    let panels = Panels {
+        side,
+        selected,
+        selected_id,
+        cabled: &cabled,
+    };
+    let moving_cable = drag.and_then(|(from, _)| cabled.attached(from));
+    cable::draw_all(f, cam, pal, project, selected, side, &rows, moving_cable);
+
+    for rack in racks {
         let outer = rack.rect;
         if !cam.visible(outer) {
             continue;
@@ -188,205 +258,152 @@ pub fn draw(
                 pal.text,
             );
         }
-        for (id, row) in rack.members {
-            if !cam.visible(row) {
-                continue;
+        for &(id, row) in &rack.members {
+            if !moving.contains_key(&id) {
+                draw_module(f, cam, pal, atlas, project, id, row, &panels);
+            } else if preview.destination == Some(rack.id) {
+                outline(f, cam.rect(row), feedback);
             }
-            let bay = project.document.is_bay(id);
-            if bay {
-                if let Some(bay) = patchbay::Bay::from_project(project, id, side) {
-                    patchbay::draw(
-                        f,
-                        layout::bay_camera(cam, row, bay.pairs.len()),
-                        pal,
-                        atlas,
-                        &bay,
-                        None,
-                    );
-                }
-                continue;
+        }
+        if preview.destination == Some(rack.id) || preview.moving_rack == Some(rack.id) {
+            outline(f, cam.rect(outer), feedback);
+        }
+    }
+    for (id, row) in free {
+        if !moving.contains_key(&id) {
+            draw_module(f, cam, pal, atlas, project, id, row, &panels);
+        }
+    }
+    for &(id, row) in preview.lifted {
+        draw_module(f, cam, pal, atlas, project, id, row, &panels);
+        outline(f, cam.rect(row), feedback);
+    }
+    for &id in selected_units {
+        if let Some(&row) = rows.get(&id) {
+            if !moving.contains_key(&id) {
+                outline(f, cam.rect(row), pal.accent);
             }
-            atlas.frame(
+        }
+    }
+    if let Some((start, end)) = selection_box {
+        outline(f, drag_rect(start, end), pal.accent);
+    }
+    if let Some((from, pointer)) = drag {
+        cable::draw_drag(f, cam, pal, project, side, &rows, from, pointer);
+    }
+}
+
+struct Panels<'a> {
+    side: Side,
+    selected: Option<&'a End>,
+    selected_id: Option<u32>,
+    cabled: &'a CabledPorts<'a>,
+}
+
+#[allow(clippy::too_many_arguments)] // The same module composition is used in racks, free and lifted.
+fn draw_module(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    atlas: &Atlas,
+    project: &Project,
+    id: UnitId,
+    row: Rect,
+    panels: &Panels<'_>,
+) {
+    if !cam.visible(row) {
+        return;
+    }
+    if let Some(bay) = patchbay::Bay::from_index(project, id, panels.side, panels.cabled) {
+        patchbay::draw(
+            f,
+            layout::bay_camera(cam, row, bay.pairs.len()),
+            pal,
+            atlas,
+            &bay,
+            None,
+        );
+        return;
+    }
+    atlas.frame(
+        f,
+        cam,
+        "button.normal",
+        row,
+        Some(module_tint(project, pal, id)),
+    );
+    let name = format!(
+        "{}  {}",
+        project.document.alias(id),
+        project.document.name(id)
+    );
+    if cam.zoom >= 0.8 {
+        p::text(
+            f,
+            cam,
+            (row.x + 20, row.y + 10),
+            &name,
+            Face::Body,
+            row.w - 32,
+            pal.text,
+        );
+    } else {
+        let screen = cam.rect(row);
+        if screen.h >= 13 {
+            p::screen_text(
                 f,
-                cam,
-                "button.normal",
-                row,
-                Some(if bay {
-                    0x274b57
-                } else {
-                    module_tint(project, pal, id)
-                }),
+                screen.x + 8,
+                screen.y + 1,
+                &name,
+                Face::Body,
+                screen.w - 11,
+                pal.text,
             );
-            if bay {
+        }
+    }
+    if cam.zoom >= 0.75 {
+        let cabled = panels.cabled;
+        ports(&project.document, id, row, panels.side, |socket, (x, y)| {
+            if !cam.visible(Rect {
+                x: x - 8,
+                y: y - 8,
+                w: 16,
+                h: 16,
+            }) {
+                return;
+            }
+            atlas.sprite_at_pivot(f, cam, "port.trs", x, y);
+            let end = End::new(id, socket.id.clone());
+            if cabled.occupied(&end) {
                 p::rect_world(
                     f,
                     cam,
                     Rect {
-                        x: row.x + 6,
-                        y: row.y + 6,
-                        w: 12,
-                        h: row.h - 12,
+                        x: x + 5,
+                        y: y - 6,
+                        w: 3,
+                        h: 3,
                     },
                     pal.accent,
                 );
             }
-            let name = format!(
-                "{}  {}",
-                project.document.alias(id),
-                project.document.name(id)
-            );
-            if cam.zoom >= 0.8 {
-                p::text(
+            if panels.selected_id.is_some() && cabled.attached(&end) == panels.selected_id {
+                atlas.sprite_at_pivot(f, cam, "plug.trs", x, y);
+            }
+            if panels.selected == Some(&end) {
+                p::rect_world(
                     f,
                     cam,
-                    (row.x + 20, row.y + 10),
-                    &name,
-                    Face::Body,
-                    row.w - 32,
-                    pal.text,
-                );
-            } else {
-                let screen = cam.rect(row);
-                if screen.h >= 13 {
-                    p::screen_text(
-                        f,
-                        screen.x + 8,
-                        screen.y + 1,
-                        &name,
-                        Face::Body,
-                        screen.w - 11,
-                        pal.text,
-                    );
-                }
-            }
-            if let Some(cabled) = &cabled {
-                ports(&project.document, id, row, side, |socket, (x, y)| {
-                    if !cam.visible(Rect {
+                    Rect {
                         x: x - 8,
-                        y: y - 8,
+                        y: y - 9,
                         w: 16,
-                        h: 16,
-                    }) {
-                        return;
-                    }
-                    atlas.sprite_at_pivot(f, cam, "port.trs", x, y);
-                    let end = End::new(id, socket.id.clone());
-                    if cabled.occupied(&end) {
-                        p::rect_world(
-                            f,
-                            cam,
-                            Rect {
-                                x: x + 5,
-                                y: y - 6,
-                                w: 3,
-                                h: 3,
-                            },
-                            pal.accent,
-                        );
-                    }
-                    if selected_id.is_some() && cabled.attached(&end) == selected_id {
-                        atlas.sprite_at_pivot(f, cam, "plug.trs", x, y);
-                    }
-                    if selected == Some(&end) {
-                        p::rect_world(
-                            f,
-                            cam,
-                            Rect {
-                                x: x - 8,
-                                y: y - 9,
-                                w: 16,
-                                h: 2,
-                            },
-                            pal.accent,
-                        );
-                    }
-                });
-            }
-        }
-    }
-    for (id, row) in layout::free(project) {
-        if !cam.visible(row) {
-            continue;
-        }
-        if project.document.is_bay(id) {
-            if let Some(bay) = patchbay::Bay::from_project(project, id, side) {
-                patchbay::draw(
-                    f,
-                    layout::bay_camera(cam, row, bay.pairs.len()),
-                    pal,
-                    atlas,
-                    &bay,
-                    None,
+                        h: 2,
+                    },
+                    pal.accent,
                 );
             }
-        } else {
-            atlas.frame(
-                f,
-                cam,
-                "button.normal",
-                row,
-                Some(module_tint(project, pal, id)),
-            );
-            let name = format!(
-                "{}  {}",
-                project.document.alias(id),
-                project.document.name(id)
-            );
-            p::text(
-                f,
-                cam,
-                (row.x + 12, row.y + 7),
-                &name,
-                Face::Body,
-                row.w - 24,
-                pal.text,
-            );
-            if let Some(cabled) = &cabled {
-                ports(&project.document, id, row, side, |socket, (x, y)| {
-                    if cam.visible(Rect {
-                        x: x - 8,
-                        y: y - 8,
-                        w: 16,
-                        h: 16,
-                    }) {
-                        atlas.sprite_at_pivot(f, cam, "port.trs", x, y);
-                        let end = End::new(id, socket.id.clone());
-                        if cabled.occupied(&end) {
-                            p::rect_world(
-                                f,
-                                cam,
-                                Rect {
-                                    x: x + 5,
-                                    y: y - 6,
-                                    w: 3,
-                                    h: 3,
-                                },
-                                pal.accent,
-                            );
-                        }
-                    }
-                });
-            }
-        }
-    }
-    if let Some((from, pointer)) = drag {
-        if let Some(start) = anchor(project, from, side) {
-            let to = port_hit(project, cam, pointer, side);
-            let valid = to
-                .as_ref()
-                .is_some_and(|to| project.document.validate_drop(from, to).is_ok());
-            let x = ((pointer.0 - cam.viewport.x) as f64 / cam.zoom + cam.x) as i32;
-            let y = ((pointer.1 - cam.viewport.y) as f64 / cam.zoom + cam.y) as i32;
-            let center = (start.0 + x) / 2;
-            p::curve(
-                f,
-                cam,
-                [start, (center, start.1 + 32), (center, y + 32), (x, y)],
-                2,
-                if valid { pal.accent } else { pal.muted },
-                pal.text,
-            );
-        }
+        });
     }
 }
 

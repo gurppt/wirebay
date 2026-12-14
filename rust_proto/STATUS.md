@@ -8,8 +8,9 @@ ergonomique ou recette Atom/eCafé à ce stade.
 ## Présent
 - `main.rs` est un point d'entrée de 11 lignes ; état, historique, exécution
   X11, géométrie des racks, dessin des câbles et tests sont dans des modules
-  distincts. `Project` reste la source documentaire ; aucun changement hors
-  `rust_proto/` ni nouvelle dépendance.
+  distincts. `Project` reste la source documentaire. Modes de sélection,
+  largeurs de slots et calcul d'insertion par étagère partagés avec Wirebay 1 ;
+  aucune nouvelle dépendance.
 - Canvas commun : six racks de la fixture avec ordre physique et largeurs
   plein/demi/tiers/quart d'après les règles de Wirebay 1 ; appareils libres
   depuis leurs placements. Test fixture : 33 appareils et 125 câbles. Les
@@ -33,13 +34,19 @@ ergonomique ou recette Atom/eCafé à ce stade.
   débranchement du câble simple sur fond vide utilisent le métier Rust.
 - Glisser l'en-tête d'un rack déplace le rack ; glisser un module le réordonne,
   le transfère vers un autre rack ou le place sur le canvas libre. Les
-  transformations portent sur `ProjectLayout.frames[].rack` / `rear.position`,
-  préservent IDs et câbles et participent à undo/redo ; les cadres verrouillés
-  ne sont pas modifiables. Historique local borné ; les sauvegardes suivantes
+  modules sélectionnés se déplacent ensemble. Le fond permet une sélection
+  rectangulaire (Maj ajoute, Ctrl bascule) ; bouton milieu pour le pan.
+  Racks, cartes, câbles et relations utilisent la géométrie provisoire pendant
+  le glissé. Au transfert, les autres cartes se réorganisent et l'emplacement
+  proposé est marqué ; les nouveaux chevauchements, cadres verrouillés et
+  dépôts hors canvas sont signalés et refusés. Échap revient à l'état initial ;
+  au dépôt, une seule édition de placement alimente undo/redo. Un repatch
+  affiche le câble depuis son autre extrémité et signale la prise cible.
+  Historique local borné ; les sauvegardes suivantes
   mettent à jour atomiquement uniquement la copie créée, si elle n'a pas
-  changé à l'extérieur. Le fichier ouvert reste intact. Déplacement confirmé
-  en Xvfb 800×600 avec copie enregistrée ; réouverture et IDs contrôlés en
-  test sans modifier la fixture.
+  changé à l'extérieur. Le fichier ouvert reste intact. Déplacement du rack
+  vérifié sous Xvfb à 800×600 et 1024×600, bouton maintenu, puis Échap,
+  dépôt, undo et redo contrôlés par comparaison des pixels du canvas.
 - Un projet sans patchbay s'ouvre dans le studio sans créer de baie fictive ;
   les contrôles de détail sans cible ne sont pas affichés. Les placements
   libres existants sont composés depuis `ProjectLayout.rear`.
@@ -50,17 +57,15 @@ ergonomique ou recette Atom/eCafé à ce stade.
   (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
   (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (25 tests) et release réussis sur la station de développement.
+  --offline` (27 tests) et release réussis sur la station de développement.
 
 ## Manques explicites et suite
-- Les cartes génériques restent sommaires ; le glisser n'a pas encore d'aperçu
-  fantôme, ni de prévention du chevauchement après dépôt. Prises masquées sous
+- Les cartes génériques restent sommaires. Prises masquées sous
   le seuil de zoom de travail et les groupes/labels de baie trop petits à
   800×600. Les règles de couleur des câbles de cas particuliers, badges ×N, les
   multipaires, les Y et les liens entre faces ne sont pas encore représentés
   fidèlement. Front n'est pas encore Split.
-- Sélection multiple et
-  rectangulaire, branchement par plages, menus contextuels, suppression
+- Branchement par plages, menus contextuels, suppression
   groupée et historique transactionnel complet restent absents.
   Nouveau/Ouvrir/Enregistrer dans le fichier d'origine, bibliothèque, Matrix, éditeur,
   préférences, simulation et inventaire non réintégrés. Ne pas présenter ces

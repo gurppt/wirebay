@@ -295,12 +295,32 @@ fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
         .as_ref()
         .unwrap()
         .origin;
+    state.cam.x = -150.;
+    state.cam.y = -150.;
+    state.cam.zoom = 0.18;
     let start = state
         .cam
         .point(f64::from(before[0] + 30), f64::from(before[1] + 10));
     let end = state
         .cam
-        .point(f64::from(before[0] + 74), f64::from(before[1] + 42));
+        .point(f64::from(before[0] - 60), f64::from(before[1] - 60));
+    let revision = state.project.as_ref().unwrap().revision().unwrap();
+    state.begin_preview(placement::Moving::Rack(rack_id), start);
+    state.preview_move(end);
+    let preview = state.preview.take().unwrap();
+    assert_ne!(
+        preview.layout.frames[&rack_id]
+            .rack
+            .as_ref()
+            .unwrap()
+            .origin,
+        before
+    );
+    assert_eq!(
+        state.project.as_ref().unwrap().revision().unwrap(),
+        revision
+    );
+    assert!(state.undo.is_empty());
     state.move_rack(rack_id, start, end);
     let moved = state.project.as_ref().unwrap().layout.frames[&rack_id]
         .rack
@@ -329,7 +349,7 @@ fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
     let original_cables = state.project.as_ref().unwrap().document.cables.clone();
     let row = studio::unit_rect(state.project.as_ref().unwrap(), unit).unwrap();
     let from = state.cam.point(f64::from(row.x + 30), f64::from(row.y + 5));
-    let to = state.cam.point(2800., 1200.);
+    let to = state.cam.point(2800., -50.);
     state.move_unit(unit, from, to);
     let project = state.project.as_ref().unwrap();
     assert!(!project.layout.frames[&rack_id].members.contains(&unit));
@@ -350,6 +370,76 @@ fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
     assert!(!loaded.layout.frames[&rack_id].members.contains(&unit));
     assert_eq!(loaded.document.cables, original_cables);
     std::fs::remove_file(copy).unwrap();
+}
+
+#[test]
+fn group_drop_previews_an_ordered_insertion_and_undoes_in_one_step() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let mut project = Project::load(&fixture).unwrap();
+    let rack = |project: &Project, id: u32| {
+        project.layout.frames[&id]
+            .rack
+            .as_ref()
+            .unwrap()
+            .order
+            .clone()
+    };
+    project
+        .layout
+        .frames
+        .get_mut(&2)
+        .unwrap()
+        .rack
+        .as_mut()
+        .unwrap()
+        .origin = [1000, -1800];
+    let original_source = rack(&project, 1);
+    let original_target = rack(&project, 2);
+    let moved = &original_source[..2];
+    let original_revision = project.revision().unwrap();
+    let row = studio::unit_rect(&project, moved[0]).unwrap();
+    let mut state = State::new(1024, 600, Some(project), None).unwrap();
+    state.cam.x = -100.;
+    state.cam.y = -1900.;
+    state.cam.zoom = 0.24;
+    let start = state
+        .cam
+        .point(f64::from(row.x + 10), f64::from(row.y + 10));
+    let target = state.cam.point(1120., -1780.);
+    state.selected_units.extend(moved.iter().copied());
+    state.begin_preview(placement::Moving::Module(moved[0]), start);
+    state.preview_move((target.0 + 2, target.1 + 3));
+    state.preview_move(target);
+    let preview = state.preview.as_ref().unwrap();
+    assert!(!preview.conflict);
+    assert_eq!(preview.destination, Some(2));
+    assert_eq!(preview.lifted.len(), 2);
+    assert_eq!(
+        &preview.layout.frames[&2].rack.as_ref().unwrap().order[..2],
+        moved
+    );
+    assert_eq!(
+        state.project.as_ref().unwrap().revision().unwrap(),
+        original_revision
+    );
+    assert!(state.undo.is_empty());
+
+    state.finish_preview(target);
+    let project = state.project.as_ref().unwrap();
+    assert_eq!(rack(project, 1), original_source[2..]);
+    assert_eq!(rack(project, 2), [moved, &original_target].concat());
+    assert_eq!(state.undo.len(), 1);
+    state.step_edit(false);
+    assert_eq!(
+        state.project.as_ref().unwrap().revision().unwrap(),
+        original_revision
+    );
+    state.step_edit(true);
+    assert_eq!(
+        rack(state.project.as_ref().unwrap(), 2),
+        [moved, &original_target].concat()
+    );
 }
 
 #[test]

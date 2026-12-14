@@ -46,6 +46,7 @@ fn relation(project: &Project, id: u32, cable: &Cable, side: Side) -> Option<Rel
     Some((a.min(b), a.max(b)))
 }
 
+#[allow(clippy::too_many_arguments)] // Document metadata, scene geometry and active gesture.
 pub(super) fn draw_all(
     f: &mut Frame,
     cam: Camera,
@@ -53,14 +54,21 @@ pub(super) fn draw_all(
     project: &Project,
     selected: Option<&End>,
     side: Side,
+    rows: &BTreeMap<UnitId, Rect>,
+    moving: Option<u32>,
 ) {
     let selected_id = selected.and_then(|end| project.document.attached(end));
     let mut groups: BTreeMap<Relation, Vec<(u32, &Cable)>> = BTreeMap::new();
     for (&id, cable) in &project.document.cables {
+        if Some(id) == moving {
+            continue;
+        }
         if let Some(key) = relation(project, id, cable, side) {
             groups.entry(key).or_default().push((id, cable));
         } else if Some(id) != selected_id {
-            draw(f, cam, pal, project, cable, false, side);
+            draw(f, cam, pal, project, cable, false, |end| {
+                anchor(project, rows, end, side)
+            });
         }
     }
     for ((a, b), links) in groups {
@@ -69,10 +77,12 @@ pub(super) fn draw_all(
             || links.iter().any(|(id, _)| Some(*id) == selected_id);
         if links.len() > 1 && !expanded {
             let (_, cable) = links[0];
-            draw(f, cam, pal, project, cable, false, side);
+            draw(f, cam, pal, project, cable, false, |end| {
+                anchor(project, rows, end, side)
+            });
             if let (Some(start), Some(end)) = (
-                anchor(project, &cable.a, side),
-                anchor(project, &cable.b, side),
+                anchor(project, rows, &cable.a, side),
+                anchor(project, rows, &cable.b, side),
             ) {
                 let center = cam.point(
                     (start.0 + end.0) as f64 / 2.,
@@ -93,57 +103,61 @@ pub(super) fn draw_all(
         } else {
             for (id, cable) in links {
                 if Some(id) != selected_id {
-                    draw(f, cam, pal, project, cable, false, side);
+                    draw(f, cam, pal, project, cable, false, |end| {
+                        anchor(project, rows, end, side)
+                    });
                 }
             }
         }
     }
-    if let Some(id) = selected_id {
+    if let Some(id) = selected_id.filter(|id| Some(*id) != moving) {
         if let Some(cable) = project.document.cables.get(&id) {
-            draw(f, cam, pal, project, cable, true, side);
+            draw(f, cam, pal, project, cable, true, |end| {
+                anchor(project, rows, end, side)
+            });
         }
     }
 }
 
-pub(super) fn anchor(project: &Project, end: &End, side: Side) -> Option<(i32, i32)> {
+pub(super) fn anchor(
+    project: &Project,
+    rows: &BTreeMap<UnitId, Rect>,
+    end: &End,
+    side: Side,
+) -> Option<(i32, i32)> {
     if end.is_front() != (side == Side::Front) {
         return None;
     }
-    let doc = &project.document;
-    for (unit, row) in layout::racks(project)
-        .into_iter()
-        .flat_map(|rack| rack.members)
-        .chain(layout::free(project))
-    {
-        if unit != end.unit {
-            continue;
-        }
-        let mut position = None;
-        ports(doc, end.unit, row, side, |socket, point| {
+    let mut position = None;
+    ports(
+        &project.document,
+        end.unit,
+        *rows.get(&end.unit)?,
+        side,
+        |socket, point| {
             if socket.id == end.socket {
                 position = Some(point);
             }
-        });
-        return position;
-    }
-    None
+        },
+    );
+    position
 }
 
-pub(super) fn draw(
+fn draw(
     f: &mut Frame,
     cam: Camera,
     pal: &Palette,
     project: &Project,
     cable: &Cable,
     highlight: bool,
-    side: Side,
+    point: impl Fn(&End) -> Option<(i32, i32)>,
 ) {
-    let Some(start) = anchor(project, &cable.a, side) else {
+    let Some(start) = point(&cable.a) else {
         return;
     };
     let color = color(project, pal, cable);
     for other in [Some(&cable.b), cable.third_end()].into_iter().flatten() {
-        let Some(finish) = anchor(project, other, side) else {
+        let Some(finish) = point(other) else {
             continue;
         };
         let extent = Rect {
@@ -163,6 +177,63 @@ pub(super) fn draw(
             if highlight { 3 } else { 2 },
             color,
             if highlight { pal.text } else { pal.border },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Same inputs as the static cable pass, plus the moving end.
+pub(super) fn draw_drag(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    project: &Project,
+    side: Side,
+    rows: &BTreeMap<UnitId, Rect>,
+    from: &End,
+    pointer: (i32, i32),
+) {
+    let to = port_hit(project, cam, pointer, side);
+    let valid = to
+        .as_ref()
+        .is_some_and(|end| project.document.validate_drop(from, end).is_ok());
+    let at = to
+        .as_ref()
+        .and_then(|end| anchor(project, rows, end, side))
+        .unwrap_or_else(|| world_point(cam, pointer));
+    if let Some(cable) = project
+        .document
+        .attached(from)
+        .and_then(|id| project.document.cables.get(&id))
+    {
+        draw(f, cam, pal, project, cable, true, |end| {
+            if end == from {
+                Some(at)
+            } else {
+                anchor(project, rows, end, side)
+            }
+        });
+    } else if let Some(start) = anchor(project, rows, from, side) {
+        let drop = start.1.max(at.1) + 32;
+        p::curve(
+            f,
+            cam,
+            [start, (start.0, drop), (at.0, drop), at],
+            2,
+            pal.accent,
+            pal.border,
+        );
+    }
+    if to.is_some() {
+        let (x, y) = cam.point(f64::from(at.0), f64::from(at.1));
+        outline(
+            f,
+            Rect {
+                x: x - 9,
+                y: y - 9,
+                w: 19,
+                h: 19,
+            },
+            if valid { pal.accent } else { 0xe87564 },
         );
     }
 }

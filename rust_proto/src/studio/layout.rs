@@ -1,7 +1,13 @@
 //! Physical world geometry shared by studio rendering and hit-testing.
 //! Slot widths and rack flow follow Wirebay 1's `App::shelves` rules.
 use crate::paint::{Camera, Rect};
-use wirebay::{document::project::Project, instance::UnitId};
+use wirebay::{
+    document::{
+        project::{Project, ProjectLayout, StudioFrame},
+        Document,
+    },
+    instance::UnitId,
+};
 
 const RACK_WIDTH: i32 = 720;
 const HEADER: i32 = 36;
@@ -9,33 +15,14 @@ const PAD: i32 = 12;
 const GAP: i32 = 12;
 
 pub(super) struct Rack {
+    pub id: u32,
     pub rect: Rect,
     pub name: String,
     pub members: Vec<(UnitId, Rect)>,
 }
 
-fn slots(project: &Project, unit: UnitId) -> i32 {
-    let doc = &project.document;
-    let key = doc
-        .instance(unit)
-        .map(|instance| instance.library_key.as_str())
-        .unwrap_or("");
-    match key {
-        "PRE73" => 6,
-        "MICROVERB" | "generic-sink-monitor" => 4,
-        key if key.starts_with("pedal-") => 3,
-        key if key.starts_with("di-")
-            || key.starts_with("source-")
-            || doc.instrument(unit).is_some() =>
-        {
-            4
-        }
-        _ => 12,
-    }
-}
-
-fn module_height(project: &Project, unit: UnitId) -> i32 {
-    if project.document.is_bay(unit) {
+fn module_height(document: &Document, unit: UnitId) -> i32 {
+    if document.is_bay(unit) {
         170
     } else {
         72
@@ -43,69 +30,77 @@ fn module_height(project: &Project, unit: UnitId) -> i32 {
 }
 
 pub(super) fn racks(project: &Project) -> Vec<Rack> {
-    project
-        .layout
+    racks_in(project, &project.layout)
+}
+
+pub(super) fn racks_in(project: &Project, layout: &ProjectLayout) -> Vec<Rack> {
+    layout
         .frames
-        .values()
-        .filter_map(|frame| {
-            let rack = frame.rack.as_ref()?;
-            let width = rack.order.iter().fold(RACK_WIDTH, |width, &id| {
-                width.max(project.document.patch_pairs(id) as i32 * 24 + 16)
-            });
-            let edge = |slot: i32| (f64::from(slot * (width + GAP)) / 12.).round() as i32;
-            let (mut slot, mut y, mut tallest) = (0, HEADER, 0);
-            let mut members = Vec::with_capacity(rack.order.len());
-            for &id in &rack.order {
-                let span = slots(project, id);
-                if slot + span > 12 {
-                    y += tallest + GAP;
-                    slot = 0;
-                    tallest = 0;
-                }
-                let row = Rect {
-                    x: rack.origin[0] + PAD + edge(slot),
-                    y: rack.origin[1] + y,
-                    w: edge(slot + span) - edge(slot) - GAP,
-                    h: module_height(project, id),
-                };
-                tallest = tallest.max(row.h);
-                members.push((id, row));
-                slot += span;
-            }
-            Some(Rack {
-                rect: Rect {
-                    x: rack.origin[0],
-                    y: rack.origin[1],
-                    w: width + 2 * PAD,
-                    h: (y + tallest + PAD).max(100),
-                },
-                name: frame.name.clone(),
-                members,
-            })
-        })
+        .iter()
+        .filter_map(|(&id, frame)| rack(project, id, frame))
         .collect()
 }
 
+pub(super) fn rack(project: &Project, id: u32, frame: &StudioFrame) -> Option<Rack> {
+    let rack = frame.rack.as_ref()?;
+    let width = rack.order.iter().fold(RACK_WIDTH, |width, &id| {
+        width.max(project.document.patch_pairs(id) as i32 * 24 + 16)
+    });
+    let edge = |slot: i32| (f64::from(slot * (width + GAP)) / 12.).round() as i32;
+    let (mut slot, mut y, mut tallest) = (0, HEADER, 0);
+    let mut members = Vec::with_capacity(rack.order.len());
+    for &id in &rack.order {
+        let span = i32::from(wirebay::rack_geometry::slots(&project.document, id));
+        if slot + span > 12 {
+            y += tallest + GAP;
+            slot = 0;
+            tallest = 0;
+        }
+        let row = Rect {
+            x: rack.origin[0] + PAD + edge(slot),
+            y: rack.origin[1] + y,
+            w: edge(slot + span) - edge(slot) - GAP,
+            h: module_height(&project.document, id),
+        };
+        tallest = tallest.max(row.h);
+        members.push((id, row));
+        slot += span;
+    }
+    Some(Rack {
+        id,
+        rect: Rect {
+            x: rack.origin[0],
+            y: rack.origin[1],
+            w: width + 2 * PAD,
+            h: (y + tallest + PAD).max(100),
+        },
+        name: frame.name.clone(),
+        members,
+    })
+}
+
 pub(super) fn free(project: &Project) -> Vec<(UnitId, Rect)> {
-    let members: std::collections::BTreeSet<_> = project
-        .layout
+    free_in(&project.document, &project.layout)
+}
+
+pub(super) fn free_in(document: &Document, layout: &ProjectLayout) -> Vec<(UnitId, Rect)> {
+    let members: std::collections::BTreeSet<_> = layout
         .frames
         .values()
         .flat_map(|frame| frame.members.iter().copied())
         .collect();
-    project
-        .document
+    document
         .units()
         .filter(|id| !members.contains(id))
         .filter_map(|id| {
-            let p = project.layout.rear.get(&id)?.position;
+            let p = layout.rear.get(&id)?.position;
             Some((
                 id,
                 Rect {
                     x: p[0].round() as i32,
                     y: p[1].round() as i32,
                     w: RACK_WIDTH,
-                    h: module_height(project, id),
+                    h: module_height(document, id),
                 },
             ))
         })

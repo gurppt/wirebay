@@ -23,6 +23,9 @@ fn draw(
     let start = Instant::now();
     if state.overview {
         if let Some(project) = state.project.as_ref() {
+            let during_box = state.selection_box.map(|(start, end, mode)| {
+                studio::select_units(project, state.cam, start, end, &state.selected_units, mode)
+            });
             studio::draw(
                 frame,
                 state.cam,
@@ -32,6 +35,9 @@ fn draw(
                 state.selected_port.as_ref(),
                 state.cable_drag.as_ref().map(|(end, point)| (end, *point)),
                 state.bay.side,
+                during_box.as_ref().unwrap_or(&state.selected_units),
+                state.selection_box.map(|(start, end, _)| (start, end)),
+                state.placement_view(project),
             );
         }
     } else {
@@ -205,14 +211,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     c.flush()?;
     let mut frame = Frame::new(width, height);
     let mut transfer = Vec::new();
-    enum Drag {
-        Pan((i32, i32)),
-        Sidebar,
-        Cable,
-        Rack(u32, (i32, i32)),
-        Unit(UnitId, (i32, i32)),
-    }
-    let mut drag: Option<Drag> = None;
+    let mut pointer = super::pointer::Pointer::default();
     let mut dirty = true;
     'running: loop {
         let mut event = c.wait_for_event()?;
@@ -226,147 +225,9 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         dirty = true;
                     }
                 }
-                Event::ButtonPress(e) => {
-                    match e.detail {
-                        1 => {
-                            let point = (e.event_x.into(), e.event_y.into());
-                            if point.0 >= state.sidebar - 3
-                                && point.0 <= state.sidebar + 2
-                                && point.1 >= scene::HEADER
-                                && point.1 < frame.height - scene::STATUS
-                                && state.sidebar != scene::COLLAPSED
-                            {
-                                drag = Some(Drag::Sidebar);
-                            } else if let Some(end) =
-                                state.project.as_ref().filter(|_| state.overview).and_then(
-                                    |project| {
-                                        studio::port_hit(project, state.cam, point, state.bay.side)
-                                    },
-                                )
-                            {
-                                state.click(point, frame.width, frame.height);
-                                state.cable_drag = Some((end, point));
-                                drag = Some(Drag::Cable);
-                                dirty = true;
-                            } else if state.overview
-                                && state
-                                    .project
-                                    .as_ref()
-                                    .and_then(|project| {
-                                        studio::bay_hit(project, state.cam, point, state.bay.side)
-                                    })
-                                    .is_some_and(|(_, _, row)| row == "MODE")
-                            {
-                                dirty = state.click(point, frame.width, frame.height);
-                            } else if let Some(id) =
-                                state.project.as_ref().filter(|_| state.overview).and_then(
-                                    |project| studio::rack_header(project, state.cam, point),
-                                )
-                            {
-                                drag = Some(Drag::Rack(id, point));
-                                state.status = "DRAG RACK / ESC CANCEL".into();
-                                dirty = true;
-                            } else if let Some(id) = state
-                                .project
-                                .as_ref()
-                                .filter(|_| state.overview)
-                                .and_then(|project| studio::hit(project, state.cam, point))
-                            {
-                                drag = Some(Drag::Unit(id, point));
-                                state.status = "DRAG MODULE / ESC CANCEL".into();
-                                dirty = true;
-                            } else if state.click(point, frame.width, frame.height) {
-                                dirty = true;
-                            } else if point.0 >= state.cam.viewport.x
-                                && point.1 >= state.cam.viewport.y
-                                && point.1 < frame.height - scene::STATUS
-                            {
-                                drag = Some(Drag::Pan(point));
-                            }
-                        }
-                        2 if (e.event_x as i32) >= state.cam.viewport.x
-                            && (e.event_y as i32) >= state.cam.viewport.y
-                            && (e.event_y as i32) < frame.height - scene::STATUS =>
-                        {
-                            drag = Some(Drag::Pan((e.event_x.into(), e.event_y.into())))
-                        }
-                        4 | 5
-                            if (e.event_x as i32) >= state.cam.viewport.x
-                                && (e.event_y as i32) >= state.cam.viewport.y
-                                && (e.event_y as i32) < frame.height - scene::STATUS =>
-                        {
-                            state.cam.anchor_zoom(
-                                (e.event_x.into(), e.event_y.into()),
-                                if e.detail == 4 { 1.25 } else { 0.8 },
-                            );
-                            dirty = true;
-                        }
-                        _ => {}
-                    }
-                }
-                Event::ButtonRelease(e) if e.detail == 1 || e.detail == 2 => {
-                    if matches!(drag, Some(Drag::Cable)) {
-                        if let Some((from, _)) = state.cable_drag.take() {
-                            let point = (e.event_x.into(), e.event_y.into());
-                            let target = state.project.as_ref().and_then(|p| {
-                                studio::port_hit(p, state.cam, point, state.bay.side)
-                            });
-                            if let Some(to) = target {
-                                state.patch_ports(from, to);
-                            } else if state
-                                .project
-                                .as_ref()
-                                .is_some_and(|p| studio::empty_canvas(p, state.cam, point))
-                            {
-                                state.disconnect(from);
-                            } else {
-                                state.status = "PATCH CANCELLED / OUTSIDE PORT".into();
-                            }
-                            dirty = true;
-                        }
-                    }
-                    let point: (i32, i32) = (e.event_x.into(), e.event_y.into());
-                    match drag {
-                        Some(Drag::Rack(_, start)) | Some(Drag::Unit(_, start))
-                            if (point.0 - start.0).abs() + (point.1 - start.1).abs() <= 4 =>
-                        {
-                            if matches!(drag, Some(Drag::Unit(..))) {
-                                dirty |= state.click(point, frame.width, frame.height);
-                            }
-                        }
-                        Some(Drag::Rack(id, start)) => {
-                            state.move_rack(id, start, point);
-                            dirty = true;
-                        }
-                        Some(Drag::Unit(id, start)) => {
-                            state.move_unit(id, start, point);
-                            dirty = true;
-                        }
-                        _ => {}
-                    }
-                    drag = None;
-                }
-                Event::MotionNotify(e) => match drag {
-                    Some(Drag::Pan((x, y))) => {
-                        state.cam.x -= (f64::from(e.event_x) - f64::from(x)) / state.cam.zoom;
-                        state.cam.y -= (f64::from(e.event_y) - f64::from(y)) / state.cam.zoom;
-                        drag = Some(Drag::Pan((e.event_x.into(), e.event_y.into())));
-                        dirty = true;
-                    }
-                    Some(Drag::Sidebar) => {
-                        state.sidebar = (e.event_x as i32).clamp(110, (frame.width - 320).max(110));
-                        state.viewport(frame.width, frame.height);
-                        dirty = true;
-                    }
-                    Some(Drag::Cable) => {
-                        if let Some((_, point)) = &mut state.cable_drag {
-                            *point = (e.event_x.into(), e.event_y.into());
-                            dirty = true;
-                        }
-                    }
-                    Some(Drag::Rack(..) | Drag::Unit(..)) => {}
-                    None => {}
-                },
+                Event::ButtonPress(e) => dirty |= pointer.press(&mut state, e, &frame),
+                Event::ButtonRelease(e) => dirty |= pointer.release(&mut state, e),
+                Event::MotionNotify(e) => dirty |= pointer.motion(&mut state, e, &frame),
                 Event::KeyPress(e) => {
                     // Resolve keysyms rather than relying on a server-specific keycode layout.
                     let mapping = c.get_keyboard_mapping(e.detail, 1)?.reply()?;
@@ -383,6 +244,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         state.exit_armed = false;
                     }
                     match sym {
+                        0xff1b if pointer.active() => {
+                            pointer.cancel(&mut state, &frame);
+                            dirty = true;
+                        }
+                        _ if pointer.active() => {}
                         0x7a | 0x5a if e.state.contains(KeyButMask::CONTROL) => {
                             state.step_edit(e.state.contains(KeyButMask::SHIFT));
                             dirty = true;
@@ -426,17 +292,6 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                                 dirty = true;
                             }
                         },
-                        0xff1b if matches!(drag, Some(Drag::Cable)) => {
-                            state.cable_drag = None;
-                            state.status = "REPATCH CANCELLED / ESC".into();
-                            drag = None;
-                            dirty = true;
-                        }
-                        0xff1b if matches!(drag, Some(Drag::Rack(..) | Drag::Unit(..))) => {
-                            state.status = "MOVE CANCELLED / ESC".into();
-                            drag = None;
-                            dirty = true;
-                        }
                         0x71 | 0x51 | 0xff1b => {
                             if state.may_exit() {
                                 break 'running;
@@ -477,6 +332,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         if dirty {
+            pointer.flush(&mut state);
             draw(
                 &c,
                 win,

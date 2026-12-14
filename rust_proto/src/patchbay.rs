@@ -128,12 +128,20 @@ impl Bay {
     }
 
     pub fn from_project(project: &Project, unit: UnitId, side: Side) -> Option<Self> {
+        Self::from_index(project, unit, side, &project.document.cabled_ports())
+    }
+
+    pub fn from_index(
+        project: &Project,
+        unit: UnitId,
+        side: Side,
+        cabled: &wirebay::document::CabledPorts<'_>,
+    ) -> Option<Self> {
         let doc = &project.document;
         let count = doc.patch_pairs(unit);
         if count == 0 {
             return None;
         }
-        let cabled = doc.cabled_ports(); // One index per conversion, not per visible cell.
         let mut pairs = Vec::with_capacity(count);
         for number in 1..=count {
             let make = |row: &str| {
