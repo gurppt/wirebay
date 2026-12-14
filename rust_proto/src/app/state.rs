@@ -65,6 +65,7 @@ pub(super) struct State {
     pub(super) selected_units: BTreeSet<UnitId>,
     pub(super) selection_box: Option<SelectionBox>,
     pub(super) preview: Option<placement::Preview>,
+    pub(super) split: split::Split,
 }
 
 impl State {
@@ -81,20 +82,25 @@ impl State {
         let unit = project
             .as_ref()
             .and_then(|p| p.document.units().find(|&id| p.document.is_bay(id)));
-        let bay = if let (Some(p), Some(id)) = (&project, unit) {
-            patchbay::Bay::from_project(p, id, patchbay::Side::Rear).ok_or("missing patchbay")?
+        let side = project
+            .as_ref()
+            .map_or(patchbay::Side::Rear, split::initial_side);
+        let mut bay = if let (Some(p), Some(id)) = (&project, unit) {
+            patchbay::Bay::from_project(p, id, side).ok_or("missing patchbay")?
         } else if project.is_some() {
             patchbay::Bay::empty()
         } else {
             patchbay::Bay::reference()
         };
+        bay.side = side;
         let view = scene::viewport(width, height, scene::DEFAULT_SIDEBAR);
         let overview = project.is_some();
         let cam = project.as_ref().map_or_else(
             || scene::initial_camera(view),
             |project| studio::fit(project, view),
         );
-        Ok(Self {
+        let split = split::Split::new(project.as_ref(), cam);
+        let mut state = Self {
             cam,
             inactive_cam: scene::initial_camera(view),
             sidebar: scene::DEFAULT_SIDEBAR,
@@ -119,7 +125,11 @@ impl State {
             selected_units: BTreeSet::new(),
             selection_box: None,
             preview: None,
-        })
+            split,
+        };
+        state.viewport(width, height);
+        state.load_cameras();
+        Ok(state)
     }
 
     pub(super) fn select_unit(&mut self, unit: UnitId, mode: SelectionMode) {
@@ -149,8 +159,7 @@ impl State {
     }
 
     pub(super) fn viewport(&mut self, w: i32, h: i32) {
-        self.cam.viewport = scene::viewport(w, h, self.sidebar);
-        self.inactive_cam.viewport = self.cam.viewport;
+        self.resize_views(scene::viewport(w, h, self.sidebar));
     }
 
     pub(super) fn click(&mut self, point: (i32, i32), w: i32, h: i32) -> bool {
@@ -167,6 +176,14 @@ impl State {
                 return true;
             }
             let start = self.sidebar + 3;
+            if self.overview && (start + 104..start + 156).contains(&x) {
+                self.toggle_split();
+                return true;
+            }
+            if self.split_visible() && (start + 158..start + 216).contains(&x) {
+                self.rotate_split();
+                return true;
+            }
             if self.project.is_some()
                 && self.unit.is_some()
                 && (start + 218..start + 294).contains(&x)
@@ -312,21 +329,11 @@ impl State {
         if self.bay.side == side || self.bay.reference {
             return;
         }
-        if let (Some(p), Some(id)) = (&self.project, self.unit) {
-            if let Some(bay) = patchbay::Bay::from_project(p, id, side) {
-                self.bay = bay;
-                self.selected = None;
-                self.selected_port = None;
-                self.status = format!(
-                    "{} / MODE CLICK / DRAG PORTS",
-                    if side == patchbay::Side::Rear {
-                        "REAR"
-                    } else {
-                        "FRONT"
-                    }
-                );
-            }
-        }
+        self.bay.side = side;
+        self.refresh_bay();
+        self.selected = None;
+        self.selected_port = None;
+        self.status = format!("{} / MODE CLICK / DRAG PORTS", split::face_name(side));
     }
 
     pub(super) fn refresh_bay(&mut self) {

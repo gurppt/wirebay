@@ -135,6 +135,7 @@ impl State {
     }
 
     pub(super) fn preview_move(&mut self, end: (i32, i32)) {
+        let destination_cam = self.projection_at(end).map(|pane| pane.camera);
         let (Some(project), Some(preview)) = (&self.project, &mut self.preview) else {
             return;
         };
@@ -143,14 +144,15 @@ impl State {
                 .expect("preview owns its layout");
         }
         let a = studio::world_point(self.cam, preview.start);
-        let b = studio::world_point(self.cam, end);
+        let end_cam = destination_cam.unwrap_or(self.cam);
+        let b = studio::world_point(end_cam, end);
         let translate = |x: i32, from: i32, to: i32| {
             let limit = i32::MAX / 4;
             x.saturating_add(to.saturating_sub(from))
                 .clamp(-limit, limit)
         };
         preview.destination = None;
-        preview.conflict = !studio::in_view(self.cam, end);
+        preview.conflict = destination_cam.is_none();
         preview.lifted.clear();
         let edit = match preview.target {
             Moving::Rack(id) => {
@@ -164,7 +166,7 @@ impl State {
                 Edit::MoveRack { id, before, after }
             }
             Moving::Module(_) => {
-                preview.destination = studio::rack_at(project, self.cam, end);
+                preview.destination = studio::rack_at(project, end_cam, end);
                 preview
                     .lifted
                     .extend(preview.origins.iter().map(|&(id, rect)| {

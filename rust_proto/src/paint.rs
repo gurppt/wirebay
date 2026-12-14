@@ -1,7 +1,7 @@
 //! Clipped software rasterizer; world primitives share one projection.
 pub type Color = u32; // 0x00RRGGBB; native X11 TrueColor conversion in main.
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,

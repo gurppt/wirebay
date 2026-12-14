@@ -238,6 +238,107 @@ pub(super) fn draw_drag(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // The overlay spans both viewports and shares their placement.
+pub fn draw_split_links(
+    f: &mut Frame,
+    area: Rect,
+    pal: &Palette,
+    project: &Project,
+    panes: [Projection; 2],
+    preview: PlacementView<'_>,
+    selected: Option<&End>,
+    drag: Option<(&End, (i32, i32))>,
+) {
+    let rows = layout::racks_in(project, preview.layout)
+        .into_iter()
+        .flat_map(|rack| rack.members)
+        .chain(layout::free_in(&project.document, preview.layout))
+        .chain(preview.lifted.iter().copied())
+        .collect();
+    let end_at = |end: &End, pane: Projection| {
+        let (x, y) = anchor(project, &rows, end, pane.side)?;
+        let screen = pane.camera.point(f64::from(x), f64::from(y));
+        in_view(pane.camera, screen).then_some(screen)
+    };
+    let selected_id = selected.and_then(|end| project.document.attached(end));
+    let moving_id = drag.and_then(|(end, _)| project.document.attached(end));
+    f.clip(area);
+    // The projected endpoints are screen coordinates; clip once across the divider.
+    let screen = Camera {
+        x: f64::from(area.x),
+        y: f64::from(area.y),
+        zoom: 1.,
+        viewport: area,
+    };
+    let line = |f: &mut Frame, a: (i32, i32), b: (i32, i32), ink, highlight| {
+        let control = (b.0 - a.0) / 3;
+        p::curve(
+            f,
+            screen,
+            [a, (a.0 + control, a.1 + 22), (b.0 - control, b.1 + 22), b],
+            if highlight { 3 } else { 2 },
+            ink,
+            pal.border,
+        );
+    };
+    if panes[0].side != panes[1].side {
+        for (&id, cable) in &project.document.cables {
+            if Some(id) == moving_id {
+                continue;
+            }
+            for other in [Some(&cable.b), cable.third_end()].into_iter().flatten() {
+                if cable.a.is_front() == other.is_front() {
+                    continue;
+                }
+                let a = panes.iter().find_map(|&pane| end_at(&cable.a, pane));
+                let b = panes.iter().find_map(|&pane| end_at(other, pane));
+                if let (Some(a), Some(b)) = (a, b) {
+                    line(f, a, b, color(project, pal, cable), Some(id) == selected_id);
+                }
+            }
+        }
+    }
+    if let Some((from, pointer)) = drag {
+        let target = panes.iter().find_map(|pane| {
+            let end = port_hit(project, pane.camera, pointer, pane.side)?;
+            let screen = end_at(&end, *pane)?;
+            Some((end, screen))
+        });
+        let at = target.as_ref().map_or(pointer, |(_, screen)| *screen);
+        let point = |end: &End| {
+            if end == from {
+                Some(at)
+            } else {
+                panes.iter().find_map(|&pane| end_at(end, pane))
+            }
+        };
+        if let Some(cable) = moving_id.and_then(|id| project.document.cables.get(&id)) {
+            if let Some(a) = point(&cable.a) {
+                for other in [Some(&cable.b), cable.third_end()].into_iter().flatten() {
+                    if let Some(b) = point(other) {
+                        line(f, a, b, color(project, pal, cable), true);
+                    }
+                }
+            }
+        } else if let Some(a) = panes.iter().find_map(|&pane| end_at(from, pane)) {
+            line(f, a, at, pal.accent, true);
+        }
+        if let Some((end, (x, y))) = target {
+            let valid = project.document.validate_drop(from, &end).is_ok();
+            outline(
+                f,
+                Rect {
+                    x: x - 9,
+                    y: y - 9,
+                    w: 19,
+                    h: 19,
+                },
+                if valid { pal.accent } else { 0xe87564 },
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

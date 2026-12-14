@@ -28,8 +28,13 @@ ergonomique ou recette Atom/eCafé à ce stade.
   des cartes issues du modèle métier et des placements ; les dix couleurs de
   la palette câbles sont distinctes du thème UI, et les couleurs explicites
   suivent `ProjectLayout.device_palette` quand il existe. Câble sélectionné
-  distingué. Rear et
-  Front montrent la même géométrie de racks avec leurs propres prises.
+  distingué. Rear et Front montrent la même géométrie de racks avec leurs
+  propres prises. Split côte à côte ou empilé : diviseur mobile annulable,
+  face et caméra indépendantes par panneau, changement de face dans le
+  panneau actif. Le même canvas assure le branchement et le repatch entre
+  panneaux ; un câble mixte relie ses deux prises quand elles sont visibles.
+  Câble inter-faces créé et enregistré, puis annulé et réenregistré à
+  800×600 et 1024×600 sous Xvfb. La navigation Split reste locale à la session.
   Clic sur cellule de mode dans le canvas ; glisser de prise à prise et
   débranchement du câble simple sur fond vide utilisent le métier Rust.
 - Glisser l'en-tête d'un rack déplace le rack ; glisser un module le réordonne,
@@ -57,20 +62,19 @@ ergonomique ou recette Atom/eCafé à ce stade.
   (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
   (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (27 tests) et release réussis sur la station de développement.
+  --offline` (28 tests) et release réussis sur la station de développement.
 
 ## Manques explicites et suite
 - Les cartes génériques restent sommaires. Prises masquées sous
   le seuil de zoom de travail et les groupes/labels de baie trop petits à
   800×600. Les règles de couleur des câbles de cas particuliers, badges ×N, les
-  multipaires, les Y et les liens entre faces ne sont pas encore représentés
-  fidèlement. Front n'est pas encore Split.
+  multipaires et les Y demandent encore une représentation fidèle.
 - Branchement par plages, menus contextuels, suppression
   groupée et historique transactionnel complet restent absents.
   Nouveau/Ouvrir/Enregistrer dans le fichier d'origine, bibliothèque, Matrix, éditeur,
   préférences, simulation et inventaire non réintégrés. Ne pas présenter ces
   fonctions comme réalisées.
-- Continuer par qualité des cartes/gestes, faces/Split, puis extraction
+- Continuer par qualité des cartes, gestes sur les assemblages, puis extraction
   minimale de l'historique métier de Wirebay 1
   dans un commit dédié si nécessaire. Regrouper les recettes sous Xvfb ;
   vérifier à 800×600 et 1024×600. Ne pas bloquer l'intégration sur le zoom

@@ -22,24 +22,7 @@ fn draw(
 ) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
     if state.overview {
-        if let Some(project) = state.project.as_ref() {
-            let during_box = state.selection_box.map(|(start, end, mode)| {
-                studio::select_units(project, state.cam, start, end, &state.selected_units, mode)
-            });
-            studio::draw(
-                frame,
-                state.cam,
-                palette,
-                atlas,
-                project,
-                state.selected_port.as_ref(),
-                state.cable_drag.as_ref().map(|(end, point)| (end, *point)),
-                state.bay.side,
-                during_box.as_ref().unwrap_or(&state.selected_units),
-                state.selection_box.map(|(start, end, _)| (start, end)),
-                state.placement_view(project),
-            );
-        }
+        state.draw_canvas(frame, palette, atlas);
     } else {
         scene::draw_world(frame, state.cam, palette, atlas, &state.bay, state.selected);
     }
@@ -56,6 +39,7 @@ fn draw(
         state.cam.zoom,
         state.overview,
         state.selected_port.as_ref(),
+        state.split_visible().then_some(state.split.axis),
     );
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
     let stripe = (100_000 / (frame.width as usize * 4)).clamp(1, 48);
@@ -266,7 +250,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             dirty = true;
                         }
                         0x31 => {
-                            let view = scene::viewport(frame.width, frame.height, state.sidebar);
+                            let view = state.cam.viewport;
                             state.cam = if state.overview {
                                 studio::fit(
                                     state.project.as_ref().expect("overview has project"),

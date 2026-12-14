@@ -7,6 +7,7 @@ type Point = (i32, i32);
 enum Drag {
     Pan(Point, u8, Camera),
     Sidebar(i32),
+    Divider(f64),
     Cable {
         start: Point,
         from: End,
@@ -34,6 +35,15 @@ impl Pointer {
         }
         let point = (e.event_x.into(), e.event_y.into());
         if e.detail == 1
+            && state.divider().is_some_and(|bar| {
+                (bar.x..bar.x + bar.w).contains(&point.0)
+                    && (bar.y..bar.y + bar.h).contains(&point.1)
+            })
+        {
+            self.drag = Some(Drag::Divider(state.split.ratio));
+            return false;
+        }
+        if e.detail == 1
             && state.sidebar != scene::COLLAPSED
             && (state.sidebar - 3..=state.sidebar + 2).contains(&point.0)
             && (scene::HEADER..frame.height - scene::STATUS).contains(&point.1)
@@ -41,6 +51,7 @@ impl Pointer {
             self.drag = Some(Drag::Sidebar(state.sidebar));
             return false;
         }
+        let activated = matches!(e.detail, 1 | 2 | 4 | 5) && state.activate_at(point);
         let canvas = studio::in_view(state.cam, point);
         match e.detail {
             1 if canvas && state.overview => {
@@ -60,11 +71,11 @@ impl Pointer {
                 if canvas {
                     self.drag = Some(Drag::Pan(point, 1, state.cam));
                 }
-                false
+                activated
             }
             2 if canvas => {
                 self.drag = Some(Drag::Pan(point, 2, state.cam));
-                false
+                activated
             }
             4 | 5 if canvas => {
                 state
@@ -133,12 +144,20 @@ impl Pointer {
             Drag::Cable { start, from, .. } => {
                 if moved(start, point) {
                     let project = state.project.as_ref().expect("studio has document");
-                    if let Some(to) = studio::port_hit(project, state.cam, point, state.bay.side) {
-                        state.patch_ports(from, to);
-                    } else if studio::empty_canvas(project, state.cam, point) {
-                        state.disconnect(from);
-                    } else {
-                        state.status = "PATCH CANCELLED / OUTSIDE PORT".into();
+                    match state.projection_at(point) {
+                        Some(pane) if studio::empty_canvas(project, pane.camera, point) => {
+                            state.disconnect(from)
+                        }
+                        Some(pane) => {
+                            if let Some(to) =
+                                studio::port_hit(project, pane.camera, point, pane.side)
+                            {
+                                state.patch_ports(from, to);
+                            } else {
+                                state.status = "PATCH CANCELLED / OUTSIDE PORT".into();
+                            }
+                        }
+                        None => state.status = "PATCH CANCELLED / OUTSIDE CANVAS".into(),
                     }
                 }
             }
@@ -148,7 +167,7 @@ impl Pointer {
                 state.select_unit(unit, SelectionMode::Replace)
             }
             Drag::Placement(Moving::Rack(_), _) => state.status = "RACK / DRAG TO MOVE".into(),
-            Drag::Sidebar(_) | Drag::Pan(..) => return false,
+            Drag::Sidebar(_) | Drag::Divider(_) | Drag::Pan(..) => return false,
         }
         self.clear_preview(state);
         true
@@ -171,6 +190,7 @@ impl Pointer {
                 state.sidebar = point.0.clamp(110, (frame.width - 320).max(110));
                 state.viewport(frame.width, frame.height);
             }
+            Some(Drag::Divider(_)) => state.resize_split(point),
             Some(Drag::Cable { start, from, .. }) => {
                 state.cable_drag = moved(*start, point).then(|| (from.clone(), point));
             }
@@ -191,6 +211,7 @@ impl Pointer {
         match self.drag.take() {
             Some(Drag::Pan(_, _, camera)) => state.cam = camera,
             Some(Drag::Sidebar(width)) => state.sidebar = width,
+            Some(Drag::Divider(ratio)) => state.split.ratio = ratio,
             Some(Drag::Cable {
                 previous_port,
                 previous_units,

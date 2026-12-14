@@ -443,6 +443,93 @@ fn group_drop_previews_an_ordered_insertion_and_undoes_in_one_step() {
 }
 
 #[test]
+fn split_uses_each_panes_camera_for_cross_face_drop_and_undo() {
+    use patchbay::Side;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let project = Project::load(&fixture).unwrap();
+    let mut state = State::new(800, 600, Some(project), None).unwrap();
+    state.toggle_split();
+    assert_eq!(state.bay.side, Side::Rear);
+    state.cam.zoom = 1.;
+    let rear = state.active_projection();
+    let second = state.other_projection().unwrap().camera.viewport;
+    assert!(state.activate_at((second.x + 10, second.y + 10)));
+    assert_eq!(state.bay.side, Side::Front);
+    state.cam.x = 2.;
+    state.cam.zoom = 1.25;
+    let front = state.active_projection();
+    assert_eq!(
+        state.other_projection().unwrap().camera.zoom,
+        rear.camera.zoom
+    );
+    let bay = state.unit.unwrap();
+    let from = End::new(bay, "rear-top-24");
+    let to = End::new(bay, "front-top-1");
+    let project = state.project.as_ref().unwrap();
+    assert!(project.document.validate_drop(&from, &to).is_ok());
+    let start = studio::socket_position(project, rear, &from);
+    let end = studio::socket_position(project, front, &to);
+    let frame = Frame::new(800, 600);
+    let mut pointer = pointer::Pointer::default();
+    assert!(pointer.press(
+        &mut state,
+        ButtonPressEvent {
+            detail: 1,
+            event_x: start.0 as i16,
+            event_y: start.1 as i16,
+            ..Default::default()
+        },
+        &frame
+    ));
+    assert!(pointer.motion(
+        &mut state,
+        MotionNotifyEvent {
+            event_x: end.0 as i16,
+            event_y: end.1 as i16,
+            ..Default::default()
+        },
+        &frame
+    ));
+    assert!(state.undo.is_empty());
+    assert!(pointer.release(
+        &mut state,
+        ButtonReleaseEvent {
+            detail: 1,
+            event_x: end.0 as i16,
+            event_y: end.1 as i16,
+            ..Default::default()
+        }
+    ));
+    let doc = &state.project.as_ref().unwrap().document;
+    let id = doc.attached(&from).unwrap();
+    assert_eq!(doc.attached(&to), Some(id));
+    assert!(doc.cables[&id].is_cross_face());
+    state.step_edit(false);
+    assert!(state
+        .project
+        .as_ref()
+        .unwrap()
+        .document
+        .attached(&from)
+        .is_none());
+    state.step_edit(true);
+    assert_eq!(
+        state.project.as_ref().unwrap().document.attached(&from),
+        Some(id)
+    );
+
+    state.rotate_split();
+    let divider = state.divider().unwrap();
+    assert_eq!(divider.h, 6);
+    state.resize_split((divider.x + 8, divider.y + 60));
+    assert!(state.divider().unwrap().y > divider.y);
+    state.toggle_split();
+    assert!(state.other_projection().is_none());
+    assert_eq!(state.cam.zoom, rear.camera.zoom);
+}
+
+#[test]
 fn fold_state_is_persisted_and_participates_in_undo_redo() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fixtures/wirebay-lab-base.wirebay.json");

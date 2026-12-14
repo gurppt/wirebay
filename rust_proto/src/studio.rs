@@ -132,12 +132,28 @@ pub use interaction::{
     rack_at, rack_header, select_units, unit_rects, world_point,
 };
 
+#[derive(Clone, Copy)]
 pub struct PlacementView<'a> {
     pub layout: &'a ProjectLayout,
     pub lifted: &'a [(UnitId, Rect)],
     pub destination: Option<u32>,
     pub moving_rack: Option<u32>,
     pub conflict: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Projection {
+    pub camera: Camera,
+    pub side: Side,
+}
+
+pub use cable::draw_split_links;
+
+#[cfg(test)]
+pub fn socket_position(project: &Project, pane: Projection, end: &End) -> (i32, i32) {
+    let rows = unit_rects(project).into_iter().collect();
+    let (x, y) = cable::anchor(project, &rows, end, pane.side).unwrap();
+    pane.camera.point(f64::from(x), f64::from(y))
 }
 
 fn drag_rect(start: (i32, i32), end: (i32, i32)) -> Rect {
@@ -186,6 +202,7 @@ pub fn draw(
     selected_units: &BTreeSet<UnitId>,
     selection_box: Option<((i32, i32), (i32, i32))>,
     preview: PlacementView<'_>,
+    draw_local_drag: bool,
 ) {
     f.clip(cam.viewport);
     f.rect(cam.viewport, pal.canvas);
@@ -288,7 +305,7 @@ pub fn draw(
     if let Some((start, end)) = selection_box {
         outline(f, drag_rect(start, end), pal.accent);
     }
-    if let Some((from, pointer)) = drag {
+    if let Some((from, pointer)) = drag.filter(|_| draw_local_drag) {
         cable::draw_drag(f, cam, pal, project, side, &rows, from, pointer);
     }
 }

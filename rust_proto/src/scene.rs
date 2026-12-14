@@ -341,6 +341,7 @@ pub fn draw_ui(
     zoom: f64,
     overview: bool,
     selected_port: Option<&End>,
+    split: Option<wirebay::document::project::ProjectSplit>,
 ) {
     let (w, h) = (f.width, f.height);
     f.clip(Rect { x: 0, y: 0, w, h });
@@ -379,6 +380,8 @@ pub fn draw_ui(
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
+        } else if split.is_some() {
+            "STUDIO / SPLIT"
         } else if overview {
             if bay.side == Side::Rear {
                 "STUDIO / REAR"
@@ -423,7 +426,43 @@ pub fn draw_ui(
             pal,
         );
     }
-    if !overview || unit.is_some() {
+    if overview {
+        button(
+            f,
+            atlas,
+            screen,
+            Rect {
+                x: start + 104,
+                y: 25,
+                w: 52,
+                h: 21,
+            },
+            "SPLIT",
+            split.is_some(),
+            pal,
+        );
+        if let Some(axis) = split {
+            let label = match axis {
+                wirebay::document::project::ProjectSplit::SideBySide => "SIDE",
+                wirebay::document::project::ProjectSplit::Stacked => "STACK",
+            };
+            button(
+                f,
+                atlas,
+                screen,
+                Rect {
+                    x: start + 158,
+                    y: 25,
+                    w: 58,
+                    h: 21,
+                },
+                label,
+                false,
+                pal,
+            );
+        }
+    }
+    {
         button(
             f,
             atlas,
