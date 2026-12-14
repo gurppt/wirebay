@@ -276,6 +276,39 @@ fn disconnect_on_studio_background_restores_cable_and_routes_on_undo() {
 }
 
 #[test]
+fn disconnecting_an_insert_branch_restores_the_complete_y_on_undo() {
+    use wirebay::document::{reference_unit, Document};
+    let mut project = Project {
+        document: Document::studio(),
+        sources: Vec::new(),
+        tests: Vec::new(),
+        layout: Default::default(),
+    };
+    let insert = End::new(reference_unit("CR1604"), "busL");
+    let send = End::new(reference_unit("MICROVERB"), "in1");
+    let return_end = End::new(reference_unit("MICROVERB"), "out1");
+    let id = project
+        .document
+        .connect_insert_y(insert, send, return_end.clone())
+        .unwrap();
+    project
+        .layout
+        .routes
+        .insert((id, true), RouteDrawing::default());
+    let original = project.revision().unwrap();
+    let mut state = State::new(800, 600, Some(project), None).unwrap();
+    state.disconnect(return_end);
+    let project = state.project.as_ref().unwrap();
+    assert!(!project.document.cables.contains_key(&id));
+    assert!(!project.layout.routes.contains_key(&(id, true)));
+    state.step_edit(false);
+    assert_eq!(
+        state.project.as_ref().unwrap().revision().unwrap(),
+        original
+    );
+}
+
+#[test]
 fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fixtures/wirebay-lab-base.wirebay.json");
@@ -527,6 +560,84 @@ fn split_uses_each_panes_camera_for_cross_face_drop_and_undo() {
     state.toggle_split();
     assert!(state.other_projection().is_none());
     assert_eq!(state.cam.zoom, rear.camera.zoom);
+}
+
+#[test]
+fn group_delete_restores_rack_order_cables_and_multipair_reservations() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let mut project = Project::load(&fixture).unwrap();
+    let units = [UnitId(1), UnitId(2)];
+    let lanes = project
+        .document
+        .cables
+        .iter()
+        .filter(|(_, cable)| {
+            !cable.is_front()
+                && cable.third_end().is_none()
+                && [cable.plug_a.plug, cable.plug_b.plug]
+                    .into_iter()
+                    .all(|plug| plug != wirebay::document::Plug::Unknown)
+                && cable.ends().any(|end| units.contains(&end.unit))
+        })
+        .map(|(&id, _)| id)
+        .take(2)
+        .collect();
+    let mut pair = project.document.propose_multipair(&lanes).unwrap();
+    pair.name = "Removal test".into();
+    let pair_id = project.document.next_multipair().unwrap();
+    project
+        .document
+        .swap_multipair(pair_id, Some(pair.clone()))
+        .unwrap();
+    let cable = *lanes.first().unwrap();
+    project
+        .layout
+        .routes
+        .insert((cable, false), RouteDrawing::default());
+    project.layout.unfolded.insert(units[0]);
+    let original = project.revision().unwrap();
+    let a_lane_end = project.document.cables[&cable].a.clone();
+    let mut state = State::new(1024, 600, Some(project), None).unwrap();
+    state.disconnect(a_lane_end);
+    let project = state.project.as_ref().unwrap();
+    assert_eq!(project.document.multipairs()[&pair_id], pair);
+    assert_eq!(pair.connected(&project.document), 1);
+    state.step_edit(false);
+    assert_eq!(
+        state.project.as_ref().unwrap().revision().unwrap(),
+        original
+    );
+    state.selected_units.extend(units);
+    state.delete_modules();
+    let project = state.project.as_ref().unwrap();
+    assert!(units
+        .iter()
+        .all(|&id| project.document.instance(id).is_none()));
+    assert_eq!(project.document.multipairs()[&pair_id], pair);
+    assert_eq!(pair.connected(&project.document), 0);
+    assert!(!project.layout.routes.contains_key(&(cable, false)));
+    assert!(!project.layout.unfolded.contains(&units[0]));
+    assert_eq!(state.undo.len(), 1);
+    let copy = PathBuf::from(format!(
+        "/tmp/opencode/wb-remove-test-{}.wirebay.json",
+        std::process::id()
+    ));
+    project.save(&copy, false).unwrap();
+    let loaded = Project::load(&copy).unwrap();
+    assert_eq!(loaded.revision().unwrap(), project.revision().unwrap());
+    std::fs::remove_file(copy).unwrap();
+
+    state.step_edit(false);
+    assert_eq!(
+        state.project.as_ref().unwrap().revision().unwrap(),
+        original
+    );
+    state.step_edit(true);
+    assert_eq!(
+        state.project.as_ref().unwrap().revision().unwrap(),
+        loaded.revision().unwrap()
+    );
 }
 
 #[test]

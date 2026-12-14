@@ -36,11 +36,17 @@ ergonomique ou recette Atom/eCafé à ce stade.
   Câble inter-faces créé et enregistré, puis annulé et réenregistré à
   800×600 et 1024×600 sous Xvfb. La navigation Split reste locale à la session.
   Clic sur cellule de mode dans le canvas ; glisser de prise à prise et
-  débranchement du câble simple sur fond vide utilisent le métier Rust.
+  débranchement sur fond vide utilisent le métier Rust. Retirer un Y retire
+  l'assemblage entier ; retirer une voie de multipaire laisse sa réservation.
+  Undo restaure le câble physique, ses fiches et le dessin de ses branches.
 - Glisser l'en-tête d'un rack déplace le rack ; glisser un module le réordonne,
   le transfère vers un autre rack ou le place sur le canvas libre. Les
   modules sélectionnés se déplacent ensemble. Le fond permet une sélection
   rectangulaire (Maj ajoute, Ctrl bascule) ; bouton milieu pour le pan.
+  Suppr enlève le groupe et ses câbles dans une opération réversible, avec
+  restauration des IDs, placements, réservations et dessins. Enregistrement
+  et réouverture de la copie testés ; geste, sauvegarde et undo vérifiés sous
+  Xvfb aux deux tailles.
   Racks, cartes, câbles et relations utilisent la géométrie provisoire pendant
   le glissé. Au transfert, les autres cartes se réorganisent et l'emplacement
   proposé est marqué ; les nouveaux chevauchements, cadres verrouillés et
@@ -62,15 +68,16 @@ ergonomique ou recette Atom/eCafé à ce stade.
   (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
   (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (28 tests) et release réussis sur la station de développement.
+  --offline` (30 tests), vérifications Wirebay 1 et release réussis sur la
+  station de développement. Pas de mesure sur matériel Atom/eCafé.
 
 ## Manques explicites et suite
 - Les cartes génériques restent sommaires. Prises masquées sous
   le seuil de zoom de travail et les groupes/labels de baie trop petits à
   800×600. Les règles de couleur des câbles de cas particuliers, badges ×N, les
   multipaires et les Y demandent encore une représentation fidèle.
-- Branchement par plages, menus contextuels, suppression
-  groupée et historique transactionnel complet restent absents.
+- Branchement par plages, menus contextuels et historique transactionnel
+  commun pour l'ensemble des éditions restent à intégrer.
   Nouveau/Ouvrir/Enregistrer dans le fichier d'origine, bibliothèque, Matrix, éditeur,
   préférences, simulation et inventaire non réintégrés. Ne pas présenter ces
   fonctions comme réalisées.

@@ -200,11 +200,11 @@ pub(super) fn draw_drag(
         .as_ref()
         .and_then(|end| anchor(project, rows, end, side))
         .unwrap_or_else(|| world_point(cam, pointer));
-    if let Some(cable) = project
+    let existing = project
         .document
         .attached(from)
-        .and_then(|id| project.document.cables.get(&id))
-    {
+        .and_then(|id| project.document.cables.get(&id));
+    if let Some(cable) = existing {
         draw(f, cam, pal, project, cable, true, |end| {
             if end == from {
                 Some(at)
@@ -235,7 +235,16 @@ pub(super) fn draw_drag(
             },
             if valid { pal.accent } else { 0xe87564 },
         );
+    } else if existing.is_some() && empty_canvas(project, cam, pointer) {
+        disconnect_hint(f, cam.viewport, pointer, pal);
     }
+}
+
+fn disconnect_hint(f: &mut Frame, area: Rect, pointer: (i32, i32), pal: &Palette) {
+    let x = (pointer.0 + 8).min(area.x + area.w - 72);
+    let y = (pointer.1 + 6).min(area.y + area.h - 16);
+    f.rect(Rect { x, y, w: 70, h: 15 }, pal.chrome);
+    p::screen_text(f, x + 3, y + 1, "DISCONNECT", Face::Body, 66, pal.text);
 }
 
 #[allow(clippy::too_many_arguments)] // The overlay spans both viewports and shares their placement.
@@ -335,6 +344,12 @@ pub fn draw_split_links(
                 },
                 if valid { pal.accent } else { 0xe87564 },
             );
+        } else if moving_id.is_some()
+            && panes
+                .iter()
+                .any(|pane| empty_canvas(project, pane.camera, pointer))
+        {
+            disconnect_hint(f, area, pointer, pal);
         }
     }
 }

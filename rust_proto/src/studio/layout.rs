@@ -46,6 +46,19 @@ pub(super) fn rack(project: &Project, id: u32, frame: &StudioFrame) -> Option<Ra
     let width = rack.order.iter().fold(RACK_WIDTH, |width, &id| {
         width.max(project.document.patch_pairs(id) as i32 * 24 + 16)
     });
+    if frame.folded {
+        return Some(Rack {
+            id,
+            rect: Rect {
+                x: rack.origin[0],
+                y: rack.origin[1],
+                w: width + 2 * PAD,
+                h: 44,
+            },
+            name: frame.name.clone(),
+            members: Vec::new(),
+        });
+    }
     let edge = |slot: i32| (f64::from(slot * (width + GAP)) / 12.).round() as i32;
     let (mut slot, mut y, mut tallest) = (0, HEADER, 0);
     let mut members = Vec::with_capacity(rack.order.len());

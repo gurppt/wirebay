@@ -265,15 +265,22 @@ pub fn draw(
                 w: outer.w,
                 h: HEADER,
             });
-            p::screen_text(
-                f,
-                header.x + 5,
-                header.y + 2,
-                &rack.name,
-                Face::Body,
-                header.w - 10,
-                pal.text,
-            );
+            if header.h >= 9 {
+                let face = if header.h >= 15 {
+                    Face::Body
+                } else {
+                    Face::Micro
+                };
+                p::screen_text(
+                    f,
+                    header.x + 5,
+                    header.y + 1,
+                    &rack.name,
+                    face,
+                    header.w - 10,
+                    pal.text,
+                );
+            }
         }
         for &(id, row) in &rack.members {
             if !moving.contains_key(&id) {

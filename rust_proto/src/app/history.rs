@@ -96,13 +96,6 @@ impl State {
             return;
         };
         let cable = doc.cables[&id].clone();
-        if doc.multipair_for(id).is_some()
-            || cable.insert_y.is_some()
-            || cable.distribution_y.is_some()
-        {
-            self.status = "ASSEMBLY: DISCONNECT IN FULL EDITOR".into();
-            return;
-        }
         let routes = project
             .layout
             .routes
@@ -122,13 +115,34 @@ impl State {
         self.status = format!("CABLE #{id} DISCONNECTED / UNSAVED | CTRL Z UNDO");
     }
 
+    pub(super) fn delete_modules(&mut self) {
+        if !self.overview || self.selected_units.is_empty() {
+            return;
+        }
+        let project = self.project.as_mut().expect("canvas has document");
+        let units: Vec<_> = self.selected_units.iter().copied().collect();
+        match project.remove_modules(&units) {
+            Ok(removed) => {
+                self.status = format!("{} MODULE(S) REMOVED / CTRL Z UNDO", units.len());
+                self.push_edit(Edit::Remove {
+                    units,
+                    removed: Some(removed),
+                });
+                self.selected_units.clear();
+                self.selected_port = None;
+                self.refresh_bay();
+            }
+            Err(error) => self.status = format!("REMOVE FAILED: {error}"),
+        }
+    }
+
     pub(super) fn step_edit(&mut self, redo: bool) {
         let entry = if redo {
             self.redo.pop()
         } else {
             self.undo.pop_back()
         };
-        let Some(entry) = entry else {
+        let Some(mut entry) = entry else {
             self.status = "NOTHING TO UNDO / REDO".into();
             return;
         };
@@ -136,7 +150,7 @@ impl State {
             return;
         };
         let doc = &mut project.document;
-        let outcome = match &entry {
+        let outcome = match &mut entry {
             Edit::Mode(mode) => {
                 let expected = if redo { mode.before } else { mode.after };
                 let value = if redo { mode.after } else { mode.before };
@@ -184,7 +198,9 @@ impl State {
                         Ok(())
                     }
                 } else if doc.cables.contains_key(id)
-                    || doc.validate_drop(&cable.a, &cable.b).is_err()
+                    || cable
+                        .ends()
+                        .any(|end| doc.socket(end).is_none() || doc.occupied(end))
                     || routes
                         .iter()
                         .any(|(key, _)| project.layout.routes.contains_key(key))
@@ -211,6 +227,19 @@ impl State {
                         project.layout.unfolded.remove(unit);
                     }
                     Ok(())
+                }
+            }
+            Edit::Remove { units, removed } => {
+                if redo {
+                    project
+                        .remove_modules(units)
+                        .map(|record| *removed = Some(record))
+                } else {
+                    let record = removed.take().expect("undo has the removed modules");
+                    project.restore_modules(record).map_err(|record| {
+                        *removed = Some(record);
+                        "module or cable conflicts with the current project"
+                    })
                 }
             }
         };
@@ -244,6 +273,14 @@ impl State {
             Edit::MoveRack { id, .. } => format!("RACK {id}"),
             Edit::Arrange { positions, .. } => format!("{} MODULE(S)", positions.len()),
             Edit::Unfold { unit, .. } => format!("RELATIONS {}", project.document.alias(*unit)),
+            Edit::Remove { units, .. } => {
+                self.selected_units.clear();
+                if !redo {
+                    self.selected_units.extend(units.iter().copied());
+                }
+                self.selected_port = None;
+                format!("REMOVE {} MODULE(S)", units.len())
+            }
         };
         if redo {
             self.undo.push_back(entry);

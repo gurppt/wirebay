@@ -245,6 +245,10 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             state.save_copy();
                             dirty = true;
                         }
+                        0xffff => {
+                            state.delete_modules();
+                            dirty = true;
+                        }
                         0x46 if e.state.contains(KeyButMask::SHIFT) => {
                             state.toggle_fold();
                             dirty = true;

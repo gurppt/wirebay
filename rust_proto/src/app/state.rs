@@ -42,6 +42,10 @@ pub(super) enum Edit {
         unit: UnitId,
         before: bool,
     },
+    Remove {
+        units: Vec<UnitId>,
+        removed: Option<Box<wirebay::document::project::RemovedModules>>,
+    },
 }
 
 pub(super) struct State {
@@ -146,7 +150,10 @@ impl State {
             self.unit = Some(unit);
             self.refresh_bay();
         }
-        self.status = format!("{} MODULE(S) SELECTED", self.selected_units.len());
+        self.status = format!(
+            "{} MODULE(S) SELECTED | DEL REMOVE",
+            self.selected_units.len()
+        );
     }
 
     pub(super) fn select_box(&mut self, start: (i32, i32), end: (i32, i32), mode: SelectionMode) {
@@ -154,7 +161,10 @@ impl State {
             self.selected_units =
                 studio::select_units(project, self.cam, start, end, &self.selected_units, mode);
             self.selected_port = None;
-            self.status = format!("{} MODULE(S) SELECTED", self.selected_units.len());
+            self.status = format!(
+                "{} MODULE(S) SELECTED | DEL REMOVE",
+                self.selected_units.len()
+            );
         }
     }
 
@@ -337,10 +347,22 @@ impl State {
     }
 
     pub(super) fn refresh_bay(&mut self) {
-        if let (Some(p), Some(id)) = (&self.project, self.unit) {
-            if let Some(bay) = patchbay::Bay::from_project(p, id, self.bay.side) {
-                self.bay = bay;
-            }
+        if let Some(project) = &self.project {
+            self.unit = self
+                .unit
+                .filter(|&id| project.document.is_bay(id))
+                .or_else(|| {
+                    project
+                        .document
+                        .units()
+                        .find(|&id| project.document.is_bay(id))
+                });
+            let side = self.bay.side;
+            self.bay = self
+                .unit
+                .and_then(|id| patchbay::Bay::from_project(project, id, side))
+                .unwrap_or_else(patchbay::Bay::empty);
+            self.bay.side = side;
         }
     }
 
