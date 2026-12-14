@@ -1,7 +1,6 @@
 use super::{App, Drag, View};
 use crate::layout::{Viewport, P};
-
-const BAR: i32 = 6;
+use wirebay::split_geometry;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SplitAxis {
@@ -43,23 +42,18 @@ impl App {
         self.update_viewports();
     }
 
-    fn split_extent(&self, axis: SplitAxis) -> (Viewport, i32, i32) {
-        let area = self.canvas_area();
-        let extent = match axis {
+    fn split_size(area: Viewport, axis: SplitAxis) -> i32 {
+        match axis {
             SplitAxis::SideBySide => area.width,
             SplitAxis::Stacked => area.height,
-        };
-        let bar = BAR.min((extent - 2).max(0));
-        (area, (extent - bar).max(2), bar)
+        }
     }
 
     pub(crate) fn update_viewports(&mut self) {
         let area = self.canvas_area();
         let (first, second) = self.split.map_or((area, area), |axis| {
-            let (_, extent, bar) = self.split_extent(axis);
-            let first = (self.split_ratio * f64::from(extent)).round() as i32;
-            let margin = 96.min(extent / 2);
-            let first = first.clamp(margin, extent - margin);
+            let (first, bar, second) =
+                split_geometry::sizes(Self::split_size(area, axis), self.split_ratio);
             match axis {
                 SplitAxis::SideBySide => (
                     Viewport {
@@ -68,7 +62,7 @@ impl App {
                     },
                     Viewport {
                         x: area.x + first + bar,
-                        width: extent - first,
+                        width: second,
                         ..area
                     },
                 ),
@@ -79,7 +73,7 @@ impl App {
                     },
                     Viewport {
                         y: area.y + first + bar,
-                        height: extent - first,
+                        height: second,
                         ..area
                     },
                 ),
@@ -155,12 +149,12 @@ impl App {
 
     pub(super) fn move_divider(&mut self, screen: P) {
         let Some(axis) = self.split else { return };
-        let (area, extent, bar) = self.split_extent(axis);
+        let area = self.canvas_area();
         let at = match axis {
             SplitAxis::SideBySide => screen.x - f64::from(area.x),
             SplitAxis::Stacked => screen.y - f64::from(area.y),
         };
-        self.split_ratio = ((at - f64::from(bar) / 2.) / f64::from(extent)).clamp(0., 1.);
+        self.split_ratio = split_geometry::ratio_at(Self::split_size(area, axis), at);
         self.update_viewports();
     }
 }

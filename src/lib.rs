@@ -6,3 +6,4 @@ pub mod model_relation;
 pub mod rack_geometry;
 pub mod selection_mode;
 pub mod simulation;
+pub mod split_geometry;
