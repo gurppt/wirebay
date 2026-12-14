@@ -1,5 +1,5 @@
 //! Analog fan-outs with a shared length and an explicit lane order.
-use super::{inventory::CableSpec, Document, Plug};
+use super::{inventory::CableSpec, Cable, Document, End, Plug};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +24,16 @@ pub struct Lane {
 }
 
 impl Multipair {
+    pub fn connected_lanes<'a>(
+        &'a self,
+        doc: &'a Document,
+    ) -> impl Iterator<Item = (Lane, &'a Cable)> {
+        self.lanes
+            .iter()
+            .flatten()
+            .filter_map(|&lane| Some((lane, doc.cables.get(&lane.cable)?)))
+    }
+
     pub fn connected(&self, doc: &Document) -> usize {
         self.lanes
             .iter()
@@ -70,6 +80,16 @@ impl Multipair {
             .map(|(plug, count)| format!("{count}×{}", plug.short()))
             .collect::<Vec<_>>()
             .join(" + ")
+    }
+}
+
+impl Lane {
+    pub fn ends(self, cable: &Cable) -> [&End; 2] {
+        if self.reversed {
+            [&cable.b, &cable.a]
+        } else {
+            [&cable.a, &cable.b]
+        }
     }
 }
 

@@ -722,6 +722,27 @@ impl Document {
         }
         Ok(())
     }
+    pub fn cable_color_owner(&self, cable: &Cable) -> UnitId {
+        let a = &cable.a;
+        let b = &cable.b;
+        let output = |end: &End| {
+            self.socket(end)
+                .is_some_and(|socket| socket.role == Role::Output)
+        };
+        match (self.is_bay(a.unit), self.is_bay(b.unit)) {
+            (false, true) => a.unit,
+            (true, false) => b.unit,
+            (false, false) if output(a) != output(b) => {
+                if output(a) {
+                    a.unit
+                } else {
+                    b.unit
+                }
+            }
+            _ => a.unit.min(b.unit),
+        }
+    }
+
     pub fn validate_drop(&self, from: &End, to: &End) -> Result<(), &'static str> {
         if let Some(id) = self.attached(from) {
             if from != to && self.occupied(to) {

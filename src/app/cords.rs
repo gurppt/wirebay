@@ -1,7 +1,7 @@
 //! World-space cord geometry and its projection for drawing, hit-testing and flow.
 use super::{App, View};
 use crate::{
-    document::{Cable, Role},
+    document::Cable,
     instance::UnitId,
     layout::{p, Camera, P},
     selection::Rect,
@@ -159,28 +159,7 @@ impl App {
     }
 
     pub(crate) fn cable_owner(&self, cable: &Cable) -> Option<UnitId> {
-        let hardware_a = !self.doc.is_bay(cable.a.unit);
-        let hardware_b = !self.doc.is_bay(cable.b.unit);
-        match (hardware_a, hardware_b) {
-            (true, false) => Some(cable.a.unit),
-            (false, true) => Some(cable.b.unit),
-            (true, true) => {
-                let output_b = self
-                    .doc
-                    .socket(&cable.b)
-                    .is_some_and(|s| s.role == Role::Output);
-                let output_a = self
-                    .doc
-                    .socket(&cable.a)
-                    .is_some_and(|s| s.role == Role::Output);
-                Some(match (output_a, output_b) {
-                    (true, false) => cable.a.unit,
-                    (false, true) => cable.b.unit,
-                    _ => cable.a.unit.min(cable.b.unit),
-                })
-            }
-            _ => Some(cable.a.unit.min(cable.b.unit)),
-        }
+        Some(self.doc.cable_color_owner(cable))
     }
 }
 

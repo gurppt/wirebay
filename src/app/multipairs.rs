@@ -482,11 +482,8 @@ impl App {
         let mut center_a = p(0., 0.);
         let mut center_b = p(0., 0.);
         let branches: Vec<_> = pair
-            .lanes
-            .iter()
-            .flatten()
-            .filter_map(|lane| {
-                let cable = self.doc.cables.get(&lane.cable)?;
+            .connected_lanes(&self.doc)
+            .filter_map(|(lane, cable)| {
                 if self.folded_owner(cable.a.unit).is_some()
                     || self.folded_owner(cable.b.unit).is_some()
                     || !self.unfolded.contains(&cable.a.unit)
@@ -494,11 +491,7 @@ impl App {
                 {
                     return None;
                 }
-                let (a, b) = if lane.reversed {
-                    (&cable.b, &cable.a)
-                } else {
-                    (&cable.a, &cable.b)
-                };
+                let [a, b] = lane.ends(cable);
                 let (from, from_direction) = self.layout.terminal(a);
                 let (to, to_direction) = self.layout.terminal(b);
                 let exit_a = from + from_direction * 12.;
@@ -512,7 +505,6 @@ impl App {
             return None;
         }
         let count = branches.len() as f64;
-        let dock = |t| (center_a + (center_b - center_a) * t) * (1. / count);
         let clear = |a, b, own_panel| {
             !blocks
                 .iter()
@@ -525,48 +517,28 @@ impl App {
                     rect.intersects_segment(a, b)
                 })
         };
-        let direction = center_b - center_a;
-        let normal = if direction.x.abs() >= direction.y.abs() {
-            p(0., 1.)
-        } else {
-            p(1., 0.)
-        };
-        let (mut start, mut end) = (dock(0.30), dock(0.70));
-        if (end - start).x.hypot((end - start).y) < 1. {
-            let center = dock(0.50);
-            start = center - p(24., 0.);
-            end = center + p(24., 0.);
-        }
-        // Prefer a fully clear placement, then a clear trunk, then the
-        // central placement. A valid assembly always retains its fan-out.
-        let mut clear_trunk = None;
-        let mut clear_fanout = None;
-        for offset in [0., 24., -24., 48., -48., 96., -96., 144., -144.] {
-            let (start, end) = (start + normal * offset, end + normal * offset);
-            if !clear(start, end, None) {
-                continue;
-            }
-            clear_trunk.get_or_insert((start, end));
-            if branches
-                .iter()
-                .all(|(id, reversed, [a, exit_a, exit_b, b])| {
-                    let cable = &self.doc.cables[id];
-                    let (left, right) = if *reversed {
-                        (cable.b.unit, cable.a.unit)
-                    } else {
-                        (cable.a.unit, cable.b.unit)
-                    };
-                    clear(*a, *exit_a, Some(left))
-                        && clear(*exit_a, start, Some(left))
-                        && clear(end, *exit_b, Some(right))
-                        && clear(*exit_b, *b, Some(right))
-                })
-            {
-                clear_fanout = Some((start, end));
-                break;
-            }
-        }
-        let (start, end) = clear_fanout.or(clear_trunk).unwrap_or((start, end));
+        let [start, end] = wirebay::assembly_geometry::multipair_trunk(
+            (center_a.x / count, center_a.y / count),
+            (center_b.x / count, center_b.y / count),
+            |[start, end]| clear(p(start.0, start.1), p(end.0, end.1), None),
+            |[start, end]| {
+                let (start, end) = (p(start.0, start.1), p(end.0, end.1));
+                branches
+                    .iter()
+                    .all(|(id, reversed, [a, exit_a, exit_b, b])| {
+                        let cable = &self.doc.cables[id];
+                        let (left, right) = if *reversed {
+                            (cable.b.unit, cable.a.unit)
+                        } else {
+                            (cable.a.unit, cable.b.unit)
+                        };
+                        clear(*a, *exit_a, Some(left))
+                            && clear(*exit_a, start, Some(left))
+                            && clear(end, *exit_b, Some(right))
+                            && clear(*exit_b, *b, Some(right))
+                    })
+            },
+        );
         Some(Ribbon {
             id,
             color: pair.color,
@@ -575,8 +547,8 @@ impl App {
                 .into_iter()
                 .map(|(id, reversed, points)| (id, reversed, points.map(|at| camera.screen(at))))
                 .collect(),
-            start: camera.screen(start),
-            end: camera.screen(end),
+            start: camera.screen(p(start.0, start.1)),
+            end: camera.screen(p(end.0, end.1)),
         })
     }
 

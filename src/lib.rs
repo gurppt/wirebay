@@ -1,4 +1,5 @@
 //! Wirebay document and connection rules, independent of the desktop.
+pub mod assembly_geometry;
 pub mod document;
 pub mod instance;
 mod mackie;
