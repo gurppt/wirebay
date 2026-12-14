@@ -3,4 +3,5 @@ pub mod document;
 pub mod instance;
 mod mackie;
 pub mod model_relation;
+pub mod selection_mode;
 pub mod simulation;

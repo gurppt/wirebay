@@ -1,33 +1,7 @@
 use super::{cords::viewport_bounds, rear::segment_distance, App, Selection, View};
 use crate::{document::End, instance::UnitId, layout::P, selection::Rect};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Clone, Copy)]
-pub(crate) enum BoxSelection {
-    Replace,
-    Extend,
-    Toggle,
-}
-
-impl BoxSelection {
-    fn combine<T: Ord>(self, mut previous: BTreeSet<T>, hits: BTreeSet<T>) -> BTreeSet<T> {
-        match self {
-            Self::Replace => hits,
-            Self::Extend => {
-                previous.extend(hits);
-                previous
-            }
-            Self::Toggle => {
-                for hit in hits {
-                    if !previous.remove(&hit) {
-                        previous.insert(hit);
-                    }
-                }
-                previous
-            }
-        }
-    }
-}
+pub(crate) use wirebay::selection_mode::SelectionMode as BoxSelection;
 
 impl App {
     pub(super) fn set_units(&mut self, units: BTreeSet<UnitId>) {
