@@ -684,10 +684,16 @@ impl App {
     fn swap_removed_units(&mut self, change: Change) -> Result<Change, Change> {
         let inverse = match change {
             Change::Remove(units) => {
-                if units.is_empty() || units.iter().any(|&unit| self.doc.instance(unit).is_none()) {
+                let Ok(removed) = self.doc.remove_units(&units) else {
                     return Err(Change::Remove(units));
-                }
-                Change::Restore(units.into_iter().map(|unit| self.take_unit(unit)).collect())
+                };
+                Change::Restore(
+                    units
+                        .into_iter()
+                        .zip(removed)
+                        .map(|(unit, value)| self.take_unit_placement(unit, value))
+                        .collect(),
+                )
             }
             Change::Restore(restorations) => {
                 // Later removals must be restored before earlier ones that own their shared cables.
@@ -717,11 +723,7 @@ impl App {
         Ok(inverse)
     }
 
-    fn take_unit(&mut self, unit: UnitId) -> Restoration {
-        let value = self
-            .doc
-            .remove_unit(unit)
-            .expect("validated module selection");
+    fn take_unit_placement(&mut self, unit: UnitId, value: RemovedUnit) -> Restoration {
         let mut sources = Vec::new();
         let mut index = 0;
         self.signal_sources.retain(|source| {

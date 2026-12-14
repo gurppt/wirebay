@@ -1,4 +1,5 @@
 //! A versioned studio snapshot. File data is validated before it becomes a document.
+mod removal;
 use super::{
     inventory::{CableEnds, CableSpec},
     multipair::Multipair,
@@ -8,6 +9,7 @@ use crate::{
     instance::{Instance, UnitId, UnitKind},
     simulation::{PathTest, Terminal},
 };
+pub use removal::RemovedModules;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},

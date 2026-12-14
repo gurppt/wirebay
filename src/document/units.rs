@@ -1,5 +1,6 @@
 use super::{Cable, Definition, Document, End, NormalMode, PatchLabelOverride, Role};
 use crate::instance::{BayWiring, Instance, Instrument, UnitId, UnitKind};
+use std::collections::BTreeSet;
 
 pub struct RemovedUnit {
     id: UnitId,
@@ -296,6 +297,22 @@ impl Document {
             modes,
             labels,
         })
+    }
+
+    /// Validate the complete batch before removing anything. Undo restores it in reverse.
+    pub fn remove_units(&mut self, units: &[UnitId]) -> Result<Vec<RemovedUnit>, &'static str> {
+        let mut unique = BTreeSet::new();
+        if units.is_empty()
+            || units
+                .iter()
+                .any(|&unit| self.instance(unit).is_none() || !unique.insert(unit))
+        {
+            return Err("Sélection d’appareils absente ou répétée");
+        }
+        Ok(units
+            .iter()
+            .map(|&unit| self.remove_unit(unit).expect("validated batch"))
+            .collect())
     }
 
     pub fn restore_unit(&mut self, value: RemovedUnit) -> Result<UnitId, Box<RemovedUnit>> {
