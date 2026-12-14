@@ -3,5 +3,6 @@ pub mod document;
 pub mod instance;
 mod mackie;
 pub mod model_relation;
+pub mod rack_geometry;
 pub mod selection_mode;
 pub mod simulation;

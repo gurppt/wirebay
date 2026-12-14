@@ -65,22 +65,6 @@ impl App {
         }
     }
 
-    fn rack_slots(&self, unit: UnitId) -> u8 {
-        let instance = self.doc.instance(unit).unwrap();
-        match instance.library_key.as_str() {
-            "PRE73" => 6,
-            "MICROVERB" | "generic-sink-monitor" => 4,
-            key if key.starts_with("pedal-") => 3,
-            key if key.starts_with("di-")
-                || key.starts_with("source-")
-                || self.doc.instrument(unit).is_some() =>
-            {
-                4
-            }
-            _ => 12,
-        }
-    }
-
     fn shelves(&self, rack: &RackPlacement) -> (Vec<(UnitId, P, P)>, P) {
         let origin = p(f64::from(rack.origin[0]), f64::from(rack.origin[1]));
         let width = rack.order.iter().fold(RACK_WIDTH, |width, &unit| {
@@ -91,7 +75,7 @@ impl App {
         let (mut slot, mut y, mut tallest) = (0, RACK_HEADER, 0_f64);
         let mut blocks = Vec::with_capacity(rack.order.len());
         for &unit in &rack.order {
-            let span = self.rack_slots(unit);
+            let span = wirebay::rack_geometry::slots(&self.doc, unit);
             if slot + span > 12 {
                 y += tallest + RACK_GAP;
                 slot = 0;
@@ -184,17 +168,11 @@ impl App {
                 .unwrap_or_else(|| self.frames[&id].clone());
             let rack = frame.rack.as_mut().unwrap();
             let (blocks, _) = self.shelves(rack);
-            let index = blocks
+            let panels = blocks
                 .iter()
-                .position(|&(_, pos, size)| {
-                    let shelf_bottom = blocks
-                        .iter()
-                        .filter(|&&(_, other, _)| other.y == pos.y)
-                        .map(|&(_, other, size)| other.y + size.y)
-                        .fold(pos.y, f64::max);
-                    at.y < pos.y || at.y <= shelf_bottom && at.x < pos.x + size.x / 2.
-                })
-                .unwrap_or(blocks.len());
+                .map(|&(_, pos, size)| (pos.x, pos.y, size.x, size.y));
+            let index =
+                wirebay::rack_geometry::insertion(panels, (at.x, at.y)).unwrap_or(blocks.len());
             frame.members.insert(unit);
             rack.order.insert(index, unit);
             changes.insert(id, Some(frame));
