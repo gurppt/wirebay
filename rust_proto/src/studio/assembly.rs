@@ -56,17 +56,18 @@ pub(super) fn branch(
     a: Point,
     b: Point,
     width: i32,
-    ink: u32,
-    edge: u32,
+    colors: (u32, u32),
+    slack: u8,
 ) {
-    let sag = ((i64::from(a.0) - i64::from(b.0)).abs() / 4).clamp(16, 55) as i32;
+    let sag =
+        ((i64::from(a.0) - i64::from(b.0)).abs() / 4).clamp(16, 55) as i32 * i32::from(slack) / 50;
     p::curve(
         f,
         cam,
         [a, (a.0, a.1 + sag), (b.0, b.1 + sag), b],
         width,
-        ink,
-        edge,
+        colors.0,
+        colors.1,
     );
 }
 
@@ -115,16 +116,16 @@ pub(super) fn ribbons(
             .map_or(pal.accent, |index| palette[[0, 3, 2, 1][index]]);
         let active = lanes.iter().any(|lane| Some(lane.0) == selected);
         for (lane, cord, left, right) in &lanes {
-            let width = if Some(*lane) == selected { 3 } else { 2 };
+            let width = pal.cable_width + i32::from(Some(*lane) == selected);
             let ink = cable::color(project, pal, cord);
-            branch(f, cam, *left, a, width, ink, pal.border);
-            branch(f, cam, b, *right, width, ink, pal.border);
+            branch(f, cam, *left, a, width, (ink, pal.border), pal.cable_slack);
+            branch(f, cam, b, *right, width, (ink, pal.border), pal.cable_slack);
         }
         p::curve(
             f,
             cam,
             [a, a, b, b],
-            if active { 8 } else { 6 },
+            pal.cable_width + if active { 6 } else { 4 },
             color,
             pal.border,
         );
@@ -154,9 +155,25 @@ pub(super) fn y(
 ) {
     let middle = midpoint(first, second);
     let joint = midpoint(start, middle);
-    branch(f, cam, start, joint, width + 1, ink, pal.border);
+    branch(
+        f,
+        cam,
+        start,
+        joint,
+        width + 1,
+        (ink, pal.border),
+        pal.cable_slack,
+    );
     for leg in [first, second] {
-        branch(f, cam, joint, leg, width, ink, pal.border);
+        branch(
+            f,
+            cam,
+            joint,
+            leg,
+            width,
+            (ink, pal.border),
+            pal.cable_slack,
+        );
     }
     badge(
         f,

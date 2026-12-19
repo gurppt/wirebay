@@ -124,9 +124,9 @@ pub(super) fn draw(
             frame.rect(Rect { w: 1, ..rect }, pal.border);
             if let Some((_, _, state)) = hot {
                 let (color, symbol) = match state {
-                    Cell::Connected(_) => (pal.accent, "V"),
+                    Cell::Connected(_) => (pal.active, "V"),
                     Cell::Possible => (pal.blue, "+"),
-                    Cell::Blocked(_) => (0xe87564, "X"),
+                    Cell::Blocked(_) => (pal.error, "X"),
                 };
                 frame.frame(rect, pal.canvas, color, color);
                 label(frame, rect, 9, symbol, color);

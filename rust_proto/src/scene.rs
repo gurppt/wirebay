@@ -20,48 +20,42 @@ pub struct Palette {
     pub blue: Color,
     pub cables: [Color; 10],
     pub devices: [Color; 10],
+    pub cable_width: i32,
+    pub cable_slack: u8,
+    pub active: Color,
+    pub pending: Color,
+    pub error: Color,
 }
 
-fn hex(s: &str) -> Option<Color> {
-    u32::from_str_radix(s.strip_prefix('#')?, 16).ok()
-}
 impl Palette {
-    pub fn load(theme: &str, cables: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let theme: serde_json::Value = serde_json::from_str(theme)?;
-        let cable: serde_json::Value = serde_json::from_str(cables)?;
-        let role = |name| -> Result<Color, Box<dyn std::error::Error>> {
-            Ok(
-                hex(theme["roles"][name].as_str().ok_or("missing theme role")?)
-                    .ok_or("invalid theme color")?,
-            )
-        };
-        let mut colors = [0; 10];
-        for (index, color) in colors.iter_mut().enumerate() {
-            *color = hex(cable["cables"][index]
-                .as_str()
-                .ok_or("missing cable color")?)
-            .ok_or("invalid cable color")?;
+    #[cfg(test)]
+    pub fn load(theme: &str, cables: &str) -> Result<Self, String> {
+        Ok(Self::from_theme(
+            wirebay::theme::Theme::parse(theme.as_bytes())?,
+            wirebay::theme::parse_cable_palette(cables.as_bytes())?,
+        ))
+    }
+
+    pub fn from_theme(theme: wirebay::theme::Theme, cables: [Color; 10]) -> Self {
+        use wirebay::theme::*;
+        Self {
+            canvas: theme.rgb(BG),
+            grid: theme.rgb(GRID),
+            chrome: theme.rgb(DARK),
+            panel: theme.rgb(PANEL),
+            border: theme.rgb(RIM),
+            text: theme.rgb(WHITE),
+            muted: theme.rgb(MUTED),
+            accent: theme.rgb(TEAL),
+            blue: theme.rgb(BLUE),
+            active: theme.rgb(ACTIVE),
+            pending: theme.rgb(PENDING),
+            error: theme.rgb(ERROR),
+            cables,
+            devices: theme.devices,
+            cable_width: 2,
+            cable_slack: 50,
         }
-        let mut devices = [0; 10];
-        for (index, color) in devices.iter_mut().enumerate() {
-            *color = hex(theme["devices"][index]
-                .as_str()
-                .ok_or("missing device color")?)
-            .ok_or("invalid device color")?;
-        }
-        Ok(Self {
-            canvas: role("canvas")?,
-            grid: role("grid")?,
-            chrome: role("chrome")?,
-            panel: role("panel")?,
-            border: role("border")?,
-            text: role("text")?,
-            muted: role("muted_text")?,
-            accent: role("accent")?,
-            blue: role("blue")?,
-            cables: colors,
-            devices,
-        })
     }
 }
 
@@ -79,6 +73,12 @@ pub const DEVICE_TAB: Rect = Rect {
     x: 164,
     y: 1,
     w: 62,
+    h: 20,
+};
+pub const SETTINGS_TAB: Rect = Rect {
+    x: 229,
+    y: 1,
+    w: 55,
     h: 20,
 };
 
@@ -389,9 +389,10 @@ pub fn draw_ui(
     p::screen_text(f, 5, 4, "WIREBAY", Face::Title, 105, pal.text);
     button(f, atlas, screen, FILE_TAB, "FILE", false, pal);
     button(f, atlas, screen, DEVICE_TAB, "DEVICE", false, pal);
+    button(f, atlas, screen, SETTINGS_TAB, "PREFS", false, pal);
     p::screen_text(
         f,
-        234,
+        292,
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
@@ -409,7 +410,7 @@ pub fn draw_ui(
             "DOCUMENT / MODES EDIT"
         },
         Face::Body,
-        w - 244,
+        w - 302,
         pal.muted,
     );
     button(

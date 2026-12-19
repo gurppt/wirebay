@@ -14,6 +14,7 @@ fn draw(
     gc: Gcontext,
     frame: &mut Frame,
     state: &State,
+    settings: &super::settings::Settings,
     palette: &scene::Palette,
     atlas: &atlas::Atlas,
     transfer: &mut Vec<u8>,
@@ -48,6 +49,7 @@ fn draw(
         menu.draw(frame, palette);
     }
     state.draw_editor(frame, palette, atlas);
+    settings.draw(frame, palette);
     state.draw_file_dialog(frame, palette);
     state.draw_library(frame, palette);
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
@@ -120,17 +122,15 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         return Err("window must be 320..2048 by 300..1200".into());
     }
     let base = wirebay::paths::project_root().ok_or("missing portable project root")?;
-    let theme = std::fs::read_to_string(
-        argument("--theme")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| base.join("config/theme.json")),
-    )?;
-    let cables = std::fs::read_to_string(
-        argument("--cables")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| base.join("config/cables/wbcables_classic.json")),
-    )?;
-    let palette = scene::Palette::load(&theme, &cables)?;
+    let (mut settings, mut palette, preference_error) =
+        super::settings::Settings::load(base.join("config"));
+    let overrides = [
+        argument("--theme").map(PathBuf::from),
+        argument("--cables").map(PathBuf::from),
+    ];
+    if overrides.iter().any(Option::is_some) {
+        palette = settings.override_palette(overrides)?;
+    }
     let atlas_dir = argument("--gfx")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gfx/wirebay"));
@@ -141,6 +141,9 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         state.open_at_start(std::path::Path::new(&path), (width, height), copy)?;
     } else if copy.is_some() {
         return Err("--save-as requires --open".into());
+    }
+    if let Some(error) = preference_error {
+        state.status = format!("PREFERENCES: {error}");
     }
     let (c, root) = x11rb::connect(None)?;
     let screen = &c.setup().roots[root];
@@ -220,6 +223,8 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     dirty |= state.file_press(point, e.detail, size)
                         || state.library_press(point, e.detail, size)
                         || state.editor_press(e, size)
+                        || (!pointer.active()
+                            && settings.press(point, e.detail, size, &mut palette))
                         || state.matrix_press(e, size)
                         || pointer.press(&mut state, e, &frame);
                 }
@@ -228,11 +233,15 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         if e.detail == 2 {
                             dirty |= state.editor_pointer(None);
                         }
-                    } else {
+                    } else if !settings.is_open() {
                         dirty |= pointer.release(&mut state, e);
                     }
                 }
-                Event::MotionNotify(e) if !state.files.is_modal() && state.library.is_none() => {
+                Event::MotionNotify(e)
+                    if !state.files.is_modal()
+                        && state.library.is_none()
+                        && !settings.is_open() =>
+                {
                     if state.editor.is_some() {
                         dirty |= state.editor_pointer(Some((e.event_x.into(), e.event_y.into())));
                     } else if state.matrix.is_some() {
@@ -259,6 +268,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         _ if state.file_key(sym, ctrl, size) => dirty = true,
                         _ if state.library_key(sym, ctrl, size) => dirty = true,
                         _ if state.editor_key(sym, ctrl) => dirty = true,
+                        _ if settings.key(sym) => dirty = true,
                         _ if state.matrix_key(sym, ctrl, size) => dirty = true,
                         0xff1b if pointer.active() => {
                             pointer.cancel(&mut state, &frame);
@@ -395,6 +405,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 gc,
                 &mut frame,
                 &state,
+                &settings,
                 &palette,
                 &atlas,
                 &mut transfer,

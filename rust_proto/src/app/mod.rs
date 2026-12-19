@@ -26,6 +26,7 @@ mod library;
 mod matrix;
 mod placement;
 mod pointer;
+mod settings;
 mod split;
 mod state;
 mod wiring;

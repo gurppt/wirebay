@@ -16,7 +16,15 @@ pub fn draw_range(
     for (i, source) in sources.iter().enumerate() {
         let Some(at) = point(source) else { continue };
         if let Some(to) = targets.get(i).and_then(point) {
-            assembly::branch(f, cam, at, to, 2, pal.accent, pal.border);
+            assembly::branch(
+                f,
+                cam,
+                at,
+                to,
+                pal.cable_width,
+                (pal.accent, pal.border),
+                pal.cable_slack,
+            );
             mark(f, cam, pal, to, i + 1, pal.accent);
         }
         mark(f, cam, pal, at, i + 1, pal.blue);

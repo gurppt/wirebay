@@ -138,7 +138,7 @@ fn draw(
         return;
     };
     let color = color(project, pal, cable);
-    let width = if highlight { 3 } else { 2 };
+    let width = pal.cable_width + i32::from(highlight);
     if let (Some(first), Some(second)) = (point(&cable.b), cable.third_end().and_then(&point)) {
         assembly::y(
             f,
@@ -161,8 +161,8 @@ fn draw(
             start,
             finish,
             width,
-            color,
-            if highlight { pal.text } else { pal.border },
+            (color, if highlight { pal.text } else { pal.border }),
+            pal.cable_slack,
         );
     }
 }
@@ -199,12 +199,12 @@ pub(super) fn draw_drag(
             }
         });
     } else if let Some(start) = anchor(project, rows, from, side) {
-        let drop = start.1.max(at.1) + 32;
+        let drop = start.1.max(at.1) + 32 * i32::from(pal.cable_slack) / 50;
         p::curve(
             f,
             cam,
             [start, (start.0, drop), (at.0, drop), at],
-            2,
+            pal.cable_width,
             pal.accent,
             pal.border,
         );
@@ -267,11 +267,17 @@ pub fn draw_split_links(
     };
     let line = |f: &mut Frame, a: (i32, i32), b: (i32, i32), ink, highlight| {
         let control = (b.0 - a.0) / 3;
+        let slack = 22 * i32::from(pal.cable_slack) / 50;
         p::curve(
             f,
             screen,
-            [a, (a.0 + control, a.1 + 22), (b.0 - control, b.1 + 22), b],
-            if highlight { 3 } else { 2 },
+            [
+                a,
+                (a.0 + control, a.1 + slack),
+                (b.0 - control, b.1 + slack),
+                b,
+            ],
+            pal.cable_width + i32::from(highlight),
             ink,
             pal.border,
         );
