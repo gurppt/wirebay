@@ -6,14 +6,16 @@ use crate::{
     document::{Cable, End, NormalMode, PatchLabelOverride, PatchState, RemovedUnit},
     layout::{Block, P},
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use wirebay::document::inventory::CableSpec;
 use wirebay::document::multipair::Multipair;
+use wirebay::edit_history::EditHistory;
 
-use wirebay::document::project::{RouteDrawing, RouteKey, StudioFrame};
+use wirebay::document::project::{
+    cable_edits::{self, CableRecords as Saved, Drawings},
+    RouteDrawing, RouteKey, StudioFrame,
+};
 
-type Drawings = std::collections::BTreeMap<RouteKey, RouteDrawing>;
-type Saved = Vec<(u32, Option<Cable>)>;
 type Restoration = (RemovedUnit, Placement);
 type Frames = Vec<(u32, Option<StudioFrame>)>;
 type FrameBlocks = Vec<(UnitId, Option<Block>, Option<Block>)>;
@@ -46,16 +48,11 @@ struct Placement {
 }
 #[derive(Default)]
 pub struct History {
-    undo: VecDeque<Change>,
-    redo: Vec<Change>,
+    edits: EditHistory<Change>,
 }
 impl History {
     pub fn can_step(&self, redo: bool) -> bool {
-        if redo {
-            !self.redo.is_empty()
-        } else {
-            !self.undo.is_empty()
-        }
+        self.edits.can_step(redo)
     }
     pub fn compatible(
         &self,
@@ -72,7 +69,7 @@ impl History {
                 })
             })
         };
-        self.undo.iter().chain(&self.redo).all(|entry| match entry {
+        self.edits.entries().all(|entry| match entry {
             Change::Cables(cables, _) => cables
                 .iter()
                 .filter_map(|(_, c)| c.as_ref())
@@ -93,11 +90,7 @@ impl History {
     }
 
     fn push_change(&mut self, entry: Change) {
-        if self.undo.len() == 32 {
-            self.undo.pop_front();
-        }
-        self.undo.push_back(entry);
-        self.redo.clear();
+        self.edits.push(entry);
     }
 }
 impl App {
@@ -378,20 +371,10 @@ impl App {
     }
 
     pub(crate) fn snapshot(&self, ids: impl IntoIterator<Item = u32>) -> Saved {
-        ids.into_iter()
-            .map(|id| (id, self.doc.cables.get(&id).cloned()))
-            .collect()
+        cable_edits::snapshot(&self.doc, ids)
     }
     fn take_removed_drawings(&mut self) -> Drawings {
-        let mut removed = Drawings::new();
-        self.routes.retain(|&(id, ret), drawing| {
-            if self.doc.cables.contains_key(&id) {
-                return true;
-            }
-            removed.insert((id, ret), drawing.clone());
-            false
-        });
-        removed
+        cable_edits::remove_orphan_drawings(&self.doc, &mut self.routes)
     }
     pub(crate) fn record(&mut self, entry: Saved) {
         if !entry.is_empty() {
@@ -450,11 +433,7 @@ impl App {
 
     pub fn undo(&mut self, redo: bool) {
         self.ribbon_transition = None;
-        let Some(entry) = (if redo {
-            self.history.redo.pop()
-        } else {
-            self.history.undo.pop_back()
-        }) else {
+        let Some(entry) = self.history.edits.take(redo) else {
             return;
         };
         let inverse = match entry {
@@ -463,11 +442,7 @@ impl App {
                     Ok(inverse) => inverse,
                     Err(error) => {
                         let change = Change::Bay(unit, config, horizontal, color);
-                        if redo {
-                            self.history.redo.push(change);
-                        } else {
-                            self.history.undo.push_back(change);
-                        }
+                        self.history.edits.put(redo, change);
                         self.status = error;
                         return;
                     }
@@ -490,11 +465,7 @@ impl App {
                     Change::Multipair(id, previous)
                 }
                 Err(error) => {
-                    if redo {
-                        self.history.redo.push(Change::Multipair(id, pair));
-                    } else {
-                        self.history.undo.push_back(Change::Multipair(id, pair));
-                    }
+                    self.history.edits.put(redo, Change::Multipair(id, pair));
                     self.status = error;
                     return;
                 }
@@ -504,11 +475,7 @@ impl App {
                     Ok(inverse) => inverse,
                     Err(error) => {
                         let entry = Change::Definition(unit, definition, color);
-                        if redo {
-                            self.history.redo.push(entry);
-                        } else {
-                            self.history.undo.push_back(entry);
-                        }
+                        self.history.edits.put(redo, entry);
                         self.status = error;
                         return;
                     }
@@ -517,16 +484,8 @@ impl App {
             Change::Frames(frames, blocks) => self.swap_frames(frames, Some(blocks)),
             Change::Drawing(key, value) => Change::Drawing(key, self.swap_drawing(key, value)),
             Change::Cables(entries, drawings) => {
-                let inverse = self.snapshot(entries.iter().map(|t| t.0));
-                for (id, c) in entries {
-                    if let Some(c) = c {
-                        self.doc.cables.insert(id, c);
-                    } else {
-                        self.doc.cables.remove(&id);
-                    }
-                }
-                let removed = self.take_removed_drawings();
-                self.routes.extend(drawings);
+                let (inverse, removed) =
+                    cable_edits::swap(&mut self.doc, &mut self.routes, entries, drawings);
                 self.update_rear_links();
                 Change::Cables(inverse, removed)
             }
@@ -546,11 +505,7 @@ impl App {
                 Ok(None) => Change::Patch(state, drawings),
                 Err(error) => {
                     let change = Change::Patch(state, drawings);
-                    if redo {
-                        self.history.redo.push(change);
-                    } else {
-                        self.history.undo.push_back(change);
-                    }
+                    self.history.edits.put(redo, change);
                     self.status = error;
                     return;
                 }
@@ -571,11 +526,7 @@ impl App {
                 match self.swap_removed_units(change) {
                     Ok(inverse) => inverse,
                     Err(change) => {
-                        if redo {
-                            self.history.redo.push(change);
-                        } else {
-                            self.history.undo.push_back(change);
-                        }
+                        self.history.edits.put(redo, change);
                         self.status =
                             "Opération impossible : appareils absents ou prises en conflit".into();
                         return;
@@ -583,11 +534,7 @@ impl App {
                 }
             }
         };
-        if redo {
-            self.history.undo.push_back(inverse)
-        } else {
-            self.history.redo.push(inverse)
-        }
+        self.history.edits.put(!redo, inverse);
         self.reset_edit();
         self.status = if redo {
             "Operation retablie"
@@ -979,7 +926,7 @@ mod tests {
         assert_eq!(app.doc.multipairs()[&pair_id], pair);
         assert_eq!(app.doc.multipairs()[&pair_id].connected(&app.doc), 0);
         assert!(app.doc.apply_patch(preset.clone()).is_err());
-        assert_eq!(app.history.undo.len(), 1);
+        assert_eq!(app.history.edits.len(false), 1);
         app.undo(false);
         assert_eq!(app.doc.cables, cables);
         assert_eq!(app.doc.capture_patch(), preset);
@@ -1103,7 +1050,7 @@ mod tests {
         a.cancel();
         a.release();
         assert_eq!(a.doc.cables, original);
-        assert!(a.history.undo.is_empty());
+        assert!(!a.history.can_step(false));
         a.press(1, s, false, false);
         a.motion(s + p(2., 0.));
         a.release();

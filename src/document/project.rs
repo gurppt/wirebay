@@ -1,4 +1,5 @@
 //! A versioned studio snapshot. File data is validated before it becomes a document.
+pub mod cable_edits;
 mod removal;
 use super::{
     inventory::{CableEnds, CableSpec},
