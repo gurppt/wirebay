@@ -5,6 +5,7 @@ pub mod edit_history;
 pub mod file_browser;
 pub mod instance;
 mod mackie;
+pub mod matrix_model;
 pub mod model_library;
 pub mod model_relation;
 pub mod paths;

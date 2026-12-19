@@ -8,19 +8,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-pub enum MatrixRow {
-    Device(UnitId, usize),
-    Port(End),
-}
-
-impl MatrixRow {
-    pub(crate) fn port(&self) -> Option<&End> {
-        match self {
-            Self::Device(..) => None,
-            Self::Port(end) => Some(end),
-        }
-    }
-}
+use wirebay::matrix_model;
+pub use wirebay::matrix_model::MatrixRow;
 
 #[derive(Default)]
 pub struct Matrix {
@@ -110,32 +99,7 @@ impl Matrix {
     }
 
     pub fn rows(&self, doc: &Document) -> Vec<MatrixRow> {
-        let filter = self.filter.value.to_lowercase();
-        let mut rows = Vec::new();
-        for id in doc
-            .units()
-            .filter(|&id| !doc.is_bay(id) && !doc.front_source(id))
-        {
-            let all = doc.name(id).to_lowercase().contains(&filter);
-            let ports: Vec<_> = doc
-                .device(id)
-                .unwrap()
-                .sockets
-                .iter()
-                .filter(|s| all || s.label.to_lowercase().contains(&filter))
-                .collect();
-            if !ports.is_empty() {
-                rows.push(MatrixRow::Device(id, ports.len()));
-                if !self.folded.contains(&id) || !filter.is_empty() {
-                    rows.extend(
-                        ports
-                            .into_iter()
-                            .map(|s| MatrixRow::Port(End::new(id, &s.id))),
-                    );
-                }
-            }
-        }
-        rows
+        matrix_model::rows(doc, &self.filter.value, &self.folded)
     }
 
     pub(crate) fn reset_rows(&mut self, doc: &Document) {
@@ -181,13 +145,7 @@ impl Matrix {
     }
 
     pub fn end(&self, doc: &Document, row: usize) -> Option<End> {
-        let unit = self.bay(doc)?;
-        (row < doc.patch_pairs(unit))
-            .then(|| {
-                let side = if self.bottom { "bottom" } else { "top" };
-                End::new(unit, format!("rear-{side}-{}", row + 1))
-            })
-            .filter(|end| doc.socket(end).is_some())
+        matrix_model::end(doc, self.bay(doc)?, self.bottom, row)
     }
 
     pub fn selected_rows(&self) -> std::ops::RangeInclusive<usize> {
@@ -224,15 +182,9 @@ impl Matrix {
         count: usize,
         skip: bool,
     ) -> Vec<End> {
-        if !skip {
-            return self.destinations(doc, column, count);
-        }
-        let cabled = doc.cabled_ports();
-        (column..)
-            .map_while(|col| self.end(doc, col))
-            .filter(|end| !cabled.occupied(end))
-            .take(count)
-            .collect()
+        self.bay(doc).map_or_else(Vec::new, |bay| {
+            matrix_model::targets(doc, bay, self.bottom, column, count, skip)
+        })
     }
 
     fn highlight(&mut self, row: usize, column: usize, extend: bool, grid: &Grid, doc: &Document) {

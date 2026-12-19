@@ -9,18 +9,11 @@ fn rollover_state(
     source: &crate::document::End,
     target: &crate::document::End,
 ) -> (u32, &'static str) {
-    if doc
-        .attached(source)
-        .is_some_and(|id| doc.attached(target) == Some(id))
-    {
-        (GREEN, "V")
-    } else if doc
-        .validate_ordered_connections(std::slice::from_ref(source), std::slice::from_ref(target))
-        .is_ok()
-    {
-        (CYAN, "+")
-    } else {
-        (ERROR, "X")
+    use wirebay::matrix_model::{cell, Cell};
+    match cell(doc, source, target) {
+        Cell::Connected(_) => (GREEN, "V"),
+        Cell::Possible => (CYAN, "+"),
+        Cell::Blocked(_) => (ERROR, "X"),
     }
 }
 
