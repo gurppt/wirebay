@@ -16,8 +16,8 @@ macro_rules! roles {
     ($($name:ident = $variant:ident => $key:literal : $rgb:expr),+ $(,)?) => {
         #[repr(u32)]
         enum Role { $($variant),+ }
-        $(pub(crate) const $name: u32 = ROLE_START + Role::$variant as u32;)+
-        pub(crate) const ROLES: &[u32] = &[$($name),+];
+        $(pub const $name: u32 = ROLE_START + Role::$variant as u32;)+
+        pub const ROLES: &[u32] = &[$($name),+];
         const KEYS: &[&str] = &[$($key),+];
         const MIAMI: [u32; ROLES.len()] = [$($rgb),+];
     };
@@ -36,13 +36,13 @@ roles! {
     ERROR = Error => "error": INTERACTION_COLORS[4], CORD_EDGE = CordEdge => "cord_edge": 0x080916,
 }
 
-pub(crate) const DEVICE_COLORS: [u32; 10] = [
+pub const DEVICE_COLORS: [u32; 10] = [
     0xff0066, 0xff4500, 0xff9900, 0xffd700, 0x39ff14, 0x00ffcc, 0x00e5ff, 0x1a75ff, 0x8b00ff,
     0xff00cc,
 ];
 
 // Teal, violet, blue, amber. Cables otherwise inherit their owner’s color.
-pub(crate) const CABLE_COLORS: [u32; 4] = [
+pub const CABLE_COLORS: [u32; 4] = [
     DEVICE_COLORS[5],
     DEVICE_COLORS[8],
     DEVICE_COLORS[7],
@@ -50,9 +50,9 @@ pub(crate) const CABLE_COLORS: [u32; 4] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Theme {
+pub struct Theme {
     roles: [u32; ROLES.len()],
-    pub(crate) devices: [u32; 10],
+    pub devices: [u32; 10],
 }
 
 #[derive(Default, Deserialize)]
@@ -82,15 +82,14 @@ fn theme_overrides_roles_without_remapping_rgb() {
 }
 
 impl Theme {
-    pub(crate) fn rgb(&self, color: u32) -> u32 {
-        if color >= ROLE_START {
-            self.roles[(color - ROLE_START) as usize]
-        } else {
-            color
-        }
+    pub fn rgb(&self, color: u32) -> u32 {
+        color
+            .checked_sub(ROLE_START)
+            .and_then(|index| self.roles.get(index as usize).copied())
+            .unwrap_or(color)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, String> {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let file: ThemeFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         let mut theme = Self::default();
         for (key, value) in file.roles {
@@ -108,7 +107,7 @@ impl Theme {
         Ok(theme)
     }
 
-    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+    pub fn load(path: &Path) -> Result<Self, String> {
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -142,7 +141,7 @@ struct CableFile {
     cables: [String; 10],
 }
 
-pub(crate) fn load_cable_palette(path: &Path) -> Result<[u32; 10], String> {
+pub fn load_cable_palette(path: &Path) -> Result<[u32; 10], String> {
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     file.take(16_385)
@@ -151,12 +150,46 @@ pub(crate) fn load_cable_palette(path: &Path) -> Result<[u32; 10], String> {
     if bytes.len() > 16_384 {
         return Err("Palette de câbles trop volumineuse".into());
     }
-    let file: CableFile = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    parse_cable_palette(&bytes)
+}
+
+pub fn parse_cable_palette(bytes: &[u8]) -> Result<[u32; 10], String> {
+    let file: CableFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let mut colors = [0; 10];
     for (slot, value) in colors.iter_mut().zip(file.cables) {
         *slot = rgb(&value)?;
     }
     Ok(colors)
+}
+
+pub fn valid_selection(name: &str, prefix: &str) -> bool {
+    name.is_empty()
+        || (name.len() <= 64
+            && name.starts_with(prefix)
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))
+}
+
+pub fn selections(directory: &Path, prefix: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(directory) {
+        for entry in entries.take(128).flatten() {
+            let filename = entry.file_name();
+            if let Some(name) = filename
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+            {
+                if valid_selection(name, prefix) && !name.is_empty() {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names.truncate(64);
+    names
 }
 
 #[test]

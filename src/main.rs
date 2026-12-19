@@ -13,7 +13,7 @@ mod relations;
 mod render;
 mod selection;
 mod text_input;
-mod theme;
+use wirebay::theme;
 
 use app::App;
 use commands::{Chord, ALT, CTRL, SHIFT, SUPER};

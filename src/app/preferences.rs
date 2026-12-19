@@ -3,7 +3,7 @@ use crate::{
     commands::{config_directory, Chord, ENTER, ESC, SHIFT},
     layout::{Viewport, P},
     text_input::{TextField, TextInput},
-    theme::{CABLE_COLORS, DEVICE_COLORS},
+    theme::{valid_selection, CABLE_COLORS, DEVICE_COLORS},
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -18,15 +18,6 @@ const LEGACY_DEVICE_COLORS: [u32; 10] = [
 
 // Existing sticker palette references depend on these defaults.
 pub const LABEL_SLOTS: [u32; 4] = [0x8dd3c1, 0xffbc66, 0xc6abcd, 0x9ebde3];
-
-fn valid_selection(name: &str, prefix: &str) -> bool {
-    name.is_empty()
-        || (name.len() <= 64
-            && name.starts_with(prefix)
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -234,26 +225,9 @@ impl PreferencesDialog {
     }
 
     fn selections(directory: &str, prefix: &str) -> Vec<String> {
-        let mut names = Vec::new();
-        if let Some(path) = config_directory().map(|dir| dir.join(directory)) {
-            if let Ok(entries) = std::fs::read_dir(path) {
-                for entry in entries.take(128).flatten() {
-                    if let Some(name) = entry
-                        .file_name()
-                        .to_str()
-                        .and_then(|name| name.strip_suffix(".json"))
-                    {
-                        if valid_selection(name, prefix) && !name.is_empty() {
-                            names.push(name.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-        names.sort();
-        names.dedup();
-        names.truncate(64);
-        names
+        config_directory().map_or_else(Vec::new, |dir| {
+            crate::theme::selections(&dir.join(directory), prefix)
+        })
     }
 
     fn cycle(current: &mut String, choices: &[String], backwards: bool) {
