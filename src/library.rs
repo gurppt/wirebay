@@ -1,138 +1,19 @@
-//! Explicit, versioned user copies. Opening a studio never silently reloads a model.
-use crate::document::Definition;
-use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, File},
-    io,
-    path::{Path, PathBuf},
-};
+//! Portable local model copies; codecs are shared with the bitmap editor.
+#[cfg(test)]
+use std::fs;
+use std::path::PathBuf;
+#[cfg(test)]
+use wirebay::model_library::load_catalog;
+pub use wirebay::model_library::{create_model, load, save, save_bay, BayTemplate};
 
-#[derive(Serialize, Deserialize)]
-struct Entry {
-    schema_version: u32,
-    model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    definition: Option<Definition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bay: Option<BayTemplate>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BayTemplate {
-    pub config: crate::document::bay::BayConfig,
-    pub horizontal: bool,
-    pub color: Option<usize>,
-}
-fn directory() -> Result<PathBuf, String> {
+pub(crate) fn directory() -> Result<PathBuf, String> {
     crate::paths::config_directory()
         .map(|base| base.join("devices"))
         .ok_or("Repertoire portable introuvable".into())
 }
-fn valid_key(key: &str) -> bool {
-    !key.is_empty()
-        && key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
-}
+
 pub fn path(key: &str) -> Result<PathBuf, String> {
-    if !valid_key(key) {
-        return Err("Nom de copie : lettres, chiffres, espaces, - ou _".into());
-    }
-    Ok(directory()?.join(format!("{key}.json")))
-}
-pub fn list() -> Result<Vec<String>, String> {
-    let dir = match fs::read_dir(directory()?) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        other => other.map_err(|e| e.to_string())?,
-    };
-    let mut keys = Vec::new();
-    for entry in dir {
-        let p = entry.map_err(|e| e.to_string())?.path();
-        if p.extension().is_some_and(|s| s == "json") {
-            if let Some(key) = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .filter(|s| valid_key(s))
-            {
-                keys.push(key.into());
-            }
-        }
-    }
-    keys.sort();
-    Ok(keys)
-}
-pub fn save(path: &Path, unit: &str, def: &Definition) -> Result<(), String> {
-    write_model(path, unit, def, true)
-}
-
-pub(crate) fn create_model(path: &Path, unit: &str, def: &Definition) -> Result<(), String> {
-    write_model(path, unit, def, false)
-}
-
-fn write_model(path: &Path, unit: &str, def: &Definition, replace: bool) -> Result<(), String> {
-    def.validate()?;
-    fs::create_dir_all(path.parent().ok_or("Dossier de bibliothèque absent")?)
-        .map_err(|error| error.to_string())?;
-    let entry = Entry {
-        schema_version: 1,
-        model: unit.into(),
-        definition: Some(def.clone()),
-        bay: None,
-    };
-    let bytes = serde_json::to_vec_pretty(&entry).map_err(|error| error.to_string())?;
-    wirebay::document::project::atomic_write(path, &bytes, replace)
-        .map_err(|error| error.to_string())
-}
-
-pub fn save_bay(path: &Path, key: &str, bay: BayTemplate) -> Result<(), String> {
-    bay.config.validate()?;
-    fs::create_dir_all(path.parent().ok_or("Dossier de bibliothèque absent")?)
-        .map_err(|error| error.to_string())?;
-    let entry = Entry {
-        schema_version: 2,
-        model: key.into(),
-        definition: None,
-        bay: Some(bay),
-    };
-    let bytes = serde_json::to_vec_pretty(&entry).map_err(|error| error.to_string())?;
-    wirebay::document::project::atomic_write(path, &bytes, false).map_err(|error| error.to_string())
-}
-
-pub fn load(path: &Path, unit: &str) -> Result<Definition, String> {
-    let (definition, bay) = load_catalog(path, unit)?;
-    if bay.is_some() {
-        return Err("Utiliser l’éditeur de patchbay".into());
-    }
-    Ok(definition)
-}
-
-pub fn load_catalog(path: &Path, unit: &str) -> Result<(Definition, Option<BayTemplate>), String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let entry: Entry =
-        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
-    if entry.model != unit {
-        return Err("Version ou modèle incompatible".into());
-    }
-    if entry.schema_version == 2 {
-        let bay = entry.bay.ok_or("Modèle de patchbay absent")?;
-        bay.config.validate()?;
-        if bay
-            .color
-            .is_some_and(|index| index >= wirebay::document::project::MODULE_COLOR_COUNT)
-        {
-            return Err("Couleur de patchbay invalide".into());
-        }
-        let definition = bay.config.definition();
-        return Ok((definition, Some(bay)));
-    }
-    if entry.schema_version != 1 || entry.bay.is_some() {
-        return Err("Version ou modèle incompatible".into());
-    }
-    let mut definition = entry.definition.ok_or("Définition de modèle absente")?;
-    definition.upgrade_original_inserts();
-    definition.validate()?;
-    Ok((definition, None))
+    wirebay::model_library::path(&directory()?, key)
 }
 
 #[cfg(test)]

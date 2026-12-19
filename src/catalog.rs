@@ -1,17 +1,18 @@
 //! Native hardware library. Embedded models and explicit local copies share one picker.
+#[cfg(test)]
+use crate::document::Document;
 use crate::{
     app::App,
     commands::{Chord, ENTER, ESC},
-    document::{Definition, Document},
+    document::Definition,
     editor::Editor,
     layout::{p, Viewport},
     library,
     text_input::{TextField, TextInput},
 };
-use std::{
-    collections::BTreeSet,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
+pub use wirebay::model_library::{analog_input, ANALOG_DESTINATIONS};
+use wirebay::model_library::{next_instance_name, CatalogEntry};
 
 pub fn catalog_split(width: i32) -> i32 {
     if width >= 720 {
@@ -19,40 +20,6 @@ pub fn catalog_split(width: i32) -> i32 {
     } else {
         width * 56 / 100
     }
-}
-
-pub struct CatalogEntry {
-    pub key: String,
-    pub definition: Definition,
-    pub local: bool,
-    pub bay: Option<library::BayTemplate>,
-}
-
-pub const ANALOG_DESTINATIONS: [(&str, &str, usize, &str); 6] = [
-    ("generic-sink-monitor", "Moniteur actif", 1, "XLRF"),
-    ("generic-sink-headphones", "Entrée ampli casque", 2, "TRS"),
-    ("generic-sink-recorder", "Enregistreur analogique", 2, "TRS"),
-    ("generic-sink-amp", "Entrée ampli", 2, "TRS"),
-    (
-        "generic-sink-controller",
-        "Contrôleur de monitoring",
-        2,
-        "TRS",
-    ),
-    (
-        "generic-sink-computer",
-        "Entrée interface ordinateur",
-        2,
-        "TRS",
-    ),
-];
-
-pub fn analog_input(name: &'static str, channels: usize, connector: &str) -> Definition {
-    let mut definition = Definition::new(name);
-    definition
-        .add_series("IN", channels, crate::document::Role::Input, connector)
-        .expect("fixed analog template");
-    definition
 }
 
 const CATEGORIES: &[&str] = &[
@@ -69,22 +36,20 @@ const CATEGORIES: &[&str] = &[
     "Autres",
     "Mes modèles",
 ];
-impl CatalogEntry {
-    fn category(&self) -> &'static str {
-        if self.bay.is_some() {
-            return "Patchbays";
-        }
-        match self.key.as_str() {
-            "CR1604" => "Consoles",
-            "UMC1820" => "Interfaces",
-            "PRE73" | "OCTOPRE" => "Préamplis",
-            "DL241" | "DPR404" | "DPR504" | "3630" | "5050" => "Dynamique",
-            "231SP" => "EQ",
-            "MICROVERB" => "Effets",
-            "112MK2" => "Enregistreurs",
-            key if key.starts_with("generic-sink-") => "Destinations",
-            _ => "Autres",
-        }
+fn category(entry: &CatalogEntry) -> &'static str {
+    if entry.bay.is_some() {
+        return "Patchbays";
+    }
+    match entry.key.as_str() {
+        "CR1604" => "Consoles",
+        "UMC1820" => "Interfaces",
+        "PRE73" | "OCTOPRE" => "Préamplis",
+        "DL241" | "DPR404" | "DPR504" | "3630" | "5050" => "Dynamique",
+        "231SP" => "EQ",
+        "MICROVERB" => "Effets",
+        "112MK2" => "Enregistreurs",
+        key if key.starts_with("generic-sink-") => "Destinations",
+        _ => "Autres",
     }
 }
 
@@ -131,11 +96,9 @@ impl Catalog {
             .enumerate()
             .filter(|(_, e)| {
                 (self.category == 0
-                    || e.category() == self.category_name()
+                    || category(e) == self.category_name()
                     || self.category_name() == "Mes modèles" && e.local)
-                    && [&e.definition.name, &e.definition.manufacturer, &e.key]
-                        .iter()
-                        .any(|s| s.to_lowercase().contains(&query))
+                    && e.matches(&query)
             })
             .map(|(i, _)| i)
             .collect();
@@ -147,73 +110,9 @@ impl Catalog {
 
 impl App {
     pub fn open_catalog(&mut self) {
-        let mut entries = Vec::new();
-        let mut seen = BTreeSet::new();
-        let notice = match library::list() {
-            Ok(keys) => {
-                let mut skipped = 0;
-                let mut first_error = None;
-                for key in keys {
-                    match library::path(&key).and_then(|path| library::load_catalog(&path, &key)) {
-                        Ok((definition, bay)) => {
-                            seen.insert(key.clone());
-                            entries.push(CatalogEntry {
-                                key,
-                                definition,
-                                local: true,
-                                bay,
-                            });
-                        }
-                        Err(error) => {
-                            skipped += 1;
-                            first_error.get_or_insert_with(|| format!("{key}.json : {error}"));
-                        }
-                    }
-                }
-                match first_error {
-                    Some(error) => format!("Modèles locaux ignorés ({skipped}) — {error}"),
-                    None => "Choisir un modèle, puis Éditer ou Placer dans le studio.".into(),
-                }
-            }
-            Err(error) => format!("Bibliothèque locale inaccessible : {error}"),
-        };
-        for (key, definition) in Document::reference_hardware() {
-            if seen.insert(key.to_string()) {
-                entries.push(CatalogEntry {
-                    key: key.into(),
-                    definition,
-                    local: false,
-                    bay: None,
-                });
-            }
-        }
-        for config in crate::document::bay::BayConfig::reference_models() {
-            let key = config.model_id.clone();
-            if seen.insert(key.clone()) {
-                entries.push(CatalogEntry {
-                    key,
-                    definition: config.definition(),
-                    local: false,
-                    bay: Some(crate::library::BayTemplate {
-                        config,
-                        horizontal: true,
-                        color: None,
-                    }),
-                });
-            }
-        }
-        // User-editable analogue templates. No implicit computer or digital connection.
-        for (key, name, channels, connector) in ANALOG_DESTINATIONS {
-            if seen.insert(key.into()) {
-                entries.push(CatalogEntry {
-                    key: key.into(),
-                    definition: analog_input(name, channels, connector),
-                    local: false,
-                    bay: None,
-                });
-            }
-        }
-        entries.sort_by(|a, b| a.definition.name.cmp(&b.definition.name));
+        let directory = library::directory();
+        let (entries, notice) =
+            wirebay::model_library::catalog(directory.as_deref().map_err(Clone::clone));
         self.catalog = Some(Catalog::new(entries, notice));
     }
 
@@ -377,27 +276,6 @@ impl App {
             }
         }
     }
-}
-
-fn next_instance_name(doc: &Document, model: &str) -> String {
-    const MAX_NAME: usize = 120;
-    let base = model.trim();
-    for number in 1.. {
-        let suffix = if number == 1 {
-            String::new()
-        } else {
-            format!(" {number}")
-        };
-        let prefix: String = base.chars().take(MAX_NAME - suffix.len()).collect();
-        let name = format!("{}{suffix}", prefix.trim_end());
-        if !doc.units().any(|unit| {
-            doc.name(unit).eq_ignore_ascii_case(&name)
-                || doc.alias(unit).eq_ignore_ascii_case(&name)
-        }) {
-            return name;
-        }
-    }
-    unreachable!("unbounded instance names")
 }
 
 #[test]

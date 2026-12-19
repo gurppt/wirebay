@@ -473,18 +473,9 @@ impl Layout {
             f64::from(area.right() - 16),
             f64::from(area.bottom() - 16),
         ));
-        let space = end - start - size;
         let wanted = camera.world(preferred) - p(size.x.min(140.) * 0.5, 28.);
-        let clamped = p(
-            wanted.x.clamp(start.x, (end.x - size.x).max(start.x)),
-            wanted.y.clamp(start.y, (end.y - size.y).max(start.y)),
-        )
-        .snap();
-        if space.x < 0. || space.y < 0. {
-            self.blocks.get_mut(&unit).unwrap().pos = clamped;
-            return false;
-        }
-        let fits = |at: P| {
+        let fits = |[x, y]: [f64; 2]| {
+            let at = p(x, y);
             self.blocks
                 .iter()
                 .filter(|(id, _)| **id != unit)
@@ -497,21 +488,19 @@ impl Layout {
                         || extent.y <= at.y
                 })
         };
-        let candidates = (0..=8).flat_map(|row| {
-            (0..=8).map(move |col| {
-                p(space.x * f64::from(col) / 8., space.y * f64::from(row) / 8.) + start
-            })
-        });
-        let distance = |at: P| {
-            let delta = at - wanted;
-            delta.x * delta.x + delta.y * delta.y
-        };
-        let placement = std::iter::once(clamped)
-            .chain(candidates.map(P::snap))
-            .filter(|&at| fits(at))
-            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
-        self.blocks.get_mut(&unit).unwrap().pos = placement.unwrap_or(clamped);
-        placement.is_some()
+        let ([x, y], free) = wirebay::rack_geometry::near(
+            [start.x, start.y],
+            [end.x, end.y],
+            [wanted.x, wanted.y],
+            [size.x, size.y],
+            |[x, y]| {
+                let at = p(x, y).snap();
+                [at.x, at.y]
+            },
+            fits,
+        );
+        self.blocks.get_mut(&unit).unwrap().pos = p(x, y);
+        free
     }
 
     pub(crate) fn rebuild_bay(&mut self, doc: &Document, u: UnitId, horizontal: bool, front: bool) {

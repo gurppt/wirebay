@@ -1,6 +1,37 @@
 //! Physical slot widths and shelf insertion shared by both canvases.
 use crate::{document::Document, instance::UnitId};
 
+pub fn near(
+    start: [f64; 2],
+    end: [f64; 2],
+    wanted: [f64; 2],
+    size: [f64; 2],
+    snap: impl Fn([f64; 2]) -> [f64; 2],
+    fits: impl Fn([f64; 2]) -> bool,
+) -> ([f64; 2], bool) {
+    let space = [end[0] - start[0] - size[0], end[1] - start[1] - size[1]];
+    let clamped = snap(std::array::from_fn(|i| {
+        wanted[i].clamp(start[i], (end[i] - size[i]).max(start[i]))
+    }));
+    if space.iter().any(|&value| value < 0.) {
+        return (clamped, false);
+    }
+    let candidates = (0..=8).flat_map(|row| {
+        (0..=8).map(move |col| {
+            [
+                start[0] + space[0] * f64::from(col) / 8.,
+                start[1] + space[1] * f64::from(row) / 8.,
+            ]
+        })
+    });
+    let distance = |at: [f64; 2]| (at[0] - wanted[0]).powi(2) + (at[1] - wanted[1]).powi(2);
+    std::iter::once(clamped)
+        .chain(candidates.map(snap))
+        .filter(|&at| fits(at))
+        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        .map_or((clamped, false), |at| (at, true))
+}
+
 pub fn slots(doc: &Document, unit: UnitId) -> u8 {
     let key = doc
         .instance(unit)

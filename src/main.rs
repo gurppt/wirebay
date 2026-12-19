@@ -9,7 +9,6 @@ mod editor_ports;
 mod layout;
 mod library;
 mod locale;
-mod paths;
 mod relations;
 mod render;
 mod selection;
@@ -24,7 +23,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use wirebay::{document, instance};
+use wirebay::{document, instance, paths};
 use x11rb::{
     connection::Connection,
     protocol::{xproto::*, Event},
