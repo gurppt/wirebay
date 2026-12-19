@@ -81,6 +81,12 @@ pub const SETTINGS_TAB: Rect = Rect {
     w: 55,
     h: 20,
 };
+pub const SIGNAL_TAB: Rect = Rect {
+    x: 288,
+    y: 1,
+    w: 62,
+    h: 20,
+};
 
 pub fn viewport(w: i32, h: i32, sidebar: i32) -> Rect {
     Rect {
@@ -355,6 +361,7 @@ pub fn draw_ui(
     selected_port: Option<&End>,
     split: Option<wirebay::document::project::ProjectSplit>,
     matrix: bool,
+    signal: Option<&str>,
 ) {
     let (w, h) = (f.width, f.height);
     f.clip(Rect { x: 0, y: 0, w, h });
@@ -390,9 +397,20 @@ pub fn draw_ui(
     button(f, atlas, screen, FILE_TAB, "FILE", false, pal);
     button(f, atlas, screen, DEVICE_TAB, "DEVICE", false, pal);
     button(f, atlas, screen, SETTINGS_TAB, "PREFS", false, pal);
+    if project.is_some() {
+        button(
+            f,
+            atlas,
+            screen,
+            SIGNAL_TAB,
+            "SIGNAL",
+            signal.is_some(),
+            pal,
+        );
+    }
     p::screen_text(
         f,
-        292,
+        358,
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
@@ -410,9 +428,13 @@ pub fn draw_ui(
             "DOCUMENT / MODES EDIT"
         },
         Face::Body,
-        w - 302,
+        w - 368,
         pal.muted,
     );
+    if let Some(label) = signal {
+        let x = sidebar + 378;
+        p::screen_text(f, x, 28, label, Face::Body, w - x - 5, pal.pending);
+    }
     button(
         f,
         atlas,

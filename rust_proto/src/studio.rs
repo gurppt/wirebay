@@ -15,12 +15,13 @@ use wirebay::{
         Cable, CabledPorts, Document, End, PatchColor, Socket,
     },
     instance::UnitId,
+    simulation::Simulation,
 };
 
 mod module;
 use layout::HEADER;
 pub use layout::{place_new, PLACEMENT_SCALE};
-pub use module::draw_draft;
+pub use module::{draw_bay_signal, draw_draft};
 use module::{draw_module, ports, Panels};
 pub use range::draw_range;
 
@@ -131,6 +132,7 @@ pub fn draw(
     selection_box: Option<((i32, i32), (i32, i32))>,
     preview: PlacementView<'_>,
     draw_local_drag: bool,
+    signal: Option<&Simulation>,
 ) {
     f.clip(cam.viewport);
     f.rect(cam.viewport, pal.canvas);
@@ -155,6 +157,7 @@ pub fn draw(
         selected,
         selected_id,
         cabled: &cabled,
+        signal,
     };
     let moving_cable = drag.and_then(|(from, _)| cabled.attached(from));
     for rack in &racks {

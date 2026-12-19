@@ -28,6 +28,20 @@ fn draw(
         state.draw_canvas(frame, palette, atlas);
     } else {
         scene::draw_world(frame, state.cam, palette, atlas, &state.bay, state.selected);
+        if let (Some(project), Some(unit), Some(signal)) =
+            (&state.project, state.unit, &state.signal.result)
+        {
+            studio::draw_bay_signal(
+                frame,
+                state.cam,
+                palette,
+                &project.document,
+                unit,
+                &state.bay,
+                patchbay::Geometry::detail(state.bay.pairs.len()),
+                signal,
+            );
+        }
     }
     scene::draw_ui(
         frame,
@@ -44,6 +58,7 @@ fn draw(
         state.selected_port.as_ref(),
         state.split_visible().then_some(state.split.axis),
         state.matrix.is_some(),
+        state.signal_status().as_deref(),
     );
     if let Some(menu) = &state.context {
         menu.draw(frame, palette);
@@ -225,6 +240,14 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         || state.editor_press(e, size)
                         || (!pointer.active()
                             && settings.press(point, e.detail, size, &mut palette))
+                        || (!pointer.active()
+                            && e.detail == 1
+                            && scene::SIGNAL_TAB.contains(point)
+                            && {
+                                state.context = None;
+                                state.toggle_signal_view();
+                                true
+                            })
                         || state.matrix_press(e, size)
                         || pointer.press(&mut state, e, &frame);
                 }
@@ -399,6 +422,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         }
         if dirty {
             pointer.flush(&mut state);
+            state.refresh_signal();
             draw(
                 &c,
                 win,

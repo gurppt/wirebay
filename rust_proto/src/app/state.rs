@@ -13,6 +13,7 @@ pub(super) struct ModeChange {
 }
 
 pub(super) enum Edit {
+    Sources(Vec<wirebay::simulation::Terminal>),
     Definition {
         unit: UnitId,
         before: Box<wirebay::document::Definition>,
@@ -70,6 +71,7 @@ pub(super) struct State {
     pub(super) library: Option<library::Library>,
     pub(super) matrix: Option<matrix::Matrix>,
     pub(super) editor: Option<editor::Editor>,
+    pub(super) signal: signal::SignalView,
 }
 
 impl State {
@@ -132,6 +134,7 @@ impl State {
             library: None,
             matrix: None,
             editor: None,
+            signal: signal::SignalView::default(),
         };
         state.viewport(width, height);
         state.load_cameras();

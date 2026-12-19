@@ -293,22 +293,26 @@ impl State {
             return;
         };
         let after = editor.draft.clone();
+        let mut edit = None;
         editor.notice = match doc.apply_definition(unit, after.clone()) {
             Ok(()) => {
                 if before != after {
-                    self.history.push(Edit::Definition {
+                    edit = Some(Edit::Definition {
                         unit,
                         before: Box::new(before),
                         after: Box::new(after),
                     });
-                    self.selected_port = None;
-                    self.wiring.clear();
-                    self.status = "MODULE DEFINITION APPLIED / UNSAVED".into();
                 }
                 "Applied to the studio".into()
             }
             Err(error) => error,
         };
+        if let Some(edit) = edit {
+            self.push_edit(edit);
+            self.selected_port = None;
+            self.wiring.clear();
+            self.status = "MODULE DEFINITION APPLIED / UNSAVED".into();
+        }
     }
 
     pub(super) fn editor_key(&mut self, sym: u32, ctrl: bool) -> bool {

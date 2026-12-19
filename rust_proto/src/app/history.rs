@@ -50,6 +50,9 @@ impl State {
     }
 
     pub(super) fn push_edit(&mut self, edit: Edit) {
+        if edit.affects_signal() {
+            self.signal.result = None;
+        }
         self.history.push(edit);
     }
 
@@ -151,6 +154,10 @@ impl State {
         };
         let doc = &mut project.document;
         let outcome = match &mut entry {
+            Edit::Sources(other) => {
+                std::mem::swap(other, &mut project.sources);
+                Ok(())
+            }
             Edit::Definition {
                 unit,
                 before,
@@ -245,6 +252,7 @@ impl State {
             return;
         }
         let description = match &entry {
+            Edit::Sources(_) => format!("{} TEST SOURCE(S)", project.sources.len()),
             Edit::Definition { unit, .. } => format!("MODULE {}", project.document.alias(*unit)),
             Edit::Mode(mode) => format!("MODE {}", mode.pair),
             Edit::Cords(change) => {
@@ -268,6 +276,9 @@ impl State {
                 )
             }
         };
+        if entry.affects_signal() {
+            self.signal.result = None;
+        }
         self.history.put(!redo, entry);
         self.refresh_bay();
         self.wiring.clear();
@@ -280,5 +291,18 @@ impl State {
             if redo { "REDO" } else { "UNDO" },
             if self.modified() { " / UNSAVED" } else { "" }
         );
+    }
+}
+
+impl Edit {
+    fn affects_signal(&self) -> bool {
+        matches!(
+            self,
+            Self::Sources(_)
+                | Self::Definition { .. }
+                | Self::Cords(_)
+                | Self::Mode(_)
+                | Self::Units { .. }
+        )
     }
 }

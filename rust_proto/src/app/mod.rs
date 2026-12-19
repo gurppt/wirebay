@@ -27,6 +27,7 @@ mod matrix;
 mod placement;
 mod pointer;
 mod settings;
+mod signal;
 mod split;
 mod state;
 mod wiring;

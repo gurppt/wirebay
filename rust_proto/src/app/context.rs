@@ -1,6 +1,7 @@
 use super::*;
 use paint::{Face, Rect};
 use wirebay::selection_mode::SelectionMode;
+use wirebay::simulation::Terminal;
 
 const WIDTH: i32 = 190;
 const ROW: i32 = 22;
@@ -11,6 +12,7 @@ enum Action {
     Save,
     SaveAs,
     Port(End),
+    Signal(Vec<Terminal>, bool, bool),
     Disconnect(End),
     PreviewRange(End),
     CommitRange,
@@ -29,6 +31,10 @@ impl Action {
             Self::Save => "Save / Ctrl+S",
             Self::SaveAs => "Save As / Ctrl+Shift+S",
             Self::Port(_) => "Toggle port selection",
+            Self::Signal(_, false, false) => "Test source: ON",
+            Self::Signal(_, true, false) => "Test source: OFF",
+            Self::Signal(_, false, true) => "Stereo sources: ON",
+            Self::Signal(_, true, true) => "Stereo sources: OFF",
             Self::Disconnect(_) => "Disconnect cable",
             Self::PreviewRange(_) => "Preview patch range",
             Self::CommitRange => "Connect previewed range",
@@ -47,6 +53,7 @@ impl Action {
             Self::Save => state.save_document(size),
             Self::SaveAs => state.file_dialog(true),
             Self::Port(end) => state.toggle_wiring_port(end),
+            Self::Signal(sources, _, _) => state.toggle_sources(sources),
             Self::Disconnect(end) => {
                 state.wiring.clear();
                 state.disconnect(end);
@@ -106,6 +113,28 @@ impl ContextMenu {
         let mut actions = Vec::new();
         if let Some(end) = studio::port_hit(project, state.cam, point, state.bay.side) {
             actions.push(Action::Port(end.clone()));
+            let doc = &project.document;
+            if let Some(source) = Terminal::source_for(doc, &end) {
+                let active = project.sources.contains(&source);
+                actions.push(Action::Signal(vec![source], active, false));
+                if doc
+                    .instrument(end.unit)
+                    .is_some_and(|instrument| instrument.channels() == 2)
+                {
+                    let group: Vec<_> = doc
+                        .device(end.unit)
+                        .into_iter()
+                        .flat_map(|d| &d.sockets)
+                        .filter_map(|socket| {
+                            Terminal::source_for(doc, &End::new(end.unit, &socket.id))
+                        })
+                        .collect();
+                    if group.len() == 2 {
+                        let active = group.iter().all(|source| project.sources.contains(source));
+                        actions.push(Action::Signal(group, active, true));
+                    }
+                }
+            }
             if !state.wiring.sources.is_empty()
                 && !end.is_front()
                 && project.document.is_bay(end.unit)

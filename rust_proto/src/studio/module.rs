@@ -82,7 +82,22 @@ pub(super) fn ports(
         cells(definition, row, side, |socket, _, at| visit(socket, at));
         return;
     }
-    let geometry = patchbay::Geometry::in_panel(row, count);
+    bay_ports(
+        definition,
+        side,
+        count,
+        patchbay::Geometry::in_panel(row, count),
+        visit,
+    );
+}
+
+fn bay_ports(
+    definition: &Definition,
+    side: Side,
+    count: usize,
+    geometry: patchbay::Geometry,
+    mut visit: impl FnMut(&Socket, (i32, i32)),
+) {
     for socket in &definition.sockets {
         if let Some((number, top)) = patchbay::socket(&socket.id, side, count) {
             visit(
@@ -98,6 +113,7 @@ pub(super) struct Panels<'a> {
     pub selected: Option<&'a End>,
     pub selected_id: Option<u32>,
     pub cabled: &'a CabledPorts<'a>,
+    pub signal: Option<&'a Simulation>,
 }
 
 #[allow(clippy::too_many_arguments)] // The same composition is used in racks, free and lifted.
@@ -122,15 +138,11 @@ pub(super) fn draw_module(
                 patchbay::socket(&end.socket, panels.side, bay.pairs.len())
                     .map(|(number, top)| (number, if top { "TOP" } else { "BOTTOM" }))
             });
-        patchbay::draw(
-            f,
-            cam,
-            pal,
-            atlas,
-            patchbay::Geometry::in_panel(row, bay.pairs.len()),
-            &bay,
-            selected,
-        );
+        let geometry = patchbay::Geometry::in_panel(row, bay.pairs.len());
+        patchbay::draw(f, cam, pal, atlas, geometry, &bay, selected);
+        if let Some(signal) = panels.signal {
+            draw_bay_signal(f, cam, pal, &project.document, id, &bay, geometry, signal);
+        }
         return;
     }
     panel(
@@ -152,6 +164,9 @@ pub(super) fn draw_module(
                 return;
             }
             let end = End::new(id, &socket.id);
+            if let Some(signal) = panels.signal {
+                signal_mark(f, cam, pal, signal, &end, (x, y));
+            }
             if cabled.occupied(&end) {
                 p::rect_world(
                     f,
@@ -183,6 +198,66 @@ pub(super) fn draw_module(
             }
         });
     }
+}
+
+#[allow(clippy::too_many_arguments)] // Overlay uses the same bay geometry as drawing and pointage.
+pub fn draw_bay_signal(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    doc: &Document,
+    unit: UnitId,
+    bay: &patchbay::Bay,
+    geometry: patchbay::Geometry,
+    signal: &Simulation,
+) {
+    if cam.zoom >= 0.65 {
+        if let Some(definition) = doc.device(unit) {
+            bay_ports(
+                definition,
+                bay.side,
+                bay.pairs.len(),
+                geometry,
+                |socket, at| {
+                    signal_mark(f, cam, pal, signal, &End::new(unit, &socket.id), at);
+                },
+            );
+        }
+    }
+}
+
+fn signal_mark(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    signal: &Simulation,
+    end: &End,
+    at: (i32, i32),
+) {
+    let (x, y) = cam.point((at.0 - 16).into(), at.1.into());
+    if !cam.viewport.contains((x, y)) {
+        return;
+    }
+    let mut rank = 0;
+    for contact in signal.contacts(end) {
+        let state = if contact.conflict {
+            3
+        } else if !contact.confirmed.is_empty() {
+            2
+        } else if !contact.possible.is_empty() {
+            1
+        } else {
+            0
+        };
+        rank = rank.max(state);
+    }
+    let (mark, color) = match rank {
+        3 => ("!", pal.error),
+        2 => ("●", pal.active),
+        1 => ("?", pal.pending),
+        _ => return,
+    };
+    p::screen_text(f, x, y - 6, mark, Face::Body, 8, color);
 }
 
 fn panel(

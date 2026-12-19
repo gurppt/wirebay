@@ -133,6 +133,7 @@ impl State {
                 selection_box,
                 preview,
                 other.is_none(),
+                self.signal.result.as_ref(),
             );
             if !self.wiring.sources.is_empty() {
                 studio::draw_range(

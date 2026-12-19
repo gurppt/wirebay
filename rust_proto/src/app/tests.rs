@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn signal_cache_follows_cable_and_source_history() {
+    use wirebay::simulation::{Contact, Terminal};
+
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let project = Project::load(&fixture).unwrap();
+    let cable = &project.document.cables[&1];
+    let source = Terminal::source_for(&project.document, &cable.a).unwrap();
+    let destination = cable.b.clone();
+    let mut state = State::new(800, 600, Some(project), None).unwrap();
+    let reached = |state: &State| {
+        state
+            .signal
+            .result
+            .as_ref()
+            .unwrap()
+            .contact(&destination, Contact::Jack)
+            .is_some_and(|signal| !signal.confirmed.is_empty())
+    };
+
+    state.toggle_sources(vec![source.clone()]);
+    state.refresh_signal();
+    assert!(reached(&state));
+    state.disconnect(source.end.clone());
+    assert!(state.signal.result.is_none());
+    state.refresh_signal();
+    assert!(!reached(&state));
+    state.step_edit(false);
+    state.refresh_signal();
+    assert!(reached(&state));
+    state.step_edit(false);
+    state.refresh_signal();
+    assert!(!reached(&state));
+    state.step_edit(true);
+    state.refresh_signal();
+    assert!(reached(&state));
+    assert_eq!(state.project.unwrap().sources, [source]);
+}
+
+#[test]
 fn matrix_group_shift_keeps_cable_ids_and_undoes_in_one_step() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fixtures/wirebay-lab-base.wirebay.json");
