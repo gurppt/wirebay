@@ -1,7 +1,11 @@
 use crate::{
+    bay, cable,
     camera::Camera,
     draw::{Bitmap, Font, Point, Rect, rgb},
-    drawmer::{Drawmer, Port, Side},
+    equipment,
+    geometry::Layout,
+    interaction::{Rename, Wiring},
+    model::{Bay, Jack, PAIRS, Side},
 };
 
 const HEADER: i32 = 38;
@@ -14,35 +18,39 @@ const TABS: [(Rect, Side); 2] = [
 pub struct Canvas {
     frame: Bitmap,
     camera: Camera,
-    drawmer: Drawmer,
-    face: Bitmap,
-    side: Side,
-    hover: Option<Port>,
+    bay: Bay,
+    layout: Layout,
+    faces: Vec<(Rect, Bitmap)>,
+    wiring: Wiring,
+    hover: Option<Jack>,
+    rename: Option<Rename>,
 }
 
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Self {
-        let drawmer = Drawmer::new();
-        let side = Side::Front;
-        let face = drawmer.draw(side, None);
+        let bay = Bay::reference();
+        let layout = Layout::new(&bay, Side::Rear);
         let mut canvas = Self {
             frame: Bitmap::new(width, height),
             camera: Camera::new(),
-            drawmer,
-            face,
-            side,
+            bay,
+            layout,
+            faces: Vec::new(),
+            wiring: Wiring::reference(),
             hover: None,
+            rename: None,
         };
         canvas.camera.pan(canvas.centered());
+        canvas.update_faces();
         canvas
     }
 
     fn centered(&self) -> Point {
         let view = self.viewport();
-        let module = self.drawmer.bounds();
+        let height = self.layout.modules[1].rect.bottom() + 24;
         (
-            view.x + (view.w - module.w) / 2,
-            view.y + (view.h - module.h) / 2,
+            view.x + (view.w - self.layout.bay.w) / 2,
+            view.y + (view.h - height) / 2,
         )
     }
 
@@ -66,39 +74,105 @@ impl Canvas {
         true
     }
 
-    pub fn select(&mut self, point: Point) -> bool {
-        let Some((_, side)) = TABS.iter().find(|(rect, _)| rect.contains(point)) else {
-            return false;
-        };
-        if *side == self.side {
+    pub fn wiring(&self) -> bool {
+        self.wiring.drag.is_some()
+    }
+
+    // Return false only for a press that should pan the viewport.
+    pub fn press(&mut self, point: Point) -> bool {
+        self.rename = None;
+        if !self.viewport().contains(point) {
+            if let Some((_, side)) = TABS.iter().find(|(rect, _)| rect.contains(point))
+                && *side != self.layout.side
+            {
+                self.layout = Layout::new(&self.bay, *side);
+                self.update_faces();
+            }
+            self.hover = None;
+            return true;
+        }
+        let at = self.camera.logical_pixel(point);
+        if let Some(jack) = self.layout.hit(at) {
+            self.wiring.start(jack, at);
+            self.hover = Some(jack);
+        } else if let Some(section) = self.layout.sections.iter().find(|s| s.rect.contains(at)) {
+            let device = section.device;
+            self.rename = Some(Rename {
+                device,
+                text: self.bay.names[device as usize].clone(),
+                selected: true,
+            });
+        } else if let Some(pair) = (1..=PAIRS).find(|&n| self.layout.switch(n).contains(at)) {
+            let mode = &mut self.bay.modes[pair - 1];
+            *mode = mode.next();
+            self.update_bay();
+        } else {
             return false;
         }
-        self.side = *side;
-        self.hover = None;
-        self.update_face();
         true
     }
 
-    fn update_face(&mut self) {
-        self.face = self
-            .camera
-            .rasterize(self.drawmer.draw(self.side, self.hover));
+    pub fn release(&mut self, point: Point) {
+        let drop = self
+            .viewport()
+            .contains(point)
+            .then(|| self.camera.logical_pixel(point));
+        self.wiring.finish(&self.layout, drop);
+        self.point_at(Some(point));
     }
 
-    fn hit(&self, point: Option<Point>) -> Option<Port> {
-        point
-            .filter(|&p| self.viewport().contains(p))
-            .and_then(|p| self.drawmer.hit(self.side, self.camera.logical_pixel(p)))
+    pub fn key(&mut self, sym: u32) -> bool {
+        if sym == 0xff1b {
+            return self.wiring.drag.take().is_some() || self.rename.take().is_some();
+        }
+        let Some(edit) = &mut self.rename else {
+            return false;
+        };
+        if matches!(sym, 0xff0d | 0xff8d) && !edit.text.is_empty() {
+            self.bay.names[edit.device as usize] = std::mem::take(&mut edit.text);
+            self.rename = None;
+            self.update_bay();
+        } else {
+            edit.type_key(sym, self.layout.name_limit(edit.device));
+        }
+        true
+    }
+
+    fn update_faces(&mut self) {
+        self.faces.clear();
+        for module in &self.layout.modules {
+            let rect = module.rect;
+            let camera = self.camera.at((rect.x, rect.y));
+            self.faces.push((
+                rect,
+                camera.rasterize(equipment::draw(module, self.layout.side)),
+            ));
+        }
+        self.update_bay();
+    }
+
+    fn update_bay(&mut self) {
+        self.faces.truncate(self.layout.modules.len());
+        self.faces.push((
+            self.layout.bay,
+            self.camera.rasterize(bay::draw(&self.bay, &self.layout)),
+        ));
     }
 
     pub fn point_at(&mut self, point: Option<Point>) -> bool {
-        let hover = self.hit(point);
-        if self.hover == hover {
-            return false;
+        let position = point
+            .filter(|&p| self.viewport().contains(p))
+            .map(|p| self.camera.logical_pixel(p));
+        let hover = position.and_then(|p| self.layout.hit(p));
+        let mut changed = self.hover != hover;
+        if let Some(drag) = &mut self.wiring.drag
+            && let Some(p) = position
+        {
+            changed |= drag.tip != p;
+            drag.tip = p;
         }
         self.hover = hover;
-        self.update_face();
-        true
+        changed
     }
 
     pub fn pan(&mut self, delta: Point) -> bool {
@@ -110,8 +184,8 @@ impl Canvas {
         if !self.viewport().contains(point) || !self.camera.zoom_at(point, up) {
             return false;
         }
-        self.hover = self.hit(Some(point));
-        self.update_face();
+        self.point_at(Some(point));
+        self.update_faces();
         true
     }
 
@@ -120,7 +194,7 @@ impl Canvas {
         self.frame.pixels.fill(rgb(0x0d1222));
         if view.w > 0 && view.h > 0 {
             self.draw_grid(view);
-            self.draw_face(view);
+            self.draw_scene(view);
         }
         self.draw_chrome();
         &self.frame
@@ -143,23 +217,59 @@ impl Canvas {
         }
     }
 
-    fn draw_face(&mut self, view: Rect) {
-        let origin = self.camera.project(self.drawmer.bounds());
-        let area = Rect::new(
-            origin.x,
-            origin.y,
-            self.face.width as i32,
-            self.face.height as i32,
-        )
-        .intersect(view);
-        if area.w == 0 {
-            return;
+    fn draw_scene(&mut self, view: Rect) {
+        for (rect, face) in &self.faces {
+            let origin = self.camera.project(*rect);
+            let area = face
+                .bounds()
+                .translated((origin.x, origin.y))
+                .intersect(view);
+            if area.w == 0 {
+                continue;
+            }
+            for y in area.y..area.bottom() {
+                let src = (y - origin.y) as usize * face.width + (area.x - origin.x) as usize;
+                let dst = y as usize * self.frame.width + area.x as usize;
+                self.frame.pixels[dst..dst + area.w as usize]
+                    .copy_from_slice(&face.pixels[src..src + area.w as usize]);
+            }
         }
-        for y in area.y..area.bottom() {
-            let src = (y - origin.y) as usize * self.face.width + (area.x - origin.x) as usize;
-            let dst = y as usize * self.frame.width + area.x as usize;
-            self.frame.pixels[dst..dst + area.w as usize]
-                .copy_from_slice(&self.face.pixels[src..src + area.w as usize]);
+        let drag = self.wiring.drag;
+        let anchor = |jack| self.layout.anchor(jack);
+        for (i, c) in self.wiring.cables.iter().enumerate() {
+            if c.a.side() == self.layout.side && drag.and_then(|d| d.moving) != Some(i) {
+                cable::draw(
+                    &mut self.frame,
+                    &self.camera,
+                    &self.layout,
+                    anchor(c.a),
+                    anchor(c.b),
+                    c.color,
+                );
+            }
+        }
+        if let Some(drag) = drag {
+            let tip = self
+                .hover
+                .filter(|&j| self.wiring.accepts(j))
+                .map_or(drag.tip, anchor);
+            cable::draw(
+                &mut self.frame,
+                &self.camera,
+                &self.layout,
+                anchor(drag.fixed),
+                tip,
+                drag.color,
+            );
+        }
+        if let Some(jack) = self.hover {
+            cable::highlight(
+                &mut self.frame,
+                &self.camera,
+                &self.layout,
+                jack,
+                self.wiring.accepts(jack),
+            );
         }
     }
 
@@ -178,7 +288,7 @@ impl Canvas {
         frame.text((42, 10), "WIREBAY", label, rgb(0xfff3db));
         frame.fill(Rect::new(109, 7, 1, 23), rgb(0x40516b));
         for (rect, side) in TABS {
-            let (top, bg, bottom, ink) = if side == self.side {
+            let (top, bg, bottom, ink) = if side == self.layout.side {
                 (0x9ff4e3, 0x4bd8c3, 0x248e8e, 0x0c2331)
             } else {
                 (0x556884, 0x2a3952, 0x0a1021, 0xd6e0ea)
@@ -196,10 +306,45 @@ impl Canvas {
                 rgb(0xe1eaf4),
             );
         }
-        if let Some(port) = self.hover
-            && width >= 460
+        if let Some(edit) = &self.rename
+            && width >= 640
         {
-            let detail = format!("{} / TRS", port.id());
+            let limit = self.layout.name_limit(edit.device);
+            frame.text((275, 10), "ID:", label, rgb(0xffce68));
+            let field = Rect::new(305, 7, limit as i32 * 8 + 14, 23);
+            let bg = if edit.selected { 0x385e7c } else { 0x0b1528 };
+            frame.bevel(field, rgb(0x0a1021), rgb(bg), rgb(0x8294aa));
+            frame.text((312, 10), &edit.text, label, rgb(0xfff4dc));
+            if !edit.selected {
+                frame.fill(
+                    Rect::new(312 + label.width(&edit.text), 12, 1, 13),
+                    rgb(0xffce68),
+                );
+            }
+            frame.text(
+                (field.right() + 12, 10),
+                "Enter: OK  Esc: Cancel",
+                label,
+                rgb(0xe4eaf0),
+            );
+        } else if let Some(port) = self.hover {
+            let detail = match port {
+                Jack::Bay(_, row, n) => {
+                    let point = &self.bay.rows[row as usize][n - 1];
+                    format!(
+                        "{} / {} {} / TRS",
+                        port.id(),
+                        self.bay.names[point.device as usize],
+                        point.point
+                    )
+                }
+                Jack::Unit(device, _) => {
+                    format!("{} / {} / TRS", self.bay.names[device as usize], port.id())
+                }
+            };
+            if label.width(&detail) + 350 > width {
+                return;
+            }
             frame.text((275, 10), &detail, label, rgb(0xffce68));
         }
     }

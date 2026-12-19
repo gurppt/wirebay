@@ -30,6 +30,14 @@ impl Rect {
         (self.x..self.right()).contains(&x) && (self.y..self.bottom()).contains(&y)
     }
 
+    pub fn center(self) -> Point {
+        (self.x + self.w / 2, self.y + self.h / 2)
+    }
+
+    pub fn translated(self, (x, y): Point) -> Self {
+        Self::new(self.x + x, self.y + y, self.w, self.h)
+    }
+
     pub fn intersect(self, other: Self) -> Self {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
@@ -93,8 +101,25 @@ impl Bitmap {
                 &[3, 2, 3, 2, 3, 2, 3, 2],
             ),
             Font::Label => (include_bytes!("../assets/unscii-16-ascii.bin"), &[1; 16]),
+            Font::Point => {
+                // Cozette ASCII: five metrics then sixteen little-endian scanlines.
+                let glyphs = include_bytes!("../assets/cozette-ascii.bin");
+                for ch in text.bytes() {
+                    let start = usize::from(ch - 32) * 37;
+                    let glyph = &glyphs[start..start + 37];
+                    for row in 0..8 {
+                        for col in 0..6 {
+                            if glyph[5 + row * 2] & (1 << col) != 0 {
+                                self.fill(Rect::new(x + col, y + row as i32, 1, 1), color);
+                            }
+                        }
+                    }
+                    x += font.spacing(ch);
+                }
+                return;
+            }
         };
-        let scale = font.advance() / 8;
+        let scale = font.spacing(b'M') / 8;
         for ch in text.bytes() {
             let first = usize::from(ch.clamp(32, 126) - 32) * rows.len();
             let mut top = y;
@@ -106,7 +131,7 @@ impl Bitmap {
                 }
                 top += height;
             }
-            x += font.advance();
+            x += font.spacing(ch);
         }
     }
 }
@@ -115,17 +140,20 @@ impl Bitmap {
 pub enum Font {
     Title,
     Label,
+    Point,
 }
 
 impl Font {
-    fn advance(self) -> i32 {
+    fn spacing(self, ch: u8) -> i32 {
         match self {
             Self::Title => 16,
             Self::Label => 8,
+            Self::Point if ch == b' ' => 2,
+            Self::Point => 6,
         }
     }
 
     pub fn width(self, text: &str) -> i32 {
-        text.len() as i32 * self.advance()
+        text.bytes().map(|ch| self.spacing(ch)).sum()
     }
 }

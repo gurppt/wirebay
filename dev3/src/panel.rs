@@ -1,17 +1,17 @@
 use crate::{
-    draw::{Bitmap, Rect, rgb},
-    drawmer::Side,
+    draw::{Bitmap, Font, Rect, rgb},
+    model::Side,
 };
 
 pub const SOCKET: i32 = 24;
 const TRS: &[u8; 1024] = include_bytes!("../assets/port-trs.rgba");
 
-pub fn chassis(bounds: Rect, side: Side) -> Bitmap {
+pub fn chassis(bounds: Rect, side: Side, body: u32, title: &str) -> Bitmap {
     let (w, h) = (bounds.w, bounds.h);
     let mut face = Bitmap::new(w as usize, h as usize);
-    let (rim, body, shade) = match side {
-        Side::Front => (0xa5ccda, 0x38596f, 0x25394f),
-        Side::Rear => (0x98a9c5, 0x434d67, 0x272d43),
+    let (rim, shade) = match side {
+        Side::Front => (0xa5ccda, 0x25394f),
+        Side::Rear => (0x98a9c5, 0x272d43),
     };
     face.fill(bounds, rgb(0x080e1c));
     face.bevel(
@@ -32,6 +32,13 @@ pub fn chassis(bounds: Rect, side: Side) -> Bitmap {
         }
     }
 
+    face.text((24, 10), title, Font::Title, rgb(0x112131));
+    face.text((23, 8), title, Font::Title, rgb(0xfff4dc));
+    face
+}
+
+pub fn channel_pair(face: &mut Bitmap, side: Side) {
+    let Rect { w, h, .. } = face.bounds();
     match side {
         Side::Front => {
             // Screen-printed twin scale, not a live meter.
@@ -58,7 +65,6 @@ pub fn chassis(bounds: Rect, side: Side) -> Bitmap {
     }
     face.fill(Rect::new(w / 2 - 1, 36, 1, 36), rgb(0x1b2b40));
     face.fill(Rect::new(w / 2, 36, 1, 36), rgb(0x61778e));
-    face
 }
 
 fn screw(face: &mut Bitmap, x: i32, y: i32) {
@@ -74,7 +80,7 @@ fn screw(face: &mut Bitmap, x: i32, y: i32) {
     face.fill(Rect::new(x + 2, y + 4, 6, 2), rgb(0x18263a));
 }
 
-pub fn socket(face: &mut Bitmap, jack: Rect, side: Side, active: bool) {
+pub fn socket(face: &mut Bitmap, jack: Rect, side: Side) {
     // Sample the atlas's 14×14 painted area inside a two-pixel outline.
     // Its three swatches identify the metal, well and projected centre.
     let source = |p: i32| (1 + ((p - 2) * 2 + 1) * 14 / (2 * (SOCKET - 4))).clamp(0, 15);
@@ -89,7 +95,6 @@ pub fn socket(face: &mut Bitmap, jack: Rect, side: Side, active: bool) {
             let index = (source(y) * 16 + source(x)) as usize * 4;
             let color = match TRS[index] {
                 177 if radius_sq <= 15 * 15 => 0x0b1626,
-                177 if active => 0xffc34f,
                 177 if y < 9 => 0xfff8e6,
                 177 if y < 16 => 0xd1dde0,
                 177 => 0x8c9fad,

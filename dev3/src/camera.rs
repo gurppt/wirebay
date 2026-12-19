@@ -19,13 +19,30 @@ impl Camera {
         ZOOM[self.step]
     }
 
-    fn scale(&self) -> f64 {
+    pub fn scale(&self) -> f64 {
         f64::from(self.percent()) / 100.0
     }
 
     pub fn pan(&mut self, (dx, dy): Point) {
         self.offset.0 += f64::from(dx);
         self.offset.1 += f64::from(dy);
+    }
+
+    pub fn at(&self, (x, y): Point) -> Self {
+        Self {
+            offset: (
+                self.offset.0 + f64::from(x) * self.scale(),
+                self.offset.1 + f64::from(y) * self.scale(),
+            ),
+            step: self.step,
+        }
+    }
+
+    pub fn screen(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        (
+            self.offset.0 + x * self.scale(),
+            self.offset.1 + y * self.scale(),
+        )
     }
 
     fn sample(&self, (x, y): Point) -> (f64, f64) {

@@ -1,0 +1,161 @@
+use Device::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Front,
+    Rear,
+}
+
+impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Front => "FRONT",
+            Self::Rear => "REAR",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    Mackie,
+    Behringer,
+    Drawmer,
+    Alesis,
+    Bss,
+}
+
+impl Device {
+    pub fn color(self) -> u32 {
+        match self {
+            Mackie => 0x35685e,
+            Behringer => 0x625781,
+            Drawmer => 0x385e7c,
+            Alesis => 0x84554b,
+            Bss => 0x766038,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Row {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Half,
+    Thru,
+}
+
+impl Mode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Half,
+            Self::Half => Self::Thru,
+            Self::Thru => Self::Normal,
+        }
+    }
+}
+
+pub const PAIRS: usize = 24;
+
+pub struct Label {
+    pub device: Device,
+    pub point: String,
+}
+
+pub struct Bay {
+    pub rows: [[Label; PAIRS]; 2],
+    pub modes: [Mode; PAIRS],
+    pub names: [String; 5],
+}
+
+impl Bay {
+    pub fn reference() -> Self {
+        // Planned strip labels, independent of temporary patch cords. Index 0 = pair 01.
+        let row = |r| {
+            std::array::from_fn(|i| {
+                let n = i + 1;
+                let (device, kind, first) = match (r, n) {
+                    (Row::Top, 1..=2) => (Alesis, "OUT", 1),
+                    (Row::Top, 3..=4) => (Drawmer, "OUT", 3),
+                    (Row::Top, 5..=12) => (Behringer, "OUT", 5),
+                    (Row::Top, 13..=14) => (Mackie, "AUX", 13),
+                    (Row::Top, 15..=16) => (Mackie, "ALT", 15),
+                    (Row::Top, _) => (Mackie, "ACC", 17),
+                    (Row::Bottom, 1..=4) => (Bss, "IN", 1),
+                    (Row::Bottom, 5..=6) => (Alesis, "IN", 5),
+                    (Row::Bottom, 7..=8) => (Drawmer, "IN", 7),
+                    (Row::Bottom, 9..=16) => (Behringer, "IN", 9),
+                    (Row::Bottom, _) => (Mackie, "IN", 17),
+                };
+                Label {
+                    device,
+                    point: format!("{kind} {}", n + 1 - first),
+                }
+            })
+        };
+        Self {
+            rows: [row(Row::Top), row(Row::Bottom)],
+            modes: std::array::from_fn(|i| match i {
+                0..8 => Mode::Thru,
+                8..16 => Mode::Normal,
+                _ => Mode::Half,
+            }),
+            names: ["CR1604", "UMC1820", "DL241", "3630", "DPR404"].map(String::from),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Port {
+    In1,
+    In2,
+    Out1,
+    Out2,
+}
+
+impl Port {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::In1 => "IN 1",
+            Self::In2 => "IN 2",
+            Self::Out1 => "OUT 1",
+            Self::Out2 => "OUT 2",
+        }
+    }
+
+    fn input(self) -> bool {
+        matches!(self, Self::In1 | Self::In2)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Jack {
+    Bay(Side, Row, usize),
+    Unit(Device, Port),
+}
+
+impl Jack {
+    pub fn side(self) -> Side {
+        match self {
+            Self::Bay(side, ..) => side,
+            Self::Unit(..) => Side::Rear,
+        }
+    }
+
+    pub fn id(self) -> String {
+        match self {
+            Self::Bay(side, row, n) => format!("{side:?}-{row:?}-{n}").to_ascii_lowercase(),
+            Self::Unit(_, port) => port.label().replace(' ', "0"),
+        }
+    }
+
+    pub fn compatible(self, other: Self) -> bool {
+        self != other
+            && self.side() == other.side()
+            && !matches!((self, other), (Self::Unit(_, a), Self::Unit(_, b)) if a.input() == b.input())
+    }
+}

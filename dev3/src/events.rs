@@ -57,6 +57,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     | EventMask::STRUCTURE_NOTIFY
                     | EventMask::BUTTON_PRESS
                     | EventMask::BUTTON_RELEASE
+                    | EventMask::KEY_PRESS
+                    | EventMask::FOCUS_CHANGE
                     | EventMask::POINTER_MOTION
                     | EventMask::LEAVE_WINDOW
                     | EventMask::ENTER_WINDOW,
@@ -79,6 +81,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         &[delete],
     )?;
     conn.map_window(window)?.check()?;
+    let keyboard = conn
+        .get_keyboard_mapping(setup.min_keycode, setup.max_keycode - setup.min_keycode + 1)?
+        .reply()?;
 
     let mut canvas = Canvas::new(width.into(), height.into());
     let mut pointer: Option<Point> = None;
@@ -99,28 +104,50 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 Event::ButtonPress(e) => {
                     let point = (e.event_x.into(), e.event_y.into());
                     pointer = Some(point);
-                    if drag.is_none() {
+                    if drag.is_none() && !canvas.wiring() {
                         match e.detail {
+                            1 if canvas.press(point) => dirty = true,
                             1 | 2 if canvas.viewport().contains(point) => {
                                 drag = Some((e.detail, point));
                                 dirty |= canvas.point_at(None);
+                                dirty |= e.detail == 1;
                             }
-                            1 => dirty |= canvas.select(point),
                             4 | 5 => dirty |= canvas.zoom(point, e.detail == 4),
                             _ => {}
                         }
                     }
                 }
                 Event::ButtonRelease(e) => {
-                    if let Some((button, last)) = drag
+                    let point = (i32::from(e.event_x), i32::from(e.event_y));
+                    if e.detail == 1 && canvas.wiring() {
+                        pointer = Some(point);
+                        canvas.release(point);
+                        dirty = true;
+                    } else if let Some((button, last)) = drag
                         && button == e.detail
                     {
-                        let point = (i32::from(e.event_x), i32::from(e.event_y));
                         dirty |= canvas.pan((point.0 - last.0, point.1 - last.1));
                         drag = None;
                         pointer = Some(point);
                         dirty |= canvas.point_at(pointer);
                     }
+                }
+                Event::KeyPress(e) => {
+                    let stride = usize::from(keyboard.keysyms_per_keycode);
+                    let index = usize::from(e.detail.saturating_sub(setup.min_keycode)) * stride;
+                    if let Some(&base) = keyboard.keysyms.get(index) {
+                        let shift = e.state.contains(KeyButMask::SHIFT);
+                        let upper = if stride > 1 {
+                            keyboard.keysyms[index + 1]
+                        } else {
+                            0
+                        };
+                        dirty |= canvas.key(if shift && upper != 0 { upper } else { base });
+                    }
+                }
+                Event::FocusOut(_) => {
+                    drag = None;
+                    dirty |= canvas.key(0xff1b);
                 }
                 Event::MotionNotify(e) => {
                     let point = (i32::from(e.event_x), i32::from(e.event_y));
