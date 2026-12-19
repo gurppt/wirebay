@@ -34,6 +34,17 @@ impl Pointer {
             return false;
         }
         let point = (e.event_x.into(), e.event_y.into());
+        if let Some(context) = state.context.take() {
+            if e.detail == 1 {
+                context.choose(state, point);
+            }
+            return true;
+        }
+        if e.detail == 3 {
+            let activated = state.activate_at(point);
+            state.context = context::ContextMenu::at(state, point, frame);
+            return activated || state.context.is_some();
+        }
         if e.detail == 1
             && state.divider().is_some_and(|bar| {
                 (bar.x..bar.x + bar.w).contains(&point.0)
@@ -96,6 +107,14 @@ impl Pointer {
     ) -> bool {
         let project = state.project.as_ref().expect("studio has document");
         if let Some(end) = studio::port_hit(project, state.cam, point, state.bay.side) {
+            if mode != SelectionMode::Replace {
+                state.toggle_wiring_port(end);
+                return true;
+            }
+            if !state.wiring.sources.is_empty() {
+                state.preview_range(end);
+                return true;
+            }
             let previous_port = state.selected_port.clone();
             let previous_units = std::mem::take(&mut state.selected_units);
             state.click(point, frame.width, frame.height);
@@ -145,7 +164,10 @@ impl Pointer {
                 if moved(start, point) {
                     let project = state.project.as_ref().expect("studio has document");
                     match state.projection_at(point) {
-                        Some(pane) if studio::empty_canvas(project, pane.camera, point) => {
+                        Some(pane)
+                            if from.is_front() == (pane.side == patchbay::Side::Front)
+                                && studio::empty_canvas(project, pane.camera, point) =>
+                        {
                             state.disconnect(from)
                         }
                         Some(pane) => {
@@ -180,6 +202,9 @@ impl Pointer {
         frame: &Frame,
     ) -> bool {
         let point = (e.event_x.into(), e.event_y.into());
+        if let Some(menu) = &mut state.context {
+            return menu.motion(point);
+        }
         match &mut self.drag {
             Some(Drag::Pan(last, _, _)) => {
                 state.cam.x -= f64::from(point.0 - last.0) / state.cam.zoom;

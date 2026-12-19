@@ -64,10 +64,7 @@ impl State {
                         to: to.clone(),
                     }
                 } else {
-                    Edit::Create {
-                        id,
-                        cable: doc.cables[&id].clone(),
-                    }
+                    Edit::Create(vec![(id, doc.cables[&id].clone())])
                 };
                 self.push_edit(edit);
                 self.selected_port = Some(to);
@@ -170,20 +167,42 @@ impl State {
                     doc.drop_end(source, dest.clone()).map(|_| ())
                 }
             }
-            Edit::Create { id, cable } => {
+            Edit::Create(entries) => {
                 if redo {
-                    if doc.cables.contains_key(id) || doc.validate_drop(&cable.a, &cable.b).is_err()
-                    {
+                    if entries.iter().any(|(id, cable)| {
+                        doc.cables.contains_key(id)
+                            || cable.ends().any(|end| doc.occupied(end))
+                            || doc.validate_drop(&cable.a, &cable.b).is_err()
+                    }) {
                         Err("new cable no longer valid")
                     } else {
-                        doc.cables.insert(*id, cable.clone());
+                        doc.cables.extend(entries.iter().cloned());
                         Ok(())
                     }
-                } else if doc.cables.get(id) == Some(cable) {
-                    doc.cables.remove(id);
+                } else if entries
+                    .iter()
+                    .all(|(id, cable)| doc.cables.get(id) == Some(cable))
+                {
+                    for (id, _) in entries {
+                        doc.cables.remove(id);
+                    }
                     Ok(())
                 } else {
                     Err("new cable changed outside history")
+                }
+            }
+            Edit::Multipair { id, before, after } => {
+                let (expected, value) = if redo {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                if doc.multipairs().get(id) != expected.as_ref() {
+                    Err("multipair changed outside history")
+                } else {
+                    doc.swap_multipair(*id, value.clone())
+                        .map(|_| ())
+                        .map_err(|_| "multipair is no longer valid")
                 }
             }
             Edit::Disconnect { id, cable, routes } => {
@@ -215,16 +234,18 @@ impl State {
             Edit::MoveRack { .. } | Edit::Arrange { .. } => {
                 entry.apply_placement(&mut project.layout, redo)
             }
-            Edit::Unfold { unit, before } => {
-                let expected = if redo { *before } else { !*before };
-                let next = if redo { !*before } else { *before };
-                if project.layout.unfolded.contains(unit) != expected {
+            Edit::Unfold { before, after } => {
+                if before.iter().any(|(unit, unfolded)| {
+                    project.layout.unfolded.contains(unit) != if redo { *unfolded } else { *after }
+                }) {
                     Err("relation visibility changed outside history")
                 } else {
-                    if next {
-                        project.layout.unfolded.insert(*unit);
-                    } else {
-                        project.layout.unfolded.remove(unit);
+                    for &(unit, unfolded) in before.iter() {
+                        if if redo { *after } else { unfolded } {
+                            project.layout.unfolded.insert(unit);
+                        } else {
+                            project.layout.unfolded.remove(&unit);
+                        }
                     }
                     Ok(())
                 }
@@ -258,21 +279,27 @@ impl State {
                 self.selected_port = Some(if redo { to.clone() } else { from.clone() });
                 format!("CABLE #{id}")
             }
-            Edit::Create { id, cable } => {
-                self.selected_port = Some(if redo {
-                    cable.b.clone()
+            Edit::Create(entries) => {
+                if let [(id, cable)] = entries.as_slice() {
+                    self.selected_port = Some(if redo {
+                        cable.b.clone()
+                    } else {
+                        cable.a.clone()
+                    });
+                    format!("CABLE #{id}")
                 } else {
-                    cable.a.clone()
-                });
-                format!("CABLE #{id}")
+                    self.selected_port = None;
+                    format!("{} CABLES", entries.len())
+                }
             }
+            Edit::Multipair { id, .. } => format!("MP{id:02}"),
             Edit::Disconnect { id, cable, .. } => {
                 self.selected_port = Some(cable.a.clone());
                 format!("CABLE #{id}")
             }
             Edit::MoveRack { id, .. } => format!("RACK {id}"),
             Edit::Arrange { positions, .. } => format!("{} MODULE(S)", positions.len()),
-            Edit::Unfold { unit, .. } => format!("RELATIONS {}", project.document.alias(*unit)),
+            Edit::Unfold { before, .. } => format!("RELATIONS / {} MODULE(S)", before.len()),
             Edit::Remove { units, .. } => {
                 self.selected_units.clear();
                 if !redo {
@@ -288,6 +315,7 @@ impl State {
             self.redo.push(entry);
         }
         self.refresh_bay();
+        self.wiring.clear();
         self.exit_armed = false;
         self.status = format!(
             "{} / {}{}",

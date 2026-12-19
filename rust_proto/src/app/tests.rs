@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn range_preview_is_read_only_and_commits_all_links_with_one_undo() {
+    let mut document = wirebay::document::Document::empty();
+    let from = document.install_patchbay(4).unwrap();
+    let to = document.install_patchbay(4).unwrap();
+    let sources = [End::new(from, "rear-top-2"), End::new(from, "rear-top-1")];
+    let start = End::new(to, "rear-bottom-1");
+    let occupied = document
+        .connect(start.clone(), End::new(to, "rear-top-1"))
+        .unwrap();
+    let mut state = State::new(
+        800,
+        600,
+        Some(Project {
+            document,
+            layout: Default::default(),
+            sources: Vec::new(),
+            tests: Vec::new(),
+        }),
+        None,
+    )
+    .unwrap();
+    for source in &sources {
+        state.toggle_wiring_port(source.clone());
+    }
+    state.preview_range(start);
+    assert!(state.wiring.targets.is_empty());
+    state.toggle_range_policy();
+    assert_eq!(
+        state.wiring.targets,
+        [End::new(to, "rear-bottom-2"), End::new(to, "rear-bottom-3")]
+    );
+    assert_eq!(state.project.as_ref().unwrap().document.cables.len(), 1);
+    let targets = state.wiring.targets.clone();
+    state.commit_range();
+    let doc = &state.project.as_ref().unwrap().document;
+    let ids = sources.each_ref().map(|end| doc.attached(end).unwrap());
+    assert!(ids
+        .iter()
+        .zip(&targets)
+        .all(|(&id, target)| doc.attached(target) == Some(id)));
+    assert_eq!(state.undo.len(), 1);
+    state.step_edit(false);
+    assert_eq!(
+        state
+            .project
+            .as_ref()
+            .unwrap()
+            .document
+            .cables
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [occupied]
+    );
+    state.step_edit(true);
+    let doc = &state.project.as_ref().unwrap().document;
+    assert!(ids
+        .iter()
+        .zip(&targets)
+        .all(|(&id, target)| doc.attached(target) == Some(id)));
+}
+
+#[test]
 fn document_without_patchbay_still_opens_in_studio() {
     let project = Project {
         document: wirebay::document::Document::empty(),

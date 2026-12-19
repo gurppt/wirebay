@@ -1,10 +1,9 @@
 use super::*;
 use std::collections::BTreeMap;
-use wirebay::document::Role;
 
 type Relation = (UnitId, UnitId);
 
-fn color(project: &Project, pal: &Palette, cable: &Cable) -> u32 {
+pub(super) fn color(project: &Project, pal: &Palette, cable: &Cable) -> u32 {
     if let Some(slot) = cable.color {
         let palette = project
             .layout
@@ -13,31 +12,15 @@ fn color(project: &Project, pal: &Palette, cable: &Cable) -> u32 {
             .unwrap_or(&pal.devices);
         return palette[[5, 8, 7, 2][slot % 4]];
     }
-    let doc = &project.document;
-    let owner = match (doc.is_bay(cable.a.unit), doc.is_bay(cable.b.unit)) {
-        (true, false) => cable.b.unit,
-        (false, true) => cable.a.unit,
-        (false, false) => {
-            let a = doc.socket(&cable.a).is_some_and(|s| s.role == Role::Output);
-            let b = doc.socket(&cable.b).is_some_and(|s| s.role == Role::Output);
-            match (a, b) {
-                (true, false) => cable.a.unit,
-                (false, true) => cable.b.unit,
-                _ => cable.a.unit.min(cable.b.unit),
-            }
-        }
-        (true, true) => cable.a.unit.min(cable.b.unit),
-    };
+    let owner = project.document.cable_color_owner(cable);
     let index = module_color_index(project, owner);
     pal.cables[index]
 }
 
-fn relation(project: &Project, id: u32, cable: &Cable, side: Side) -> Option<Relation> {
-    let doc = &project.document;
+fn relation(cable: &Cable, side: Side) -> Option<Relation> {
     if cable.a.is_front() != (side == Side::Front)
         || cable.b.is_front() != (side == Side::Front)
         || cable.third_end().is_some()
-        || doc.multipair_for(id).is_some()
         || cable.a.unit == cable.b.unit
     {
         return None;
@@ -58,17 +41,22 @@ pub(super) fn draw_all(
     moving: Option<u32>,
 ) {
     let selected_id = selected.and_then(|end| project.document.attached(end));
+    let lanes: BTreeSet<_> = project
+        .document
+        .multipairs()
+        .values()
+        .flat_map(|pair| pair.member_ids())
+        .collect();
+    let point = |end: &End| anchor(project, rows, end, side);
     let mut groups: BTreeMap<Relation, Vec<(u32, &Cable)>> = BTreeMap::new();
     for (&id, cable) in &project.document.cables {
-        if Some(id) == moving {
+        if Some(id) == moving || lanes.contains(&id) {
             continue;
         }
-        if let Some(key) = relation(project, id, cable, side) {
+        if let Some(key) = relation(cable, side) {
             groups.entry(key).or_default().push((id, cable));
         } else if Some(id) != selected_id {
-            draw(f, cam, pal, project, cable, false, |end| {
-                anchor(project, rows, end, side)
-            });
+            draw(f, cam, pal, project, cable, false, point);
         }
     }
     for ((a, b), links) in groups {
@@ -77,44 +65,38 @@ pub(super) fn draw_all(
             || links.iter().any(|(id, _)| Some(*id) == selected_id);
         if links.len() > 1 && !expanded {
             let (_, cable) = links[0];
-            draw(f, cam, pal, project, cable, false, |end| {
-                anchor(project, rows, end, side)
-            });
-            if let (Some(start), Some(end)) = (
-                anchor(project, rows, &cable.a, side),
-                anchor(project, rows, &cable.b, side),
-            ) {
-                let center = cam.point(
-                    (start.0 + end.0) as f64 / 2.,
-                    (start.1 + end.1) as f64 / 2. + 22.,
+            if let (Some(start), Some(end)) = (point(&cable.a), point(&cable.b)) {
+                let center = (
+                    (f64::from(start.0) + f64::from(end.0)) / 2.,
+                    (f64::from(start.1) + f64::from(end.1)) / 2.,
                 );
-                if layout::contains(cam.viewport, center) {
-                    p::screen_text(
-                        f,
-                        center.0 - 10,
-                        center.1 - 7,
-                        &format!("×{}", links.len()),
-                        Face::Micro,
-                        38,
-                        pal.text,
-                    );
-                }
+                let ink = color(project, pal, cable);
+                let sag = 34;
+                let controls = [start, (start.0, start.1 + sag), (end.0, end.1 + sag), end];
+                p::curve(f, cam, controls, 1, ink, pal.border);
+                assembly::badge(
+                    f,
+                    cam,
+                    pal,
+                    (center.0 as i32, center.1 as i32 + sag * 3 / 4),
+                    &format!("×{}", links.len()),
+                    ink,
+                );
             }
         } else {
             for (id, cable) in links {
                 if Some(id) != selected_id {
-                    draw(f, cam, pal, project, cable, false, |end| {
-                        anchor(project, rows, end, side)
-                    });
+                    draw(f, cam, pal, project, cable, false, point);
                 }
             }
         }
     }
-    if let Some(id) = selected_id.filter(|id| Some(*id) != moving) {
+    if side == Side::Rear && !lanes.is_empty() {
+        assembly::ribbons(f, cam, pal, project, point, selected_id, moving);
+    }
+    if let Some(id) = selected_id.filter(|id| Some(*id) != moving && !lanes.contains(id)) {
         if let Some(cable) = project.document.cables.get(&id) {
-            draw(f, cam, pal, project, cable, true, |end| {
-                anchor(project, rows, end, side)
-            });
+            draw(f, cam, pal, project, cable, true, point);
         }
     }
 }
@@ -156,25 +138,29 @@ fn draw(
         return;
     };
     let color = color(project, pal, cable);
+    let width = if highlight { 3 } else { 2 };
+    if let (Some(first), Some(second)) = (point(&cable.b), cable.third_end().and_then(&point)) {
+        assembly::y(
+            f,
+            cam,
+            pal,
+            [start, first, second],
+            color,
+            width,
+            cable.insert_y.is_some(),
+        );
+        return;
+    }
     for other in [Some(&cable.b), cable.third_end()].into_iter().flatten() {
         let Some(finish) = point(other) else {
             continue;
         };
-        let extent = Rect {
-            x: start.0.min(finish.0) - 60,
-            y: start.1.min(finish.1) - 60,
-            w: (start.0 - finish.0).abs() + 120,
-            h: (start.1 - finish.1).abs() + 120,
-        };
-        if !cam.visible(extent) {
-            continue;
-        }
-        let drop = start.1.max(finish.1) + 42;
-        p::curve(
+        assembly::branch(
             f,
             cam,
-            [start, (start.0, drop), (finish.0, drop), finish],
-            if highlight { 3 } else { 2 },
+            start,
+            finish,
+            width,
             color,
             if highlight { pal.text } else { pal.border },
         );
@@ -291,8 +277,18 @@ pub fn draw_split_links(
         );
     };
     if panes[0].side != panes[1].side {
+        let mut groups = BTreeMap::<Relation, Vec<(u32, &Cable)>>::new();
         for (&id, cable) in &project.document.cables {
             if Some(id) == moving_id {
+                continue;
+            }
+            if cable.is_cross_face() && cable.third_end().is_none() {
+                let key = if cable.a.is_front() {
+                    (cable.b.unit, cable.a.unit)
+                } else {
+                    (cable.a.unit, cable.b.unit)
+                };
+                groups.entry(key).or_default().push((id, cable));
                 continue;
             }
             for other in [Some(&cable.b), cable.third_end()].into_iter().flatten() {
@@ -303,6 +299,27 @@ pub fn draw_split_links(
                 let b = panes.iter().find_map(|&pane| end_at(other, pane));
                 if let (Some(a), Some(b)) = (a, b) {
                     line(f, a, b, color(project, pal, cable), Some(id) == selected_id);
+                }
+            }
+        }
+        for ((rear, front), links) in groups {
+            let folded = links.len() > 1
+                && !project.layout.unfolded.contains(&rear)
+                && !project.layout.unfolded.contains(&front)
+                && !links.iter().any(|(id, _)| Some(*id) == selected_id);
+            for &(id, cable) in &links {
+                let Some(a) = panes.iter().find_map(|&pane| end_at(&cable.a, pane)) else {
+                    continue;
+                };
+                let Some(b) = panes.iter().find_map(|&pane| end_at(&cable.b, pane)) else {
+                    continue;
+                };
+                let ink = color(project, pal, cable);
+                line(f, a, b, ink, Some(id) == selected_id);
+                if folded {
+                    let center = ((a.0 + b.0) / 2, (a.1 + b.1) / 2 + 16);
+                    assembly::badge(f, screen, pal, center, &format!("×{}", links.len()), ink);
+                    break;
                 }
             }
         }
@@ -322,13 +339,7 @@ pub fn draw_split_links(
             }
         };
         if let Some(cable) = moving_id.and_then(|id| project.document.cables.get(&id)) {
-            if let Some(a) = point(&cable.a) {
-                for other in [Some(&cable.b), cable.third_end()].into_iter().flatten() {
-                    if let Some(b) = point(other) {
-                        line(f, a, b, color(project, pal, cable), true);
-                    }
-                }
-            }
+            draw(f, screen, pal, project, cable, true, point);
         } else if let Some(a) = panes.iter().find_map(|&pane| end_at(from, pane)) {
             line(f, a, at, pal.accent, true);
         }
@@ -345,9 +356,10 @@ pub fn draw_split_links(
                 if valid { pal.accent } else { 0xe87564 },
             );
         } else if moving_id.is_some()
-            && panes
-                .iter()
-                .any(|pane| empty_canvas(project, pane.camera, pointer))
+            && panes.iter().any(|pane| {
+                from.is_front() == (pane.side == Side::Front)
+                    && empty_canvas(project, pane.camera, pointer)
+            })
         {
             disconnect_hint(f, area, pointer, pal);
         }
@@ -366,11 +378,11 @@ mod tests {
         )
         .unwrap();
         let mut counts = BTreeMap::new();
-        for (&id, cable) in &project.document.cables {
-            if let Some(key) = relation(&project, id, cable, Side::Rear) {
+        for cable in project.document.cables.values() {
+            if let Some(key) = relation(cable, Side::Rear) {
                 *counts.entry(key).or_insert(0_usize) += 1;
             }
-            assert!(relation(&project, id, cable, Side::Front).is_none());
+            assert!(relation(cable, Side::Front).is_none());
         }
         assert!(counts.values().any(|&count| count >= 4));
     }

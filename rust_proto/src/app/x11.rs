@@ -41,6 +41,9 @@ fn draw(
         state.selected_port.as_ref(),
         state.split_visible().then_some(state.split.axis),
     );
+    if let Some(menu) = &state.context {
+        menu.draw(frame, palette);
+    }
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
     let stripe = (100_000 / (frame.width as usize * 4)).clamp(1, 48);
     transfer.resize(frame.width as usize * stripe * 4, 0);
@@ -233,6 +236,24 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             dirty = true;
                         }
                         _ if pointer.active() => {}
+                        0xff1b if state.context.take().is_some() => dirty = true,
+                        0xff1b if state.wiring.clear() => {
+                            state.selected_port = None;
+                            state.status = "PORT SELECTION CLEARED".into();
+                            dirty = true;
+                        }
+                        0xff0d if !state.wiring.sources.is_empty() => {
+                            state.commit_range();
+                            dirty = true;
+                        }
+                        0x67 | 0x47 if !state.wiring.sources.is_empty() => {
+                            state.toggle_range_policy();
+                            dirty = true;
+                        }
+                        0x6d | 0x4d if e.state.contains(KeyButMask::CONTROL) => {
+                            state.edit_assembly(e.state.contains(KeyButMask::SHIFT));
+                            dirty = true;
+                        }
                         0x7a | 0x5a if e.state.contains(KeyButMask::CONTROL) => {
                             state.step_edit(e.state.contains(KeyButMask::SHIFT));
                             dirty = true;

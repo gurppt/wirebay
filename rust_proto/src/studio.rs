@@ -1,5 +1,7 @@
 //! Studio canvas. Rack members use their effective shelf positions, not raw rear positions.
+mod assembly;
 mod layout;
+mod range;
 use crate::{
     atlas::Atlas,
     paint::{self as p, Camera, Face, Frame, Rect},
@@ -19,6 +21,7 @@ mod module;
 use layout::HEADER;
 pub use layout::PLACEMENT_SCALE;
 use module::{draw_module, ports, Panels};
+pub use range::draw_range;
 
 fn module_color_index(project: &Project, unit: UnitId) -> usize {
     project
@@ -153,9 +156,7 @@ pub fn draw(
         cabled: &cabled,
     };
     let moving_cable = drag.and_then(|(from, _)| cabled.attached(from));
-    cable::draw_all(f, cam, pal, project, selected, side, &rows, moving_cable);
-
-    for rack in racks {
+    for rack in &racks {
         let outer = rack.rect;
         if !cam.visible(outer) {
             continue;
@@ -205,6 +206,13 @@ pub fn draw(
                     pal.text,
                 );
             }
+        }
+    }
+    cable::draw_all(f, cam, pal, project, selected, side, &rows, moving_cable);
+    for rack in racks {
+        let outer = rack.rect;
+        if !cam.visible(outer) {
+            continue;
         }
         for &(id, row) in &rack.members {
             if !moving.contains_key(&id) {

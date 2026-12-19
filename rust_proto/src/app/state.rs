@@ -19,9 +19,11 @@ pub(super) enum Edit {
         from: End,
         to: End,
     },
-    Create {
+    Create(Vec<(u32, Cable)>),
+    Multipair {
         id: u32,
-        cable: Cable,
+        before: Option<wirebay::document::multipair::Multipair>,
+        after: Option<wirebay::document::multipair::Multipair>,
     },
     Disconnect {
         id: u32,
@@ -39,8 +41,8 @@ pub(super) enum Edit {
         after: Vec<(u32, StudioFrame)>,
     },
     Unfold {
-        unit: UnitId,
-        before: bool,
+        before: Vec<(UnitId, bool)>,
+        after: bool,
     },
     Remove {
         units: Vec<UnitId>,
@@ -70,6 +72,8 @@ pub(super) struct State {
     pub(super) selection_box: Option<SelectionBox>,
     pub(super) preview: Option<placement::Preview>,
     pub(super) split: split::Split,
+    pub(super) wiring: wiring::Wiring,
+    pub(super) context: Option<context::ContextMenu>,
 }
 
 impl State {
@@ -130,6 +134,8 @@ impl State {
             selection_box: None,
             preview: None,
             split,
+            wiring: wiring::Wiring::default(),
+            context: None,
         };
         state.viewport(width, height);
         state.load_cameras();
@@ -137,6 +143,7 @@ impl State {
     }
 
     pub(super) fn select_unit(&mut self, unit: UnitId, mode: SelectionMode) {
+        self.wiring.clear();
         self.selected_units = mode.combine(
             std::mem::take(&mut self.selected_units),
             BTreeSet::from([unit]),
@@ -157,6 +164,7 @@ impl State {
     }
 
     pub(super) fn select_box(&mut self, start: (i32, i32), end: (i32, i32), mode: SelectionMode) {
+        self.wiring.clear();
         if let Some(project) = &self.project {
             self.selected_units =
                 studio::select_units(project, self.cam, start, end, &self.selected_units, mode);
@@ -323,6 +331,7 @@ impl State {
     }
 
     fn switch_view(&mut self) {
+        self.wiring.clear();
         std::mem::swap(&mut self.cam, &mut self.inactive_cam);
         self.overview = !self.overview;
         self.selected = None;

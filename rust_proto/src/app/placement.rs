@@ -245,26 +245,38 @@ impl State {
     }
 
     pub(super) fn toggle_fold(&mut self) {
-        let Some(unit) = self.selected_port.as_ref().map(|end| end.unit) else {
-            self.status = "SELECT A PORT TO FOLD / UNFOLD ITS RELATIONS".into();
-            return;
-        };
         let Some(project) = self.project.as_mut() else {
             return;
         };
-        let before = project.layout.unfolded.contains(&unit);
-        if before {
-            project.layout.unfolded.remove(&unit);
-        } else {
-            project.layout.unfolded.insert(unit);
+        let units: BTreeSet<_> = self
+            .selected_units
+            .iter()
+            .copied()
+            .chain(self.selected_port.iter().map(|end| end.unit))
+            .chain(self.wiring.sources.iter().map(|end| end.unit))
+            .collect();
+        let before: Vec<_> = units
+            .into_iter()
+            .filter(|&unit| project.document.instance(unit).is_some())
+            .map(|unit| (unit, project.layout.unfolded.contains(&unit)))
+            .collect();
+        if before.is_empty() {
+            self.status = "SELECT A MODULE OR PORT TO FOLD / UNFOLD RELATIONS".into();
+            return;
         }
-        let name = project.document.alias(unit).to_owned();
-        self.push_edit(Edit::Unfold { unit, before });
+        let after = before.iter().any(|&(_, unfolded)| !unfolded);
+        for &(unit, _) in &before {
+            if after {
+                project.layout.unfolded.insert(unit);
+            } else {
+                project.layout.unfolded.remove(&unit);
+            }
+        }
+        self.push_edit(Edit::Unfold { before, after });
         self.exit_armed = false;
         self.status = format!(
-            "MODULE {} RELATIONS {} / CTRL Z UNDO",
-            name,
-            if before { "FOLDED" } else { "UNFOLDED" }
+            "MODULE RELATIONS {} / CTRL Z UNDO",
+            if after { "UNFOLDED" } else { "FOLDED" }
         );
     }
 }

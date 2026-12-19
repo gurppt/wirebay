@@ -15,11 +15,13 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+mod context;
 mod history;
 mod placement;
 mod pointer;
 mod split;
 mod state;
+mod wiring;
 use state::{Edit, ModeChange, State};
 #[cfg(test)]
 mod tests;

@@ -27,7 +27,10 @@ ergonomique ou recette Atom/eCafé à ce stade.
 - Toutes les connexions physiques **dont les deux extrémités sont visibles
   sur la face courante** sont dessinées derrière les appareils ; les câbles
   simples entre mêmes appareils sont groupés en relation ×N par défaut.
-  Les assemblages Y/multipaires restent individuels. Sélection d'un câble
+  Les multipaires ont un tronc et des éclatés dans l'ordre des voies physiques,
+  les Y un départ partagé et une identification insert/split. Les relations
+  ×N ont un cartouche et s'appliquent aux cordons simples inter-faces en Split.
+  Sélection d'un câble
   déploie sa relation ; Maj+F sur une prise sélectionnée bascule le repli de
   cet appareil (persisté dans `ProjectLayout.unfolded`, annulable). Couleurs
   des cartes issues du modèle métier et des placements ; les dix couleurs de
@@ -44,6 +47,11 @@ ergonomique ou recette Atom/eCafé à ce stade.
   débranchement sur fond vide utilisent le métier Rust. Retirer un Y retire
   l'assemblage entier ; retirer une voie de multipaire laisse sa réservation.
   Undo restaure le câble physique, ses fiches et le dessin de ses branches.
+  Ctrl/Maj-clic sélectionne les prises dans l'ordre ; clic sur le départ de
+  la rangée cible prévisualise, G choisit contigu / prises libres et Entrée
+  applique toute la plage d'un coup. Le menu contextuel propose les actions
+  de prise, de module ou de fond. Ctrl+M / Ctrl+Maj+M assemble / dissocie
+  les voies sélectionnées sans recréer de câbles.
 - Glisser l'en-tête d'un rack déplace le rack ; glisser un module le réordonne,
   le transfère vers un autre rack ou le place sur le canvas libre. Les
   modules sélectionnés se déplacent ensemble. Le fond permet une sélection
@@ -73,23 +81,23 @@ ergonomique ou recette Atom/eCafé à ce stade.
   (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
   (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (31 tests), vérifications Wirebay 1 et release réussis sur la
+  --offline` (32 tests), vérifications Wirebay 1 et release réussis sur la
   station de développement. Pas de mesure sur matériel Atom/eCafé.
   Recette de composition native à 800×600 et 1024×600 :
   `/tmp/opencode/wb-native/`. À 800×600, les douze colonnes documentées de
   la référence sont lisibles ensemble à 100 % ; la suite se parcourt au pan.
+  Plage depuis le menu, validation, undo, assemblage et dissociation vérifiés
+  avec copies enregistrées sous Xvfb aux deux tailles (`/tmp/opencode/wb-wiring-*`).
 
 ## Manques explicites et suite
 - Le cadrage global des 33 appareils reste une vue d'ensemble : textes détaillés
-  et prises masqués sous leurs seuils. Les couleurs de cas particuliers, badges ×N, les
-  multipaires et les Y demandent encore une représentation fidèle.
-- Branchement par plages, menus contextuels et historique transactionnel
-  commun pour l'ensemble des éditions restent à intégrer.
+  et prises masqués sous leurs seuils. Le pointage direct des tracés (câbles,
+  troncs et relations) et l'éditeur de voies multipaires restent à intégrer.
+- Historique transactionnel commun pour l'ensemble des éditions à intégrer.
   Nouveau/Ouvrir/Enregistrer dans le fichier d'origine, bibliothèque, Matrix, éditeur,
   préférences, simulation et inventaire non réintégrés. Ne pas présenter ces
   fonctions comme réalisées.
-- Continuer par qualité des cartes, gestes sur les assemblages, puis extraction
-  minimale de l'historique métier de Wirebay 1
+- Continuer par extraction minimale de l'historique métier de Wirebay 1
   dans un commit dédié si nécessaire. Regrouper les recettes sous Xvfb ;
   vérifier à 800×600 et 1024×600. Ne pas bloquer l'intégration sur le zoom
   fractionnaire, mais conserver le défaut comme limite graphique.

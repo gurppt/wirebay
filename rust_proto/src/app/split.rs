@@ -134,6 +134,17 @@ impl State {
                 preview,
                 other.is_none(),
             );
+            if !self.wiring.sources.is_empty() {
+                studio::draw_range(
+                    frame,
+                    pane,
+                    pal,
+                    project,
+                    &self.wiring.sources,
+                    &self.wiring.targets,
+                    self.wiring.invalid_start(),
+                );
+            }
         }
         if let Some(other) = other {
             let area = self.inactive_cam.viewport;

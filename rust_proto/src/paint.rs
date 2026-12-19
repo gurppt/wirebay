@@ -283,6 +283,21 @@ pub fn curve(
     color: Color,
     highlight: Color,
 ) {
+    let points = points.map(|(x, y)| cam.point(x.into(), y.into()));
+    let width = (diameter as f64 * cam.zoom).round().max(1.0) as i32;
+    let (left, top, right, bottom) = points.iter().fold(
+        (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+        |(left, top, right, bottom), &(x, y)| {
+            (left.min(x), top.min(y), right.max(x), bottom.max(y))
+        },
+    );
+    if right.saturating_add(width) < f.clip.x
+        || left.saturating_sub(width) >= f.clip.x + f.clip.w
+        || bottom.saturating_add(width) < f.clip.y
+        || top.saturating_sub(width) >= f.clip.y + f.clip.h
+    {
+        return;
+    }
     // Same cubic control points can later serve point-to-curve hit testing.
     let p = |t: f64| {
         let u = 1.0 - t;
@@ -297,21 +312,31 @@ pub fn curve(
             .zip(weights)
             .map(|(p, w)| p.1 as f64 * w)
             .sum();
-        cam.point(x, y)
+        (x.round() as i32, y.round() as i32)
     };
-    let steps = ((points[0].0 - points[3].0).abs() + (points[0].1 - points[3].1).abs())
-        .clamp(24, 400) as usize;
-    let width = (diameter as f64 * cam.zoom).round().max(1.0) as i32;
+    let distance =
+        |a: (i32, i32), b: (i32, i32)| a.0.abs_diff(b.0) as u64 + a.1.abs_diff(b.1) as u64;
+    let steps =
+        (points.windows(2).map(|p| distance(p[0], p[1])).sum::<u64>() / 4).clamp(16, 400) as usize;
+    let mut samples = [(0, 0); 401];
+    for (i, sample) in samples[..=steps].iter_mut().enumerate() {
+        *sample = p(i as f64 / steps as f64);
+    }
     // Draw each complete layer before the next, otherwise later outlines
     // cut through earlier colored segments on the same curve.
     for layer in 0..3 {
         if layer == 2 && width < 4 {
             break;
         }
-        let mut prev = p(0.0);
-        for step in 1..=steps {
-            let next = p(step as f64 / steps as f64);
-            if (next.0 - prev.0).abs() < f.width && (next.1 - prev.1).abs() < f.height {
+        for pair in samples[..=steps].windows(2) {
+            let (prev, next) = (pair[0], pair[1]);
+            if next.0.abs_diff(prev.0) < f.width as u32
+                && next.1.abs_diff(prev.1) < f.height as u32
+                && prev.0.max(next.0).saturating_add(width) >= f.clip.x
+                && prev.1.max(next.1).saturating_add(width) >= f.clip.y
+                && prev.0.min(next.0).saturating_sub(width) < f.clip.x + f.clip.w
+                && prev.1.min(next.1).saturating_sub(width) < f.clip.y + f.clip.h
+            {
                 match layer {
                     0 => f.line(prev, next, width + 2, 0x080f1c),
                     1 => f.line(prev, next, width, color),
@@ -323,7 +348,6 @@ pub fn curve(
                     ),
                 }
             }
-            prev = next;
         }
     }
 }
