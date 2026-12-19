@@ -59,12 +59,14 @@ fn draw(
         state.split_visible().then_some(state.split.axis),
         state.matrix.is_some(),
         state.signal_status().as_deref(),
+        state.inventory.is_some(),
     );
     if let Some(menu) = &state.context {
         menu.draw(frame, palette);
     }
     state.draw_editor(frame, palette, atlas);
     settings.draw(frame, palette);
+    state.draw_inventory(frame, palette);
     state.draw_file_dialog(frame, palette);
     state.draw_library(frame, palette);
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
@@ -235,11 +237,15 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 }
                 Event::ButtonPress(e) => {
                     let point = (e.event_x.into(), e.event_y.into());
-                    dirty |= state.file_press(point, e.detail, size)
+                    dirty |= state.file_press(point, e.detail, size, &palette)
                         || state.library_press(point, e.detail, size)
                         || state.editor_press(e, size)
                         || (!pointer.active()
+                            && state.inventory.is_none()
                             && settings.press(point, e.detail, size, &mut palette))
+                        || (!pointer.active()
+                            && !settings.is_open()
+                            && state.inventory_press(point, e.detail, size))
                         || (!pointer.active()
                             && e.detail == 1
                             && scene::SIGNAL_TAB.contains(point)
@@ -256,13 +262,14 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         if e.detail == 2 {
                             dirty |= state.editor_pointer(None);
                         }
-                    } else if !settings.is_open() {
+                    } else if !settings.is_open() && state.inventory.is_none() {
                         dirty |= pointer.release(&mut state, e);
                     }
                 }
                 Event::MotionNotify(e)
                     if !state.files.is_modal()
                         && state.library.is_none()
+                        && state.inventory.is_none()
                         && !settings.is_open() =>
                 {
                     if state.editor.is_some() {
@@ -288,10 +295,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         .unwrap_or(0);
                     let ctrl = e.state.contains(KeyButMask::CONTROL);
                     match sym {
-                        _ if state.file_key(sym, ctrl, size) => dirty = true,
+                        _ if state.file_key(sym, ctrl, size, &palette) => dirty = true,
                         _ if state.library_key(sym, ctrl, size) => dirty = true,
                         _ if state.editor_key(sym, ctrl) => dirty = true,
                         _ if settings.key(sym) => dirty = true,
+                        _ if state.inventory_key(sym, ctrl, size) => dirty = true,
                         _ if state.matrix_key(sym, ctrl, size) => dirty = true,
                         0xff1b if pointer.active() => {
                             pointer.cancel(&mut state, &frame);

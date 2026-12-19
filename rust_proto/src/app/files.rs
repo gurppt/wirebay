@@ -1,9 +1,40 @@
 use super::*;
 use std::path::Path;
-use wirebay::file_browser::Stamp;
+use wirebay::{document::project::atomic_write, file_browser::Stamp};
 
-mod dialog;
+pub(super) mod dialog;
 use dialog::{Dialog, Intent};
+
+#[derive(Clone, Copy)]
+pub(super) enum Export {
+    Cables,
+    Purchases(bool),
+    Stikbay(UnitId),
+}
+
+impl Export {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Cables => "Export cabling CSV",
+            Self::Purchases(_) => "Export purchases CSV",
+            Self::Stikbay(_) => "Export Stikbay labels",
+        }
+    }
+
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Cables => "cabling.csv",
+            Self::Purchases(_) => "purchases.csv",
+            Self::Stikbay(_) => "stikbay.json",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WriteKind {
+    Studio,
+    Export(Export),
+}
 
 struct CheckedPath {
     path: PathBuf,
@@ -83,7 +114,21 @@ impl State {
 
     pub(super) fn file_dialog(&mut self, save: bool) {
         let path = self.files.copy.as_ref().or(self.files.active.as_ref());
-        match Dialog::browser(save, path.map(|file| file.path.as_path())) {
+        match Dialog::browser(
+            save.then_some(WriteKind::Studio),
+            path.map(|file| file.path.as_path()),
+        ) {
+            Ok(dialog) => self.files.dialog = Some(dialog),
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn export_dialog(&mut self, export: Export) {
+        let path = self.files.active.as_ref().map_or_else(
+            || PathBuf::from(export.filename()),
+            |file| file.path.with_file_name(export.filename()),
+        );
+        match Dialog::browser(Some(WriteKind::Export(export)), Some(&path)) {
             Ok(dialog) => self.files.dialog = Some(dialog),
             Err(error) => self.status = error,
         }
@@ -214,7 +259,87 @@ impl State {
         }
     }
 
-    fn handle_file_intent(&mut self, intent: Intent, size: (i32, i32)) {
+    fn export_file(&mut self, file: CheckedPath, export: Export, pal: &scene::Palette) {
+        let Some(project) = &self.project else { return };
+        let document = &project.document;
+        let data = match export {
+            Export::Cables => Ok(document.cable_csv()),
+            Export::Purchases(cover_presets) => {
+                Ok(document.inventory().purchases_csv(cover_presets))
+            }
+            Export::Stikbay(unit) => {
+                document.stikbay_json(unit, |peer| Some(studio::module_ink(project, pal, peer)))
+            }
+        };
+        let result = data.and_then(|data| {
+            self.check_export_path(&file.path)?;
+            file.check()?;
+            atomic_write(&file.path, data.as_bytes(), file.stamp.is_some())
+                .map_err(|error| error.to_string())
+        });
+        self.files.dialog = None;
+        match result {
+            Ok(()) => self.status = format!("EXPORTED {}", file.path.display()),
+            Err(error) => {
+                self.status = format!("EXPORT REFUSED: {error}");
+                if let Ok(mut dialog) =
+                    Dialog::browser(Some(WriteKind::Export(export)), Some(&file.path))
+                {
+                    dialog.notice(self.status.clone());
+                    self.files.dialog = Some(dialog);
+                }
+            }
+        }
+    }
+
+    fn write_path(
+        &mut self,
+        file: CheckedPath,
+        kind: WriteKind,
+        size: (i32, i32),
+        pal: &scene::Palette,
+    ) {
+        match kind {
+            WriteKind::Studio => self.save_as_path(file, size),
+            WriteKind::Export(export) => self.export_file(file, export, pal),
+        }
+    }
+
+    fn check_export_path(&self, path: &Path) -> Result<(), String> {
+        let resolved = |path: &Path| {
+            path.canonicalize().ok().or_else(|| {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+                Some(
+                    parent
+                        .unwrap_or(Path::new("."))
+                        .canonicalize()
+                        .ok()?
+                        .join(path.file_name()?),
+                )
+            })
+        };
+        let target = resolved(path).ok_or("Cannot resolve export destination")?;
+        if target.exists() && !target.is_file() {
+            return Err("Export destination must be a regular file".into());
+        }
+        if [&self.files.active, &self.files.copy]
+            .into_iter()
+            .flatten()
+            .any(|file| resolved(&file.path).as_ref() == Some(&target))
+        {
+            return Err("Choose a destination other than the studio document".into());
+        }
+        Ok(())
+    }
+
+    fn file_notice(&mut self, error: String) {
+        if let Some(dialog) = &mut self.files.dialog {
+            dialog.notice(error.clone());
+        }
+        self.status = error;
+    }
+
+    fn handle_file_intent(&mut self, intent: Intent, size: (i32, i32), pal: &scene::Palette) {
         match intent {
             Intent::Stay => {}
             Intent::Cancel => {
@@ -233,39 +358,57 @@ impl State {
                 }
                 Err(error) => self.status = format!("OPEN FAILED: {error}"),
             },
-            Intent::SaveAs(path) => {
+            Intent::Write(path, kind) => {
+                if matches!(kind, WriteKind::Export(_)) {
+                    if let Err(error) = self.check_export_path(&path) {
+                        self.file_notice(error);
+                        return;
+                    }
+                }
                 if path.exists() {
                     match CheckedPath::existing(&path) {
-                        Ok(file) => self.files.dialog = Some(Dialog::Replace(file)),
-                        Err(error) => self.status = error,
+                        Ok(file) => self.files.dialog = Some(Dialog::Replace(file, kind)),
+                        Err(error) => self.file_notice(error),
                     }
                 } else {
-                    self.save_as_path(CheckedPath { path, stamp: None }, size);
+                    self.write_path(CheckedPath { path, stamp: None }, kind, size, pal);
                 }
             }
             Intent::Replace => {
-                if let Some(Dialog::Replace(file)) = self.files.dialog.take() {
-                    self.save_as_path(file, size);
+                if let Some(Dialog::Replace(file, kind)) = self.files.dialog.take() {
+                    self.write_path(file, kind, size, pal);
                 }
             }
         }
     }
 
-    pub(super) fn file_key(&mut self, sym: u32, ctrl: bool, size: (i32, i32)) -> bool {
+    pub(super) fn file_key(
+        &mut self,
+        sym: u32,
+        ctrl: bool,
+        size: (i32, i32),
+        pal: &scene::Palette,
+    ) -> bool {
         let Some(dialog) = &mut self.files.dialog else {
             return false;
         };
         let intent = dialog.key(sym, ctrl);
-        self.handle_file_intent(intent, size);
+        self.handle_file_intent(intent, size, pal);
         true
     }
 
-    pub(super) fn file_press(&mut self, point: (i32, i32), button: u8, size: (i32, i32)) -> bool {
+    pub(super) fn file_press(
+        &mut self,
+        point: (i32, i32),
+        button: u8,
+        size: (i32, i32),
+        pal: &scene::Palette,
+    ) -> bool {
         let Some(dialog) = &mut self.files.dialog else {
             return false;
         };
         let intent = dialog.press(point, button, size);
-        self.handle_file_intent(intent, size);
+        self.handle_file_intent(intent, size, pal);
         true
     }
 

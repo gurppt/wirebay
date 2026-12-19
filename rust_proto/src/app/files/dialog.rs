@@ -1,4 +1,4 @@
-use super::{CheckedPath, Path, PathBuf};
+use super::{CheckedPath, Path, PathBuf, WriteKind};
 use crate::{
     paint::{self, Face, Frame, Rect},
     scene::Palette,
@@ -11,18 +11,18 @@ pub(super) enum Intent {
     Save,
     Discard,
     Open(PathBuf),
-    SaveAs(PathBuf),
+    Write(PathBuf, WriteKind),
     Replace,
 }
 
 pub(super) enum Dialog {
     Browse(Box<FilePicker>),
     Leave,
-    Replace(CheckedPath),
+    Replace(CheckedPath, WriteKind),
 }
 
 pub(super) struct FilePicker {
-    save: bool,
+    write: Option<WriteKind>,
     browser: Browser,
     input: String,
     typing: bool,
@@ -31,7 +31,8 @@ pub(super) struct FilePicker {
 }
 
 impl Dialog {
-    pub fn browser(save: bool, path: Option<&Path>) -> Result<Self, String> {
+    pub fn browser(write: Option<WriteKind>, path: Option<&Path>) -> Result<Self, String> {
+        let save = write.is_some();
         let current = std::env::current_dir().map_err(|error| error.to_string())?;
         let browser = Browser::open(
             path.and_then(Path::parent)
@@ -47,13 +48,19 @@ impl Dialog {
             String::new()
         };
         Ok(Self::Browse(Box::new(FilePicker {
-            save,
+            write,
             browser,
             input,
             typing: save,
             select_all: save,
             notice: String::new(),
         })))
+    }
+
+    pub fn notice(&mut self, message: String) {
+        if let Self::Browse(picker) = self {
+            picker.notice = message;
+        }
     }
 
     fn bounds(&self, (w, h): (i32, i32)) -> Rect {
@@ -80,8 +87,8 @@ impl Dialog {
                 0x64 | 0x44 => Intent::Discard,
                 _ => Intent::Stay,
             },
-            Self::Replace(_) if sym == 0xff0d => Intent::Replace,
-            Self::Replace(_) => Intent::Stay,
+            Self::Replace(..) if sym == 0xff0d => Intent::Replace,
+            Self::Replace(..) => Intent::Stay,
             Self::Browse(picker) => picker.key(sym, ctrl),
         }
     }
@@ -116,7 +123,7 @@ impl Dialog {
                         picker.browser.offset + ((point.1 - rows(rect).y) / Browser::ROW) as usize;
                     if index < picker.browser.entries.len() {
                         picker.browser.selected = index;
-                        if picker.save {
+                        if picker.write.is_some() {
                             picker.typing = false;
                             if !picker.browser.entries[index].1 {
                                 picker.input = picker.browser.label(index);
@@ -140,7 +147,7 @@ impl Dialog {
                     Intent::Stay
                 }
             }
-            Self::Replace(_) if button == 1 => {
+            Self::Replace(..) if button == 1 => {
                 if first.contains(point) {
                     Intent::Replace
                 } else if third.contains(point) {
@@ -178,8 +185,8 @@ impl Dialog {
                 button(f, pal, first, "Save / Enter", true);
                 button(f, pal, second, "Discard / D", false);
             }
-            Self::Replace(file) => {
-                text(f, pal, rect, 9, "Replace existing document?", Face::Title);
+            Self::Replace(file, _) => {
+                text(f, pal, rect, 9, "Replace existing file?", Face::Title);
                 text(f, pal, rect, 34, &file.path.to_string_lossy(), Face::Body);
                 button(f, pal, first, "Replace / Enter", true);
             }
@@ -189,10 +196,10 @@ impl Dialog {
                     pal,
                     rect,
                     7,
-                    if picker.save {
-                        "Save studio as"
-                    } else {
-                        "Open studio"
+                    match picker.write {
+                        Some(WriteKind::Studio) => "Save studio as",
+                        Some(WriteKind::Export(export)) => export.title(),
+                        None => "Open studio",
                     },
                     Face::Title,
                 );
@@ -226,10 +233,10 @@ impl Dialog {
                     f,
                     pal,
                     first,
-                    if picker.save {
-                        "Save / Enter"
-                    } else {
-                        "Open / Enter"
+                    match picker.write {
+                        Some(WriteKind::Studio) => "Save / Enter",
+                        Some(WriteKind::Export(_)) => "Export / Enter",
+                        None => "Open / Enter",
                     },
                     true,
                 );
@@ -309,7 +316,7 @@ impl FilePicker {
             match Browser::open(&path) {
                 Ok(browser) => {
                     self.browser = browser;
-                    if !self.save {
+                    if self.write.is_none() {
                         self.input.clear();
                     }
                     self.notice.clear();
@@ -317,8 +324,8 @@ impl FilePicker {
                 Err(error) => self.notice = error,
             }
             Intent::Stay
-        } else if self.save {
-            Intent::SaveAs(path)
+        } else if let Some(kind) = self.write {
+            Intent::Write(path, kind)
         } else {
             Intent::Open(path)
         }
@@ -364,7 +371,7 @@ fn text(f: &mut Frame, pal: &Palette, rect: Rect, offset: i32, label: &str, face
     );
 }
 
-fn button(f: &mut Frame, pal: &Palette, rect: Rect, label: &str, active: bool) {
+pub(in crate::app) fn button(f: &mut Frame, pal: &Palette, rect: Rect, label: &str, active: bool) {
     f.frame(
         rect,
         if active { pal.accent } else { pal.chrome },

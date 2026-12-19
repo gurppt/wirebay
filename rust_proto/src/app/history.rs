@@ -158,6 +158,22 @@ impl State {
                 std::mem::swap(other, &mut project.sources);
                 Ok(())
             }
+            Edit::Stock {
+                spec,
+                before,
+                after,
+            } => {
+                let (expected, value) = if redo {
+                    (*before, *after)
+                } else {
+                    (*after, *before)
+                };
+                if doc.owned_stock(spec) == expected {
+                    doc.set_stock(spec.clone(), value)
+                } else {
+                    Err("stock changed outside history")
+                }
+            }
             Edit::Definition {
                 unit,
                 before,
@@ -253,6 +269,7 @@ impl State {
         }
         let description = match &entry {
             Edit::Sources(_) => format!("{} TEST SOURCE(S)", project.sources.len()),
+            Edit::Stock { spec, .. } => format!("STOCK {}", spec.label()),
             Edit::Definition { unit, .. } => format!("MODULE {}", project.document.alias(*unit)),
             Edit::Mode(mode) => format!("MODE {}", mode.pair),
             Edit::Cords(change) => {

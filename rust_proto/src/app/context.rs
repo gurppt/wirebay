@@ -18,6 +18,7 @@ enum Action {
     CommitRange,
     ReleaseMultipair(End),
     Edit(UnitId),
+    Stikbay(UnitId),
     Relations(UnitId),
     Remove(UnitId),
     Fit,
@@ -40,6 +41,7 @@ impl Action {
             Self::CommitRange => "Connect previewed range",
             Self::ReleaseMultipair(_) => "Dissolve multipair",
             Self::Edit(_) => "Edit module",
+            Self::Stikbay(_) => "Export Stikbay labels",
             Self::Relations(_) => "Fold / unfold relations",
             Self::Remove(_) => "Remove module selection",
             Self::Fit => "Fit studio",
@@ -66,6 +68,7 @@ impl Action {
                 state.edit_assembly(true);
             }
             Self::Edit(unit) => state.open_editor(unit),
+            Self::Stikbay(unit) => state.export_dialog(files::Export::Stikbay(unit)),
             Self::Relations(id) | Self::Remove(id) => {
                 let remove = matches!(self, Self::Remove(_));
                 if !state.selected_units.contains(&id) {
@@ -148,7 +151,9 @@ impl ContextMenu {
                 }
             }
         } else if let Some(unit) = studio::hit(project, state.cam, point) {
-            if !project.document.is_bay(unit) && project.document.instrument(unit).is_none() {
+            if project.document.patch_pairs(unit) > 0 {
+                actions.push(Action::Stikbay(unit));
+            } else if project.document.instrument(unit).is_none() {
                 actions.push(Action::Edit(unit));
             }
             actions.push(Action::Relations(unit));

@@ -91,6 +91,20 @@ ergonomique ou recette Atom/eCafé à ce stade.
   marqueurs C/M/Y et survol possible/existant/impossible ; plage atomique
   et déplacement de fiches par Ctrl+gauche/droite. Cas vérifiés sous Xvfb
   aux deux tailles, dont repatch ordonné et undo (`/tmp/opencode/wb-matrix-*`).
+- Éditeur de modules (`b47ec14`) : brouillon, aperçu des routes et application
+  transactionnelle. Préférences (`84351a7`) : thème, palette, épaisseur et
+  mou des câbles enregistrés explicitement dans le JSON portable. Simulation
+  (`8f2755b`) : sources ON/OFF par prise et stéréo, propagation partagée mise
+  en cache, marqueurs sur Canvas/Split et détail des baies.
+- Inventaire : comptage physique partagé, besoin courant ou incluant les pics
+  des presets, stock annulable et achats. CSV câblage et achats, JSON Stikbay
+  par baie ; écritures atomiques avec confirmation de remplacement. Stock,
+  undo/redo et exports vérifiés sous Xvfb à 800×600 et 1024×600
+  (`/tmp/opencode/wb-reprise/inventory-*`) : un multipaire de deux voies
+  compte pour un, le pic ajoute un cordon aux besoins, Top/Bottom sont
+  indépendants. Compréhension du JSON par l'importeur Stikbay non vérifiée.
+  Prototype : formatage, check, Clippy strict, build et 37 tests verrouillés
+  hors ligne, dont le refus des destinations réservées ou modifiées.
 - Atlas Aseprite utilisateur inchangé. Captures Xvfb 800×600 Rear/Front
   (`/tmp/opencode/wb-relations-rack-800.png`) et 1024×600 Rear
   (`/tmp/opencode/wb-relations-1024.png`), déplacement
@@ -110,9 +124,9 @@ ergonomique ou recette Atom/eCafé à ce stade.
 - Le cadrage global des 33 appareils reste une vue d'ensemble : textes détaillés
   et prises masqués sous leurs seuils. Le pointage direct des tracés (câbles,
   troncs et relations) et l'éditeur de voies multipaires restent à intégrer.
-- Les entrées spécifiques à chaque présentation (dont la disposition)
-  restent propres à leur éditeur. Éditeur, préférences,
-  simulation et inventaire restent à réintégrer.
-- Continuer par l'éditeur de modules. Regrouper les recettes sous Xvfb ;
-  vérifier à 800×600 et 1024×600. Ne pas bloquer l'intégration sur le zoom
-  fractionnaire, mais conserver le défaut comme limite graphique.
+- Les configurations des baies et des sources spécialisées restent réservées ;
+  la simulation n'anime pas les câbles. L'inventaire édite les références
+  existantes et l'export Stikbay cible une baie à la fois.
+- Prochaine étape : recette intégrée et ergonomique aux deux tailles,
+  import Stikbay si disponible et profilage sur Atom/eCafé réel. Le zoom
+  fractionnaire reste une limite graphique.

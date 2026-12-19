@@ -22,6 +22,7 @@ mod context;
 mod editor;
 mod files;
 mod history;
+mod inventory;
 mod library;
 mod matrix;
 mod placement;

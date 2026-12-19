@@ -87,6 +87,12 @@ pub const SIGNAL_TAB: Rect = Rect {
     w: 62,
     h: 20,
 };
+pub const INVENTORY_TAB: Rect = Rect {
+    x: 354,
+    y: 1,
+    w: 83,
+    h: 20,
+};
 
 pub fn viewport(w: i32, h: i32, sidebar: i32) -> Rect {
     Rect {
@@ -362,6 +368,7 @@ pub fn draw_ui(
     split: Option<wirebay::document::project::ProjectSplit>,
     matrix: bool,
     signal: Option<&str>,
+    inventory: bool,
 ) {
     let (w, h) = (f.width, f.height);
     f.clip(Rect { x: 0, y: 0, w, h });
@@ -407,10 +414,11 @@ pub fn draw_ui(
             signal.is_some(),
             pal,
         );
+        button(f, atlas, screen, INVENTORY_TAB, "INVENTORY", inventory, pal);
     }
     p::screen_text(
         f,
-        358,
+        445,
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
@@ -428,7 +436,7 @@ pub fn draw_ui(
             "DOCUMENT / MODES EDIT"
         },
         Face::Body,
-        w - 368,
+        w - 455,
         pal.muted,
     );
     if let Some(label) = signal {

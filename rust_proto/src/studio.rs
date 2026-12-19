@@ -42,13 +42,17 @@ fn module_color_index(project: &Project, unit: UnitId) -> usize {
 }
 
 fn module_tint(project: &Project, pal: &Palette, unit: UnitId) -> u32 {
-    let ink = project
+    let ink = module_ink(project, pal, unit);
+    let blend = |shift| ((ink >> shift & 255_u32) + 2_u32 * (pal.panel >> shift & 255_u32)) / 3_u32;
+    (blend(16) << 16) | (blend(8) << 8) | blend(0)
+}
+
+pub fn module_ink(project: &Project, pal: &Palette, unit: UnitId) -> u32 {
+    project
         .layout
         .device_palette
         .as_ref()
-        .unwrap_or(&pal.devices)[module_color_index(project, unit)];
-    let blend = |shift| ((ink >> shift & 255_u32) + 2_u32 * (pal.panel >> shift & 255_u32)) / 3_u32;
-    (blend(16) << 16) | (blend(8) << 8) | blend(0)
+        .unwrap_or(&pal.devices)[module_color_index(project, unit)]
 }
 
 mod cable;

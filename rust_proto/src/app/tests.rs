@@ -1,5 +1,9 @@
 use super::*;
 
+fn palette() -> scene::Palette {
+    scene::Palette::from_theme(wirebay::theme::Theme::default(), [0; 10])
+}
+
 #[test]
 fn signal_cache_follows_cable_and_source_history() {
     use wirebay::simulation::{Contact, Terminal};
@@ -263,11 +267,12 @@ fn document_transitions_keep_the_current_studio_until_explicit_confirmation() {
         .normal_mode(unit, 1);
     state.new_document(size);
     assert!(state.files.is_modal());
-    state.file_key(0xff1b, false, size);
+    let pal = palette();
+    state.file_key(0xff1b, false, size, &pal);
     assert!(state.modified());
     assert_eq!(state.unit, Some(unit));
     state.new_document(size);
-    state.file_key(0xff0d, false, size);
+    state.file_key(0xff0d, false, size, &pal);
     assert!(!state.files.is_modal());
     assert_eq!(state.project.as_ref().unwrap().document.units().count(), 0);
     assert!(!state.history.can_step(false));
@@ -309,7 +314,7 @@ fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
     state.quit_document((800, 600));
     assert!(state.files.is_modal());
     assert!(!state.files.quit);
-    state.file_key(0xff1b, false, (800, 600));
+    state.file_key(0xff1b, false, (800, 600), &palette());
     state.step_edit(false);
     assert_eq!(
         state
@@ -352,6 +357,62 @@ fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
     assert!(state.modified());
     assert_eq!(std::fs::read(fixture).unwrap(), original_file);
     std::fs::remove_file(copy).unwrap();
+}
+
+#[test]
+fn export_checks_studio_paths_and_replacement_confirmation() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let directory = std::env::temp_dir().join(format!("wb-export-test-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let active = directory.join("studio.wirebay.json");
+    let alias = directory.join("alias.csv");
+    let copy = directory.join("copy.wirebay.json");
+    let csv = directory.join("cabling.csv");
+    std::fs::copy(fixture, &active).unwrap();
+    let original = std::fs::read(&active).unwrap();
+    std::os::unix::fs::symlink(&active, &alias).unwrap();
+    std::fs::write(&csv, b"old export").unwrap();
+
+    let size = (800, 600);
+    let pal = palette();
+    let mut state = State::new(size.0, size.1, None, None).unwrap();
+    state
+        .open_at_start(&active, size, Some(copy.clone()))
+        .unwrap();
+    state.export_dialog(files::Export::Cables);
+    for protected in [&active, &alias, &copy] {
+        state.file_key('a' as u32, true, size, &pal);
+        for ch in protected.file_name().unwrap().to_str().unwrap().chars() {
+            state.file_key(ch as u32, false, size, &pal);
+        }
+        state.file_key(0xff0d, false, size, &pal);
+        assert!(state.status.contains("other than the studio document"));
+    }
+
+    state.export_dialog(files::Export::Cables);
+    state.file_key(0xff0d, false, size, &pal);
+    assert!(state.files.is_modal());
+    assert_eq!(std::fs::read(&csv).unwrap(), b"old export");
+    std::fs::write(&csv, b"externally replaced export").unwrap();
+    state.file_key(0xff0d, false, size, &pal);
+    assert_eq!(std::fs::read(&csv).unwrap(), b"externally replaced export");
+    assert!(state.status.starts_with("EXPORT REFUSED: File changed"));
+
+    state.file_key(0xff0d, false, size, &pal);
+    state.file_key(0xff0d, false, size, &pal);
+    assert!(!state.files.is_modal());
+    assert_eq!(
+        std::fs::read_to_string(&csv).unwrap(),
+        state.project.as_ref().unwrap().document.cable_csv()
+    );
+    assert!(!state.modified());
+    assert_eq!(std::fs::read(&active).unwrap(), original);
+    assert!(!copy.exists());
+    for path in [active, alias, csv] {
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir(directory).unwrap();
 }
 
 #[test]

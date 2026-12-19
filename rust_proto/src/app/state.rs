@@ -14,6 +14,11 @@ pub(super) struct ModeChange {
 
 pub(super) enum Edit {
     Sources(Vec<wirebay::simulation::Terminal>),
+    Stock {
+        spec: wirebay::document::inventory::CableSpec,
+        before: u32,
+        after: u32,
+    },
     Definition {
         unit: UnitId,
         before: Box<wirebay::document::Definition>,
@@ -72,6 +77,7 @@ pub(super) struct State {
     pub(super) matrix: Option<matrix::Matrix>,
     pub(super) editor: Option<editor::Editor>,
     pub(super) signal: signal::SignalView,
+    pub(super) inventory: Option<inventory::InventoryPanel>,
 }
 
 impl State {
@@ -135,6 +141,7 @@ impl State {
             matrix: None,
             editor: None,
             signal: signal::SignalView::default(),
+            inventory: None,
         };
         state.viewport(width, height);
         state.load_cameras();
