@@ -27,6 +27,24 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub fn source_for(document: &Document, end: &End) -> Option<Self> {
+        let contact = match document.socket(end)?.role {
+            Role::Output => Contact::Jack,
+            Role::Insert => {
+                let cable = document.cables.get(&document.attached(end)?)?;
+                if cable.a != *end || cable.insert_y.is_none() {
+                    return None;
+                }
+                Contact::Send
+            }
+            _ => return None,
+        };
+        Some(Self {
+            end: end.clone(),
+            contact,
+        })
+    }
+
     pub fn jack(end: End) -> Self {
         Self {
             end,

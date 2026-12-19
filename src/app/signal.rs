@@ -2,7 +2,7 @@ use super::{App, Hit, Menu, View, MENU_PADDING, MENU_ROW};
 use crate::{
     catalog::{analog_input, ANALOG_DESTINATIONS},
     commands::{Chord, ENTER, ESC},
-    document::{End, Role},
+    document::End,
     instance::Instrument,
     layout::{Viewport, P},
 };
@@ -144,21 +144,7 @@ impl App {
     }
 
     pub(super) fn source_terminal(&self, end: &End) -> Option<Terminal> {
-        let contact = match self.doc.socket(end)?.role {
-            Role::Output => Contact::Jack,
-            Role::Insert => {
-                let cable = &self.doc.cables[&self.doc.attached(end)?];
-                if cable.a != *end || cable.insert_y.is_none() {
-                    return None;
-                }
-                Contact::Send
-            }
-            _ => return None,
-        };
-        Some(Terminal {
-            end: end.clone(),
-            contact,
-        })
+        Terminal::source_for(&self.doc, end)
     }
 
     pub(super) fn toggle_signal_source(&mut self) {
