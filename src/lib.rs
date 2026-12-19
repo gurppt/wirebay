@@ -2,6 +2,7 @@
 pub mod assembly_geometry;
 pub mod document;
 pub mod edit_history;
+pub mod file_browser;
 pub mod instance;
 mod mackie;
 pub mod model_relation;
