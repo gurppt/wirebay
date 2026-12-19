@@ -104,7 +104,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 Event::ButtonPress(e) => {
                     let point = (e.event_x.into(), e.event_y.into());
                     pointer = Some(point);
-                    if drag.is_none() && !canvas.wiring() {
+                    if drag.is_none() && !canvas.dragging() {
                         match e.detail {
                             1 if canvas.press(point) => dirty = true,
                             1 | 2 if canvas.viewport().contains(point) => {
@@ -119,7 +119,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 Event::ButtonRelease(e) => {
                     let point = (i32::from(e.event_x), i32::from(e.event_y));
-                    if e.detail == 1 && canvas.wiring() {
+                    if e.detail == 1 && canvas.dragging() {
                         pointer = Some(point);
                         canvas.release(point);
                         dirty = true;
@@ -142,7 +142,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         } else {
                             0
                         };
-                        dirty |= canvas.key(if shift && upper != 0 { upper } else { base });
+                        if e.state.contains(KeyButMask::CONTROL) {
+                            if drag.is_none() && matches!(base, 0x7a | 0x79) {
+                                dirty |= canvas.history(shift || base == 0x79, pointer);
+                            }
+                        } else {
+                            dirty |= canvas.key(if shift && upper != 0 { upper } else { base });
+                        }
                     }
                 }
                 Event::FocusOut(_) => {

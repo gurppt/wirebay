@@ -1,13 +1,19 @@
 use crate::{
     draw::{Bitmap, Font, Rect, rgb},
     geometry::Layout,
-    model::{Bay, Mode, PAIRS, Row},
+    model::{Bay, Device, Mode, PAIRS, Row},
     panel,
 };
 
 pub fn draw(bay: &Bay, layout: &Layout) -> Bitmap {
-    let mut face = panel::chassis(layout.bay, layout.side, 0x384f65, "Samson S-Patch Plus");
     let w = layout.bay.w;
+    let bounds = Rect::new(0, 0, w, layout.bay.h);
+    let mut face = panel::chassis(
+        bounds,
+        layout.side,
+        Device::Samson.color(),
+        "Samson S-Patch Plus",
+    );
     for (offset, mode, text) in [
         (264, Mode::Normal, "Normal"),
         (177, Mode::Half, "Half"),

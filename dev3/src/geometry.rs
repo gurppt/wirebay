@@ -2,12 +2,58 @@ use crate::{
     draw::{Font, Point, Rect},
     model::{Bay, Device, Jack, PAIRS, Port, Row, Side},
     panel::SOCKET,
+    placement::{Layer, Placement, Rack},
 };
 
 const RAIL: i32 = 32;
 const MARGIN: i32 = 20;
 const PAIR_GAP: i32 = 12;
-const PORTS: [Port; 4] = [Port::Out2, Port::In2, Port::Out1, Port::In1];
+const PORTS: [Port; 4] = [Port::Out(2), Port::In(2), Port::Out(1), Port::In(1)];
+const EDGE: i32 = 6;
+const GAP: i32 = 4;
+pub const TITLE: i32 = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    Rack(usize),
+    Device(Device),
+}
+
+pub struct RackGeometry {
+    pub bounds: Rect,
+    pub title: Rect,
+}
+
+impl RackGeometry {
+    // Measure and position with the same cursor, including the empty drop target.
+    pub fn slots<'a>(
+        rack: &'a Rack,
+        layout: &'a Layout,
+    ) -> impl Iterator<Item = (Device, Rect)> + 'a {
+        let (x, y) = rack.origin;
+        let mut top = y + TITLE + 2;
+        rack.devices.iter().map(move |&device| {
+            let size = layout.rect(device);
+            let slot = Rect::new(x + EDGE, top, size.w, size.h);
+            top = slot.bottom() + GAP;
+            (device, slot)
+        })
+    }
+
+    pub fn measure(rack: &Rack, layout: &Layout) -> Self {
+        let (x, y) = rack.origin;
+        let mut w = 256;
+        let mut bottom = y + TITLE + 28;
+        for (_, slot) in Self::slots(rack, layout) {
+            w = w.max(slot.w + EDGE * 2);
+            bottom = slot.bottom();
+        }
+        Self {
+            bounds: Rect::new(x, y, w, bottom + EDGE - y),
+            title: Rect::new(x, y, w, TITLE),
+        }
+    }
+}
 
 pub struct Section {
     pub device: Device,
@@ -18,32 +64,56 @@ pub struct Module {
     pub device: Device,
     pub title: &'static str,
     pub rect: Rect,
-    cell: i32,
+    ports: Vec<(Port, Rect)>,
 }
 
 impl Module {
-    fn new(device: Device, title: &'static str, origin: Point) -> Self {
-        let cell = PORTS
-            .iter()
-            .map(|port| Font::Label.width(port.label()))
-            .max()
-            .unwrap()
-            .max(SOCKET)
-            + 18;
+    fn new(device: Device, title: &'static str, side: Side) -> Self {
+        let cell = Font::Label.width("OUT 2").max(SOCKET) + 18;
         let width = 2 * MARGIN + (4 * cell + PAIR_GAP).max(Font::Title.width(title) + 36);
+        let mut ports = Vec::new();
+        if side == Side::Rear {
+            for (i, port) in PORTS.into_iter().enumerate() {
+                let x = MARGIN + cell * i as i32 + PAIR_GAP * (i / 2) as i32 + cell / 2;
+                ports.push((port, socket(x, 62)));
+            }
+        }
         Self {
             device,
             title,
-            rect: Rect::new(origin.0, origin.1, width, 86),
-            cell,
+            rect: Rect::new(0, 0, width, 86),
+            ports,
+        }
+    }
+
+    fn interface(side: Side) -> Self {
+        let mut ports = Vec::new();
+        match side {
+            Side::Rear => {
+                for i in 0..10 {
+                    ports.push((Port::Out(10 - i), socket(42 + i32::from(i) * 43, 62)));
+                }
+                for i in 0..6 {
+                    ports.push((Port::Line(6 - i), socket(489 + i32::from(i) * 50, 62)));
+                }
+            }
+            Side::Front => {
+                for i in 0..2 {
+                    ports.push((Port::In(i + 1), socket(50 + i32::from(i) * 60, 62)));
+                    ports.push((Port::Phones(i + 1), socket(640 + i32::from(i) * 90, 62)));
+                }
+            }
+        }
+        Self {
+            device: Device::Behringer,
+            title: "Behringer UMC1820",
+            rect: Rect::new(0, 0, 784, 86),
+            ports,
         }
     }
 
     pub fn ports(&self) -> impl Iterator<Item = (Port, Rect)> + '_ {
-        PORTS.into_iter().enumerate().map(|(i, port)| {
-            let x = MARGIN + self.cell * i as i32 + PAIR_GAP * (i / 2) as i32 + self.cell / 2;
-            (port, socket(x, 62))
-        })
+        self.ports.iter().copied()
     }
 }
 
@@ -55,8 +125,9 @@ pub struct Layout {
     pub side: Side,
     pub bay: Rect,
     pub sections: Vec<Section>,
-    pub modules: [Module; 2],
+    pub modules: [Module; 3],
     pub pitch: i32,
+    pub placement: Placement,
 }
 
 impl Layout {
@@ -74,18 +145,12 @@ impl Layout {
             side,
             bay: bounds,
             pitch,
+            placement: Placement::reference(),
             sections: Vec::new(),
             modules: [
-                Module::new(
-                    Device::Alesis,
-                    "Alesis 3630",
-                    (bounds.w / 2 - 65, bounds.h + 38),
-                ),
-                Module::new(
-                    Device::Drawmer,
-                    "Drawmer DL241",
-                    (bounds.w / 8, bounds.h + 162),
-                ),
+                Module::new(Device::Alesis, "Alesis 3630", side),
+                Module::new(Device::Drawmer, "Drawmer DL241", side),
+                Module::interface(side),
             ],
         };
         for (row, y) in [(Row::Top, 34), (Row::Bottom, 190)] {
@@ -100,7 +165,86 @@ impl Layout {
                 start = end;
             }
         }
+        layout.placement.racks[1].origin.1 = layout.rack(0).bounds.bottom() + 8;
+        layout.arrange();
         layout
+    }
+
+    pub fn rack(&self, index: usize) -> RackGeometry {
+        RackGeometry::measure(&self.placement.racks[index], self)
+    }
+
+    pub fn rect(&self, device: Device) -> Rect {
+        if device == Device::Samson {
+            self.bay
+        } else {
+            self.modules
+                .iter()
+                .find(|m| m.device == device)
+                .unwrap()
+                .rect
+        }
+    }
+
+    pub fn position(&mut self, device: Device, (x, y): Point) {
+        let rect = if device == Device::Samson {
+            &mut self.bay
+        } else {
+            &mut self
+                .modules
+                .iter_mut()
+                .find(|m| m.device == device)
+                .unwrap()
+                .rect
+        };
+        rect.x = x;
+        rect.y = y;
+    }
+
+    pub fn arrange(&mut self) {
+        for i in 0..self.placement.layers.len() {
+            match self.placement.layers[i] {
+                Layer::Free(d, at) => self.position(d, at),
+                Layer::Rack(r) => {
+                    let rack = &self.placement.racks[r];
+                    let mut slots = [None; 4];
+                    for (dst, slot) in slots.iter_mut().zip(RackGeometry::slots(rack, self)) {
+                        *dst = Some(slot);
+                    }
+                    for (d, slot) in slots.into_iter().flatten() {
+                        self.position(d, (slot.x, slot.y));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn pick(&self, point: Point) -> Option<Pick> {
+        for &layer in self.placement.layers.iter().rev() {
+            match layer {
+                Layer::Free(d, _) if self.rect(d).contains(point) => return Some(Pick::Device(d)),
+                Layer::Rack(i) => {
+                    let rack = self.rack(i);
+                    if rack.title.contains(point) {
+                        return Some(Pick::Rack(i));
+                    }
+                    if rack.bounds.contains(point) {
+                        return self.placement.racks[i]
+                            .devices
+                            .iter()
+                            .copied()
+                            .find(|&d| self.rect(d).contains(point))
+                            .map(Pick::Device);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn bay_local(&self, point: Point) -> Point {
+        (point.0 - self.bay.x, point.1 - self.bay.y)
     }
 
     pub fn name_limit(&self, device: Device) -> usize {
@@ -137,27 +281,35 @@ impl Layout {
 
     pub fn jacks(&self) -> impl Iterator<Item = (Jack, Rect)> + '_ {
         let bay = [Row::Top, Row::Bottom].into_iter().flat_map(move |row| {
-            (1..=PAIRS).map(move |n| (Jack::Bay(self.side, row, n), self.socket(row, n)))
+            (1..=PAIRS).map(move |n| {
+                (
+                    Jack::Bay(self.side, row, n),
+                    self.socket(row, n).translated((self.bay.x, self.bay.y)),
+                )
+            })
         });
-        bay.chain(
-            self.modules
-                .iter()
-                .filter(|_| self.side == Side::Rear)
-                .flat_map(|m| {
-                    m.ports().map(|(port, rect)| {
-                        (
-                            Jack::Unit(m.device, port),
-                            rect.translated((m.rect.x, m.rect.y)),
-                        )
-                    })
-                }),
-        )
+        bay.chain(self.modules.iter().flat_map(|m| {
+            m.ports().map(|(port, rect)| {
+                (
+                    Jack::Unit(m.device, port),
+                    rect.translated((m.rect.x, m.rect.y)),
+                )
+            })
+        }))
     }
 
     pub fn hit(&self, point: Point) -> Option<Jack> {
+        let Pick::Device(device) = self.pick(point)? else {
+            return None;
+        };
         self.jacks()
-            .find(|(_, rect)| {
-                if !rect.contains(point) {
+            .find(|(jack, rect)| {
+                if !rect.contains(point)
+                    || match jack {
+                        Jack::Bay(..) => device != Device::Samson,
+                        Jack::Unit(d, _) => device != *d,
+                    }
+                {
                     return false;
                 }
                 let dx = 2 * (point.0 - rect.x) + 1 - SOCKET;
@@ -172,7 +324,8 @@ impl Layout {
     }
 
     pub fn background(&self, point: Point) -> bool {
-        !self.bay.contains(point) && !self.modules.iter().any(|m| m.rect.contains(point))
+        self.pick(point).is_none()
+            && !(0..self.placement.racks.len()).any(|i| self.rack(i).bounds.contains(point))
     }
 }
 
@@ -181,18 +334,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn physical_faces_mirror_pairs_but_never_project_unit_ports() {
+    fn faces_mirror_pairs_and_expose_only_their_physical_ports() {
         let bay = Bay::reference();
         let rear = Layout::new(&bay, Side::Rear);
         let front = Layout::new(&bay, Side::Front);
-        assert_eq!(front.jacks().count(), 48);
-        assert_eq!(rear.jacks().count(), 56);
-        assert_eq!(rear.hit((front.x(1), 89)).unwrap().id(), "rear-top-24");
-        assert_eq!(front.hit((rear.x(1), 174)).unwrap().id(), "front-bottom-24");
-        for (id, rect) in rear.jacks() {
-            assert_eq!(rear.hit(rect.center()), Some(id));
-            if matches!(id, Jack::Unit(..)) {
-                assert_eq!(front.hit(rect.center()), None);
+        assert_eq!(front.jacks().count(), 52);
+        assert_eq!(rear.jacks().count(), 72);
+        let top = front.anchor(Jack::Bay(Side::Front, Row::Top, 1));
+        let bottom = rear.anchor(Jack::Bay(Side::Rear, Row::Bottom, 1));
+        assert_eq!(rear.hit(top).unwrap().id(), "rear-top-24");
+        assert_eq!(front.hit(bottom).unwrap().id(), "front-bottom-24");
+        for layout in [&front, &rear] {
+            for (id, rect) in layout.jacks() {
+                assert_eq!(id.side(), layout.side);
+                assert_eq!(layout.hit(rect.center()), Some(id));
+                if layout.side == Side::Front
+                    && let Jack::Unit(d, _) = id
+                {
+                    assert_eq!(d, Device::Behringer);
+                }
             }
         }
     }
@@ -202,7 +362,7 @@ mod tests {
         let bay = Bay::reference();
         for side in [Side::Front, Side::Rear] {
             let layout = Layout::new(&bay, side);
-            assert!(layout.bay.w <= 800);
+            assert!(layout.rack(0).bounds.w <= 800);
             assert_eq!(layout.sections.len(), 4 + 5);
             for section in &layout.sections {
                 assert!(

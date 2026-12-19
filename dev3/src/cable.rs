@@ -50,14 +50,15 @@ fn curve(layout: &Layout, a: Point, b: Point) -> [Coord; SAMPLES] {
     // Fan out from the two sockets flanking a strip name. Blend back into
     // the hanging curve beyond the strip, without moving either plug.
     let mut clearance = 0.;
-    if a.1 == layout.socket(Row::Bottom, 1).center().1
+    let local = layout.bay_local(a);
+    if local.1 == layout.socket(Row::Bottom, 1).center().1
         && let Some(section) = layout
             .sections
             .iter()
-            .find(|s| s.rect.y > a.1 && (s.rect.center().0 - a.0).abs() == layout.pitch / 2)
+            .find(|s| s.rect.y > local.1 && (s.rect.center().0 - local.0).abs() == layout.pitch / 2)
     {
-        let outward = (a.0 - section.rect.center().0).signum() as f64;
-        let drop = f64::from(section.rect.center().1 - a.1);
+        let outward = (local.0 - section.rect.center().0).signum() as f64;
+        let drop = f64::from(section.rect.center().1 - local.1);
         clearance = (outward * 13. - bow * drop / (c.1 - y)) * (dy / 96.).min(1.);
     }
     std::array::from_fn(|i| {

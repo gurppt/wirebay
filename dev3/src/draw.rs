@@ -73,6 +73,19 @@ impl Bitmap {
         &mut self.pixels[y as usize * self.width + x as usize]
     }
 
+    pub fn blit(&mut self, source: &Bitmap, origin: Point) {
+        let area = source.bounds().translated(origin).intersect(self.bounds());
+        if area.w == 0 {
+            return;
+        }
+        for y in area.y..area.bottom() {
+            let src = (y - origin.1) as usize * source.width + (area.x - origin.0) as usize;
+            let dst = y as usize * self.width + area.x as usize;
+            self.pixels[dst..dst + area.w as usize]
+                .copy_from_slice(&source.pixels[src..src + area.w as usize]);
+        }
+    }
+
     pub fn fill(&mut self, rect: Rect, color: Pixel) {
         let rect = rect.intersect(self.bounds());
         if rect.w == 0 {

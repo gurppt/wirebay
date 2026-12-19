@@ -21,11 +21,23 @@ pub struct Wiring {
 impl Wiring {
     pub fn reference() -> Self {
         Self {
-            cables: vec![Cable {
-                a: Jack::Bay(Side::Rear, Row::Bottom, 7),
-                b: Jack::Unit(Device::Drawmer, Port::In1),
-                color: 0,
-            }],
+            cables: vec![
+                Cable {
+                    a: Jack::Bay(Side::Rear, Row::Bottom, 7),
+                    b: Jack::Unit(Device::Drawmer, Port::In(1)),
+                    color: 0,
+                },
+                Cable {
+                    a: Jack::Bay(Side::Rear, Row::Bottom, 5),
+                    b: Jack::Unit(Device::Alesis, Port::In(1)),
+                    color: 1,
+                },
+                Cable {
+                    a: Jack::Bay(Side::Rear, Row::Bottom, 11),
+                    b: Jack::Unit(Device::Behringer, Port::Line(1)),
+                    color: 2,
+                },
+            ],
             drag: None,
         }
     }
@@ -84,8 +96,14 @@ impl Wiring {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Name {
+    Section(Device),
+    Rack(usize),
+}
+
 pub struct Rename {
-    pub device: Device,
+    pub target: Name,
     pub text: String,
     pub selected: bool,
 }
@@ -99,7 +117,9 @@ impl Rename {
                 self.text.pop();
             }
         } else if let Some(ch) = char::from_u32(sym)
-            && (ch.is_ascii_alphanumeric() || "-_+.".contains(ch))
+            && (ch.is_ascii_alphanumeric()
+                || "-_+.".contains(ch)
+                || matches!(self.target, Name::Rack(_)) && " /".contains(ch))
         {
             if self.selected {
                 self.text.clear();
@@ -123,14 +143,15 @@ mod tests {
     fn occupied_and_invalid_drops_preserve_cords_but_background_unplugs() {
         let layout = Layout::new(&Bay::reference(), Side::Rear);
         let mut w = Wiring::reference();
+        let initial = w.cables.len();
         let old = w.cables[0];
-        let a = Jack::Unit(Device::Alesis, Port::Out2);
-        let b = Jack::Unit(Device::Drawmer, Port::In2);
+        let a = Jack::Unit(Device::Alesis, Port::Out(2));
+        let b = Jack::Unit(Device::Drawmer, Port::In(2));
         w.start(a, layout.anchor(a));
         assert!(!w.accepts(old.b));
-        assert!(!w.accepts(Jack::Unit(Device::Drawmer, Port::Out1)));
+        assert!(!w.accepts(Jack::Unit(Device::Drawmer, Port::Out(1))));
         w.finish(&layout, Some(layout.anchor(b)));
-        assert_eq!(w.cables.len(), 2);
+        assert_eq!(w.cables.len(), initial + 1);
         for drop in [
             None,
             Some((5, 5)),
@@ -148,13 +169,14 @@ mod tests {
         assert_eq!(w.cables[0].color, old.color);
         w.start(new, layout.anchor(new));
         w.finish(&layout, Some((-5, -5)));
-        assert_eq!(w.cables.len(), 1);
-        assert!(w.cables[0].touches(a));
+        assert_eq!(w.cables.len(), initial);
+        assert!(w.cables.last().unwrap().touches(a));
     }
 
     #[test]
     fn passive_front_patch_is_independent_from_rear() {
         let mut w = Wiring::reference();
+        let initial = w.cables.len();
         let layout = Layout::new(&Bay::reference(), Side::Front);
         let a = Jack::Bay(Side::Front, Row::Bottom, 7);
         let b = Jack::Bay(Side::Front, Row::Top, 4);
@@ -162,6 +184,6 @@ mod tests {
         assert!(!w.accepts(a));
         assert!(!w.accepts(w.cables[0].a));
         w.finish(&layout, Some(layout.anchor(b)));
-        assert_eq!(w.cables.len(), 2);
+        assert_eq!(w.cables.len(), initial + 1);
     }
 }

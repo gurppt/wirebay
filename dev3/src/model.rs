@@ -22,6 +22,7 @@ pub enum Device {
     Drawmer,
     Alesis,
     Bss,
+    Samson,
 }
 
 impl Device {
@@ -32,6 +33,7 @@ impl Device {
             Drawmer => 0x385e7c,
             Alesis => 0x84554b,
             Bss => 0x766038,
+            Samson => 0x384f65,
         }
     }
 }
@@ -111,24 +113,29 @@ impl Bay {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Port {
-    In1,
-    In2,
-    Out1,
-    Out2,
+    In(u8),
+    Line(u8),
+    Out(u8),
+    Phones(u8),
 }
 
 impl Port {
-    pub fn label(self) -> &'static str {
+    fn parts(self) -> (&'static str, u8) {
         match self {
-            Self::In1 => "IN 1",
-            Self::In2 => "IN 2",
-            Self::Out1 => "OUT 1",
-            Self::Out2 => "OUT 2",
+            Self::In(n) => ("IN", n),
+            Self::Line(n) => ("LINE", n),
+            Self::Out(n) => ("OUT", n),
+            Self::Phones(n) => ("PHONES", n),
         }
     }
 
+    pub fn label(self) -> String {
+        let (kind, n) = self.parts();
+        format!("{kind} {n}")
+    }
+
     fn input(self) -> bool {
-        matches!(self, Self::In1 | Self::In2)
+        matches!(self, Self::In(_) | Self::Line(_))
     }
 }
 
@@ -142,6 +149,7 @@ impl Jack {
     pub fn side(self) -> Side {
         match self {
             Self::Bay(side, ..) => side,
+            Self::Unit(Behringer, Port::In(_) | Port::Phones(_)) => Side::Front,
             Self::Unit(..) => Side::Rear,
         }
     }
@@ -149,7 +157,15 @@ impl Jack {
     pub fn id(self) -> String {
         match self {
             Self::Bay(side, row, n) => format!("{side:?}-{row:?}-{n}").to_ascii_lowercase(),
-            Self::Unit(_, port) => port.label().replace(' ', "0"),
+            Self::Unit(_, port) => {
+                let (kind, n) = port.parts();
+                let prefix = if self.side() == Side::Front {
+                    "front-"
+                } else {
+                    ""
+                };
+                format!("{prefix}{kind}{n:02}")
+            }
         }
     }
 

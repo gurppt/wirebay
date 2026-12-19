@@ -67,7 +67,7 @@ pub fn channel_pair(face: &mut Bitmap, side: Side) {
     face.fill(Rect::new(w / 2, 36, 1, 36), rgb(0x61778e));
 }
 
-fn screw(face: &mut Bitmap, x: i32, y: i32) {
+pub fn screw(face: &mut Bitmap, x: i32, y: i32) {
     face.fill(Rect::new(x, y + 2, 10, 6), rgb(0x142031));
     face.fill(Rect::new(x + 2, y, 6, 10), rgb(0x142031));
     face.bevel(
