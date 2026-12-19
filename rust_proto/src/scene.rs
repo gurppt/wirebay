@@ -69,6 +69,12 @@ pub const HEADER: i32 = 50;
 pub const STATUS: i32 = 20;
 pub const DEFAULT_SIDEBAR: i32 = 142;
 pub const COLLAPSED: i32 = 23;
+pub const FILE_TAB: Rect = Rect {
+    x: 110,
+    y: 1,
+    w: 51,
+    h: 20,
+};
 
 pub fn viewport(w: i32, h: i32, sidebar: i32) -> Rect {
     Rect {
@@ -374,9 +380,10 @@ pub fn draw_ui(
         pal.border,
     );
     p::screen_text(f, 5, 4, "WIREBAY", Face::Title, 105, pal.text);
+    button(f, atlas, screen, FILE_TAB, "FILE", false, pal);
     p::screen_text(
         f,
-        118,
+        173,
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
@@ -392,7 +399,7 @@ pub fn draw_ui(
             "DOCUMENT / MODES EDIT"
         },
         Face::Body,
-        w - 135,
+        w - 186,
         pal.muted,
     );
     button(

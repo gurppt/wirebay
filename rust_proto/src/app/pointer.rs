@@ -36,8 +36,12 @@ impl Pointer {
         let point = (e.event_x.into(), e.event_y.into());
         if let Some(context) = state.context.take() {
             if e.detail == 1 {
-                context.choose(state, point);
+                context.choose(state, point, (frame.width, frame.height));
             }
+            return true;
+        }
+        if e.detail == 1 && scene::FILE_TAB.contains(point) {
+            state.context = Some(context::ContextMenu::files(state, frame));
             return true;
         }
         if e.detail == 3 {

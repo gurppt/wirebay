@@ -1,11 +1,14 @@
 use crate::{atlas, paint, patchbay, scene, studio};
 use paint::{Camera, Frame};
-use std::{collections::VecDeque, error::Error, path::PathBuf, time::Instant};
+use std::{error::Error, path::PathBuf, time::Instant};
+#[cfg(test)]
+use wirebay::document::project::RouteDrawing;
 use wirebay::{
     document::{
-        project::{Project, RouteDrawing, RouteKey, StudioFrame},
-        Cable, End, NormalMode,
+        project::{cable_edits, Project, StudioFrame},
+        End, NormalMode,
     },
+    edit_history::EditHistory,
     instance::UnitId,
 };
 use x11rb::{
@@ -16,6 +19,7 @@ use x11rb::{
 };
 
 mod context;
+mod files;
 mod history;
 mod placement;
 mod pointer;

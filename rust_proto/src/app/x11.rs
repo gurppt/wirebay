@@ -44,6 +44,7 @@ fn draw(
     if let Some(menu) = &state.context {
         menu.draw(frame, palette);
     }
+    state.draw_file_dialog(frame, palette);
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
     let stripe = (100_000 / (frame.width as usize * 4)).clamp(1, 48);
     transfer.resize(frame.width as usize * stripe * 4, 0);
@@ -131,16 +132,13 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gfx/wirebay"));
     let mut atlas = atlas::Atlas::load(&atlas_dir)?;
-    let project = argument("--open")
-        .map(|path| Project::load(std::path::Path::new(&path)))
-        .transpose()
-        .map_err(|error| format!("Invalid project: {error}"))?;
-    let mut state = State::new(
-        width,
-        height,
-        project,
-        argument("--save-as").map(PathBuf::from),
-    )?;
+    let copy = argument("--save-as").map(PathBuf::from);
+    let mut state = State::new(width, height, None, None)?;
+    if let Some(path) = argument("--open") {
+        state.open_at_start(std::path::Path::new(&path), (width, height), copy)?;
+    } else if copy.is_some() {
+        return Err("--save-as requires --open".into());
+    }
     let (c, root) = x11rb::connect(None)?;
     let screen = &c.setup().roots[root];
     let format = c
@@ -203,6 +201,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     'running: loop {
         let mut event = c.wait_for_event()?;
         loop {
+            let size = (frame.width, frame.height);
             match event {
                 Event::Expose(_) => dirty = true,
                 Event::ConfigureNotify(e) => {
@@ -212,9 +211,15 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         dirty = true;
                     }
                 }
-                Event::ButtonPress(e) => dirty |= pointer.press(&mut state, e, &frame),
+                Event::ButtonPress(e) => {
+                    let point = (e.event_x.into(), e.event_y.into());
+                    dirty |= state.file_press(point, e.detail, size)
+                        || pointer.press(&mut state, e, &frame);
+                }
                 Event::ButtonRelease(e) => dirty |= pointer.release(&mut state, e),
-                Event::MotionNotify(e) => dirty |= pointer.motion(&mut state, e, &frame),
+                Event::MotionNotify(e) if !state.files.is_modal() => {
+                    dirty |= pointer.motion(&mut state, e, &frame)
+                }
                 Event::KeyPress(e) => {
                     // Resolve keysyms rather than relying on a server-specific keycode layout.
                     let mapping = c.get_keyboard_mapping(e.detail, 1)?.reply()?;
@@ -227,10 +232,9 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         })
                         .copied()
                         .unwrap_or(0);
-                    if !matches!(sym, 0x71 | 0x51 | 0xff1b) {
-                        state.exit_armed = false;
-                    }
+                    let ctrl = e.state.contains(KeyButMask::CONTROL);
                     match sym {
+                        _ if state.file_key(sym, ctrl, size) => dirty = true,
                         0xff1b if pointer.active() => {
                             pointer.cancel(&mut state, &frame);
                             dirty = true;
@@ -262,8 +266,20 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             state.step_edit(true);
                             dirty = true;
                         }
-                        0x73 | 0x53 if e.state.contains(KeyButMask::CONTROL) => {
-                            state.save_copy();
+                        0x6e | 0x4e if ctrl => {
+                            state.new_document(size);
+                            dirty = true;
+                        }
+                        0x6f | 0x4f if ctrl => {
+                            state.file_dialog(false);
+                            dirty = true;
+                        }
+                        0x53 if ctrl && state.project.is_some() => {
+                            state.file_dialog(true);
+                            dirty = true;
+                        }
+                        0x73 if ctrl => {
+                            state.save_document(size);
                             dirty = true;
                         }
                         0xffff => {
@@ -302,9 +318,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                             }
                         },
                         0x71 | 0x51 | 0xff1b => {
-                            if state.may_exit() {
-                                break 'running;
-                            }
+                            state.quit_document(size);
                             dirty = true;
                         }
                         0x2b | 0x3d => {
@@ -327,12 +341,16 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 Event::ClientMessage(e) if e.data.as_data32()[0] == close => {
-                    if state.may_exit() {
-                        break 'running;
+                    if pointer.active() {
+                        pointer.cancel(&mut state, &frame);
                     }
+                    state.quit_document(size);
                     dirty = true;
                 }
                 _ => {}
+            }
+            if state.files.quit {
+                break 'running;
             }
             if let Some(next) = c.poll_for_event()? {
                 event = next;

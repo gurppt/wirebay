@@ -66,14 +66,20 @@ ergonomique ou recette Atom/eCafé à ce stade.
   dépôts hors canvas sont signalés et refusés. Échap revient à l'état initial ;
   au dépôt, une seule édition de placement alimente undo/redo. Un repatch
   affiche le câble depuis son autre extrémité et signale la prise cible.
-  Historique local borné ; les sauvegardes suivantes
-  mettent à jour atomiquement uniquement la copie créée, si elle n'a pas
-  changé à l'extérieur. Le fichier ouvert reste intact. Déplacement du rack
+  Les deux éditeurs utilisent la même pile bornée et les mêmes inverses
+  pour câbles et dessins, y compris les plages. L'historique de placement
+  travaille sur la projection du layout ; le document n'est pas cloné au
+  mouvement. Déplacement du rack
   vérifié sous Xvfb à 800×600 et 1024×600, bouton maintenu, puis Échap,
   dépôt, undo et redo contrôlés par comparaison des pixels du canvas.
 - Un projet sans patchbay s'ouvre dans le studio sans créer de baie fictive ;
   les contrôles de détail sans cible ne sont pas affichés. Les placements
   libres existants sont composés depuis `ProjectLayout.rear`.
+- Menu File : Nouveau, Ouvrir, Enregistrer et Enregistrer sous. Navigateur
+  borné partagé avec Wirebay 1, validation avant remplacement du studio,
+  confirmation enregistrer/ignorer/annuler, sauvegarde atomique et refus si
+  la cible a changé à l'extérieur. `--save-as` garde le comportement de copie
+  explicite. Recette Xvfb aux deux tailles : `/tmp/opencode/wb-files-*`.
 - Atlas Aseprite utilisateur inchangé. Captures Xvfb 800×600 Rear/Front
   (`/tmp/opencode/wb-relations-rack-800.png`) et 1024×600 Rear
   (`/tmp/opencode/wb-relations-1024.png`), déplacement
@@ -81,7 +87,7 @@ ergonomique ou recette Atom/eCafé à ce stade.
   (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
   (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (32 tests), vérifications Wirebay 1 et release réussis sur la
+  --offline` (33 tests), vérifications Wirebay 1 et release réussis sur la
   station de développement. Pas de mesure sur matériel Atom/eCafé.
   Recette de composition native à 800×600 et 1024×600 :
   `/tmp/opencode/wb-native/`. À 800×600, les douze colonnes documentées de
@@ -93,11 +99,9 @@ ergonomique ou recette Atom/eCafé à ce stade.
 - Le cadrage global des 33 appareils reste une vue d'ensemble : textes détaillés
   et prises masqués sous leurs seuils. Le pointage direct des tracés (câbles,
   troncs et relations) et l'éditeur de voies multipaires restent à intégrer.
-- Historique transactionnel commun pour l'ensemble des éditions à intégrer.
-  Nouveau/Ouvrir/Enregistrer dans le fichier d'origine, bibliothèque, Matrix, éditeur,
-  préférences, simulation et inventaire non réintégrés. Ne pas présenter ces
-  fonctions comme réalisées.
-- Continuer par extraction minimale de l'historique métier de Wirebay 1
-  dans un commit dédié si nécessaire. Regrouper les recettes sous Xvfb ;
+- Les entrées spécifiques à chaque présentation (dont la disposition)
+  restent propres à leur éditeur. Bibliothèque, Matrix, éditeur, préférences,
+  simulation et inventaire restent à réintégrer.
+- Continuer par la bibliothèque commune. Regrouper les recettes sous Xvfb ;
   vérifier à 800×600 et 1024×600. Ne pas bloquer l'intégration sur le zoom
   fractionnaire, mais conserver le défaut comme limite graphique.

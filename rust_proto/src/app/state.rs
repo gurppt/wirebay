@@ -14,21 +14,11 @@ pub(super) struct ModeChange {
 
 pub(super) enum Edit {
     Mode(ModeChange),
-    Repatch {
-        id: u32,
-        from: End,
-        to: End,
-    },
-    Create(Vec<(u32, Cable)>),
+    Cords(history::CordEdit),
     Multipair {
         id: u32,
         before: Option<wirebay::document::multipair::Multipair>,
         after: Option<wirebay::document::multipair::Multipair>,
-    },
-    Disconnect {
-        id: u32,
-        cable: Cable,
-        routes: Vec<(RouteKey, RouteDrawing)>,
     },
     MoveRack {
         id: u32,
@@ -61,12 +51,9 @@ pub(super) struct State {
     pub(super) selected_port: Option<End>,
     pub(super) status: String,
     pub(super) overview: bool,
-    pub(super) undo: VecDeque<Edit>,
-    pub(super) redo: Vec<Edit>,
+    pub(super) history: EditHistory<Edit>,
     pub(super) saved_revision: Option<u64>,
-    pub(super) save_as: Option<PathBuf>,
-    pub(super) saved_copy: Option<Vec<u8>>,
-    pub(super) exit_armed: bool,
+    pub(super) files: files::Files,
     pub(super) cable_drag: Option<(End, (i32, i32))>,
     pub(super) selected_units: BTreeSet<UnitId>,
     pub(super) selection_box: Option<SelectionBox>,
@@ -123,12 +110,9 @@ impl State {
                 "REFERENCE | 24 PAIRS / 12 DOCUMENTED | DRAG TO PAN | R RELOAD GFX".into()
             },
             overview,
-            undo: VecDeque::new(),
-            redo: Vec::new(),
+            history: EditHistory::default(),
             saved_revision,
-            save_as,
-            saved_copy: None,
-            exit_armed: false,
+            files: files::Files::new(save_as),
             cable_drag: None,
             selected_units: BTreeSet::new(),
             selection_box: None,
@@ -181,7 +165,6 @@ impl State {
     }
 
     pub(super) fn click(&mut self, point: (i32, i32), w: i32, h: i32) -> bool {
-        self.exit_armed = false;
         let (x, y) = point;
         if (24..50).contains(&y) {
             if x < 23 {

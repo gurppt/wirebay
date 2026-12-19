@@ -6,6 +6,10 @@ const WIDTH: i32 = 190;
 const ROW: i32 = 22;
 
 enum Action {
+    New,
+    Open,
+    Save,
+    SaveAs,
     Port(End),
     Disconnect(End),
     PreviewRange(End),
@@ -19,6 +23,10 @@ enum Action {
 impl Action {
     fn label(&self) -> &'static str {
         match self {
+            Self::New => "New / Ctrl+N",
+            Self::Open => "Open / Ctrl+O",
+            Self::Save => "Save / Ctrl+S",
+            Self::SaveAs => "Save As / Ctrl+Shift+S",
             Self::Port(_) => "Toggle port selection",
             Self::Disconnect(_) => "Disconnect cable",
             Self::PreviewRange(_) => "Preview patch range",
@@ -30,8 +38,12 @@ impl Action {
         }
     }
 
-    fn run(self, state: &mut State) {
+    fn run(self, state: &mut State, size: (i32, i32)) {
         match self {
+            Self::New => state.new_document(size),
+            Self::Open => state.file_dialog(false),
+            Self::Save => state.save_document(size),
+            Self::SaveAs => state.file_dialog(true),
             Self::Port(end) => state.toggle_wiring_port(end),
             Self::Disconnect(end) => {
                 state.wiring.clear();
@@ -71,6 +83,18 @@ pub(super) struct ContextMenu {
 }
 
 impl ContextMenu {
+    pub fn files(state: &State, frame: &Frame) -> Self {
+        let mut actions = vec![Action::New, Action::Open];
+        if state.project.is_some() {
+            actions.extend([Action::Save, Action::SaveAs]);
+        }
+        Self::new(
+            actions,
+            (scene::FILE_TAB.x, scene::FILE_TAB.y + scene::FILE_TAB.h),
+            frame,
+        )
+    }
+
     pub fn at(state: &State, point: (i32, i32), frame: &Frame) -> Option<Self> {
         let project = state.project.as_ref()?;
         if !state.overview || !state.cam.viewport.contains(point) {
@@ -100,20 +124,23 @@ impl ContextMenu {
         if !state.wiring.targets.is_empty() {
             actions.push(Action::CommitRange);
         }
+        Some(Self::new(actions, point, frame))
+    }
+
+    fn new(actions: Vec<Action>, point: (i32, i32), frame: &Frame) -> Self {
         let height = ROW * actions.len() as i32;
-        Some(Self {
+        Self {
             actions,
             rect: Rect {
                 x: point.0.clamp(0, (frame.width - WIDTH).max(0)),
-                y: point.1.clamp(
-                    scene::HEADER,
-                    (frame.height - scene::STATUS - height).max(scene::HEADER),
-                ),
+                y: point
+                    .1
+                    .clamp(0, (frame.height - scene::STATUS - height).max(0)),
                 w: WIDTH,
                 h: height,
             },
             hover: None,
-        })
+        }
     }
 
     fn item_at(&self, point: (i32, i32)) -> Option<usize> {
@@ -127,9 +154,9 @@ impl ContextMenu {
         std::mem::replace(&mut self.hover, item) != item
     }
 
-    pub fn choose(mut self, state: &mut State, point: (i32, i32)) {
+    pub fn choose(mut self, state: &mut State, point: (i32, i32), size: (i32, i32)) {
         if let Some(index) = self.item_at(point) {
-            self.actions.remove(index).run(state);
+            self.actions.remove(index).run(state, size);
         }
     }
 

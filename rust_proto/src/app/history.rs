@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) struct CordEdit {
+    records: cable_edits::CableRecords,
+    drawings: cable_edits::Drawings,
+    label: String,
+    ports: [Option<End>; 2],
+}
+
 impl State {
     pub(super) fn edit_mode(&mut self, pair: usize) {
         let (Some(p), Some(unit)) = (self.project.as_mut(), self.unit) else {
@@ -29,7 +36,6 @@ impl State {
             after,
         }));
         self.refresh_bay();
-        self.exit_armed = false;
         self.status = format!(
             "MODE {pair:02}: {} → {} | UNSAVED / CTRL Z UNDO",
             before.map_or("?", NormalMode::abbreviation),
@@ -38,11 +44,24 @@ impl State {
     }
 
     pub(super) fn push_edit(&mut self, edit: Edit) {
-        if self.undo.len() == 32 {
-            self.undo.pop_front();
-        }
-        self.undo.push_back(edit);
-        self.redo.clear();
+        self.history.push(edit);
+    }
+
+    pub(super) fn record_cables(
+        &mut self,
+        records: cable_edits::CableRecords,
+        label: String,
+        ports: [Option<End>; 2],
+    ) {
+        let project = self.project.as_mut().expect("cable edits have a document");
+        let drawings =
+            cable_edits::remove_orphan_drawings(&project.document, &mut project.layout.routes);
+        self.push_edit(Edit::Cords(CordEdit {
+            records,
+            drawings,
+            label,
+            ports,
+        }));
     }
 
     pub(super) fn patch_ports(&mut self, from: End, to: End) {
@@ -54,29 +73,20 @@ impl State {
             self.status = "DRAG CANCELLED".into();
             return;
         }
-        let previous = doc.attached(&from);
+        let previous = doc.attached(&from).map(|id| doc.cables[&id].clone());
         match doc.drop_end(&from, to.clone()) {
             Ok(id) => {
-                let edit = if previous.is_some() {
-                    Edit::Repatch {
-                        id,
-                        from,
-                        to: to.clone(),
-                    }
-                } else {
-                    Edit::Create(vec![(id, doc.cables[&id].clone())])
-                };
-                self.push_edit(edit);
+                let repatched = previous.is_some();
+                self.record_cables(
+                    vec![(id, previous)],
+                    format!("CABLE #{id}"),
+                    [Some(from), Some(to.clone())],
+                );
                 self.selected_port = Some(to);
                 self.refresh_bay();
-                self.exit_armed = false;
                 self.status = format!(
                     "CABLE #{id} {} / UNSAVED | CTRL Z UNDO",
-                    if previous.is_some() {
-                        "REPATCHED"
-                    } else {
-                        "CREATED"
-                    }
+                    if repatched { "REPATCHED" } else { "CREATED" }
                 );
             }
             Err(error) => self.status = format!("PATCH REJECTED: {error}"),
@@ -92,23 +102,14 @@ impl State {
             self.status = "FREE PORT / NOTHING TO DISCONNECT".into();
             return;
         };
-        let cable = doc.cables[&id].clone();
-        let routes = project
-            .layout
-            .routes
-            .iter()
-            .filter(|((cable_id, _), _)| *cable_id == id)
-            .map(|(key, drawing)| (*key, drawing.clone()))
-            .collect();
-        project
-            .layout
-            .routes
-            .retain(|(cable_id, _), _| *cable_id != id);
-        doc.cables.remove(&id);
-        self.push_edit(Edit::Disconnect { id, cable, routes });
+        let cable = doc.cables.remove(&id);
+        self.record_cables(
+            vec![(id, cable)],
+            format!("CABLE #{id}"),
+            [Some(from.clone()), Some(from.clone())],
+        );
         self.selected_port = Some(from);
         self.refresh_bay();
-        self.exit_armed = false;
         self.status = format!("CABLE #{id} DISCONNECTED / UNSAVED | CTRL Z UNDO");
     }
 
@@ -134,12 +135,7 @@ impl State {
     }
 
     pub(super) fn step_edit(&mut self, redo: bool) {
-        let entry = if redo {
-            self.redo.pop()
-        } else {
-            self.undo.pop_back()
-        };
-        let Some(mut entry) = entry else {
+        let Some(mut entry) = self.history.take(redo) else {
             self.status = "NOTHING TO UNDO / REDO".into();
             return;
         };
@@ -159,37 +155,14 @@ impl State {
                     Err("mode changed outside history")
                 }
             }
-            Edit::Repatch { id, from, to } => {
-                let (source, dest) = if redo { (from, to) } else { (to, from) };
-                if doc.attached(source) != Some(*id) {
-                    Err("cable changed outside history")
-                } else {
-                    doc.drop_end(source, dest.clone()).map(|_| ())
-                }
-            }
-            Edit::Create(entries) => {
-                if redo {
-                    if entries.iter().any(|(id, cable)| {
-                        doc.cables.contains_key(id)
-                            || cable.ends().any(|end| doc.occupied(end))
-                            || doc.validate_drop(&cable.a, &cable.b).is_err()
-                    }) {
-                        Err("new cable no longer valid")
-                    } else {
-                        doc.cables.extend(entries.iter().cloned());
-                        Ok(())
-                    }
-                } else if entries
-                    .iter()
-                    .all(|(id, cable)| doc.cables.get(id) == Some(cable))
-                {
-                    for (id, _) in entries {
-                        doc.cables.remove(id);
-                    }
-                    Ok(())
-                } else {
-                    Err("new cable changed outside history")
-                }
+            Edit::Cords(change) => {
+                (change.records, change.drawings) = cable_edits::swap(
+                    doc,
+                    &mut project.layout.routes,
+                    std::mem::take(&mut change.records),
+                    std::mem::take(&mut change.drawings),
+                );
+                Ok(())
             }
             Edit::Multipair { id, before, after } => {
                 let (expected, value) = if redo {
@@ -203,32 +176,6 @@ impl State {
                     doc.swap_multipair(*id, value.clone())
                         .map(|_| ())
                         .map_err(|_| "multipair is no longer valid")
-                }
-            }
-            Edit::Disconnect { id, cable, routes } => {
-                if redo {
-                    if doc.cables.get(id) != Some(cable) {
-                        Err("cable changed outside history")
-                    } else {
-                        doc.cables.remove(id);
-                        for (key, _) in routes {
-                            project.layout.routes.remove(key);
-                        }
-                        Ok(())
-                    }
-                } else if doc.cables.contains_key(id)
-                    || cable
-                        .ends()
-                        .any(|end| doc.socket(end).is_none() || doc.occupied(end))
-                    || routes
-                        .iter()
-                        .any(|(key, _)| project.layout.routes.contains_key(key))
-                {
-                    Err("disconnected cable cannot be restored")
-                } else {
-                    doc.cables.insert(*id, cable.clone());
-                    project.layout.routes.extend(routes.iter().cloned());
-                    Ok(())
                 }
             }
             Edit::MoveRack { .. } | Edit::Arrange { .. } => {
@@ -265,38 +212,17 @@ impl State {
             }
         };
         if let Err(error) = outcome {
-            if redo {
-                self.redo.push(entry);
-            } else {
-                self.undo.push_back(entry);
-            }
+            self.history.put(redo, entry);
             self.status = format!("UNDO / REDO FAILED: {error}");
             return;
         }
         let description = match &entry {
             Edit::Mode(mode) => format!("MODE {}", mode.pair),
-            Edit::Repatch { id, from, to } => {
-                self.selected_port = Some(if redo { to.clone() } else { from.clone() });
-                format!("CABLE #{id}")
-            }
-            Edit::Create(entries) => {
-                if let [(id, cable)] = entries.as_slice() {
-                    self.selected_port = Some(if redo {
-                        cable.b.clone()
-                    } else {
-                        cable.a.clone()
-                    });
-                    format!("CABLE #{id}")
-                } else {
-                    self.selected_port = None;
-                    format!("{} CABLES", entries.len())
-                }
+            Edit::Cords(change) => {
+                self.selected_port = change.ports[usize::from(redo)].clone();
+                change.label.clone()
             }
             Edit::Multipair { id, .. } => format!("MP{id:02}"),
-            Edit::Disconnect { id, cable, .. } => {
-                self.selected_port = Some(cable.a.clone());
-                format!("CABLE #{id}")
-            }
             Edit::MoveRack { id, .. } => format!("RACK {id}"),
             Edit::Arrange { positions, .. } => format!("{} MODULE(S)", positions.len()),
             Edit::Unfold { before, .. } => format!("RELATIONS / {} MODULE(S)", before.len()),
@@ -309,68 +235,14 @@ impl State {
                 format!("REMOVE {} MODULE(S)", units.len())
             }
         };
-        if redo {
-            self.undo.push_back(entry);
-        } else {
-            self.redo.push(entry);
-        }
+        self.history.put(!redo, entry);
         self.refresh_bay();
         self.wiring.clear();
-        self.exit_armed = false;
         self.status = format!(
             "{} / {}{}",
             description,
             if redo { "REDO" } else { "UNDO" },
             if self.modified() { " / UNSAVED" } else { "" }
         );
-    }
-
-    pub(super) fn save_copy(&mut self) {
-        let (Some(project), Some(path)) = (&self.project, &self.save_as) else {
-            self.status = "SAVE NEEDS --save-as /NEW/PATH (NO OVERWRITE)".into();
-            return;
-        };
-        if !self.modified() {
-            self.status = "NO CHANGES TO SAVE".into();
-            return;
-        }
-        let replace = self.saved_copy.is_some();
-        if let Some(baseline) = &self.saved_copy {
-            match std::fs::read(path) {
-                Ok(bytes) if &bytes == baseline => {}
-                Ok(_) => {
-                    self.status = "SAVE REFUSED: COPY CHANGED OUTSIDE WIREBAY".into();
-                    return;
-                }
-                Err(error) => {
-                    self.status = format!("SAVE REFUSED: CANNOT CHECK COPY: {error}");
-                    return;
-                }
-            }
-        }
-        match project.save(path, replace) {
-            Ok(()) => match std::fs::read(path) {
-                Ok(bytes) => {
-                    self.saved_copy = Some(bytes);
-                    self.saved_revision = project.revision().ok();
-                    self.status = format!("SAVED COPY: {}", path.display());
-                    self.exit_armed = false;
-                }
-                Err(error) => {
-                    self.status = format!("SAVED BUT COPY CANNOT BE READ BACK: {error}");
-                }
-            },
-            Err(error) => self.status = format!("SAVE FAILED (SOURCE UNTOUCHED): {error}"),
-        }
-    }
-
-    pub(super) fn may_exit(&mut self) -> bool {
-        if self.modified() && !self.exit_armed {
-            self.status = "UNSAVED EDITS: CTRL S SAVE COPY / Q AGAIN DISCARD SESSION".into();
-            self.exit_armed = true;
-            false
-        } else {
-            true
-        }
     }
 }

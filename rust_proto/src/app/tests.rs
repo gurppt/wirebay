@@ -41,7 +41,7 @@ fn range_preview_is_read_only_and_commits_all_links_with_one_undo() {
         .iter()
         .zip(&targets)
         .all(|(&id, target)| doc.attached(target) == Some(id)));
-    assert_eq!(state.undo.len(), 1);
+    assert_eq!(state.history.len(false), 1);
     state.step_edit(false);
     assert_eq!(
         state
@@ -116,6 +116,43 @@ fn studio_navigation_opens_real_patchbay_and_returns_to_racks() {
 }
 
 #[test]
+fn document_transitions_keep_the_current_studio_until_explicit_confirmation() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let path = PathBuf::from(format!(
+        "/tmp/opencode/wb-session-{}.wirebay.json",
+        std::process::id()
+    ));
+    Project::load(&fixture).unwrap().save(&path, false).unwrap();
+    let size = (800, 600);
+    let mut state = State::new(size.0, size.1, None, None).unwrap();
+    state.open_at_start(&path, size, None).unwrap();
+    let unit = state.unit.unwrap();
+    state.edit_mode(1);
+    let updated = state
+        .project
+        .as_ref()
+        .unwrap()
+        .document
+        .normal_mode(unit, 1);
+    state.new_document(size);
+    assert!(state.files.is_modal());
+    state.file_key(0xff1b, false, size);
+    assert!(state.modified());
+    assert_eq!(state.unit, Some(unit));
+    state.new_document(size);
+    state.file_key(0xff0d, false, size);
+    assert!(!state.files.is_modal());
+    assert_eq!(state.project.as_ref().unwrap().document.units().count(), 0);
+    assert!(!state.history.can_step(false));
+    assert_eq!(
+        Project::load(&path).unwrap().document.normal_mode(unit, 1),
+        updated
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fixtures/wirebay-lab-base.wirebay.json");
@@ -143,7 +180,10 @@ fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
         .normal_mode(unit, 1);
     assert_ne!(before, after);
     assert!(state.modified());
-    assert!(!state.may_exit()); // First close warns about unsaved changes.
+    state.quit_document((800, 600));
+    assert!(state.files.is_modal());
+    assert!(!state.files.quit);
+    state.file_key(0xff1b, false, (800, 600));
     state.step_edit(false);
     assert_eq!(
         state
@@ -156,7 +196,7 @@ fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
     );
     assert!(!state.modified());
     state.step_edit(true);
-    state.save_copy();
+    state.save_document((800, 600));
     assert!(!state.modified());
     assert_eq!(
         Project::load(&copy).unwrap().document.normal_mode(unit, 1),
@@ -164,7 +204,7 @@ fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
     );
     let saved = std::fs::read(&copy).unwrap();
     state.edit_mode(1);
-    state.save_copy(); // Replaces only the copy it created, atomically.
+    state.save_document((800, 600)); // Replaces only the copy it created, atomically.
     let updated = std::fs::read(&copy).unwrap();
     assert_ne!(updated, saved);
     assert!(!state.modified());
@@ -180,8 +220,8 @@ fn mode_edit_undo_redo_and_copy_never_replace_fixture() {
     state.edit_mode(1);
     std::fs::write(&copy, [updated.as_slice(), b"\n"].concat()).unwrap();
     let externally_changed = std::fs::read(&copy).unwrap();
-    state.save_copy();
-    assert!(state.status.starts_with("SAVE REFUSED: COPY CHANGED"));
+    state.save_document((800, 600));
+    assert!(state.status.starts_with("SAVE REFUSED: File changed"));
     assert_eq!(std::fs::read(&copy).unwrap(), externally_changed);
     assert!(state.modified());
     assert_eq!(std::fs::read(fixture).unwrap(), original_file);
@@ -416,7 +456,7 @@ fn move_rack_and_transfer_module_keep_ids_cables_and_saved_layout_valid() {
         state.project.as_ref().unwrap().revision().unwrap(),
         revision
     );
-    assert!(state.undo.is_empty());
+    assert!(!state.history.can_step(false));
     state.move_rack(rack_id, start, end);
     let moved = state.project.as_ref().unwrap().layout.frames[&rack_id]
         .rack
@@ -519,13 +559,13 @@ fn group_drop_previews_an_ordered_insertion_and_undoes_in_one_step() {
         state.project.as_ref().unwrap().revision().unwrap(),
         original_revision
     );
-    assert!(state.undo.is_empty());
+    assert!(!state.history.can_step(false));
 
     state.finish_preview(target);
     let project = state.project.as_ref().unwrap();
     assert_eq!(rack(project, 1), original_source[2..]);
     assert_eq!(rack(project, 2), [moved, &original_target].concat());
-    assert_eq!(state.undo.len(), 1);
+    assert_eq!(state.history.len(false), 1);
     state.step_edit(false);
     assert_eq!(
         state.project.as_ref().unwrap().revision().unwrap(),
@@ -587,7 +627,7 @@ fn split_uses_each_panes_camera_for_cross_face_drop_and_undo() {
         },
         &frame
     ));
-    assert!(state.undo.is_empty());
+    assert!(!state.history.can_step(false));
     assert!(pointer.release(
         &mut state,
         ButtonReleaseEvent {
@@ -681,7 +721,7 @@ fn group_delete_restores_rack_order_cables_and_multipair_reservations() {
     assert_eq!(pair.connected(&project.document), 0);
     assert!(!project.layout.routes.contains_key(&(cable, false)));
     assert!(!project.layout.unfolded.contains(&units[0]));
-    assert_eq!(state.undo.len(), 1);
+    assert_eq!(state.history.len(false), 1);
     let copy = PathBuf::from(format!(
         "/tmp/opencode/wb-remove-test-{}.wirebay.json",
         std::process::id()

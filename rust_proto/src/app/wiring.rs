@@ -81,11 +81,8 @@ impl State {
         match doc.connect_range(&self.wiring.sources, start, self.wiring.skip_busy) {
             Ok(ids) => {
                 let count = ids.len();
-                let created = ids
-                    .into_iter()
-                    .map(|id| (id, doc.cables[&id].clone()))
-                    .collect();
-                self.push_edit(Edit::Create(created));
+                let records = ids.into_iter().map(|id| (id, None)).collect();
+                self.record_cables(records, format!("{count} CABLES"), [None, None]);
                 self.wiring.clear();
                 self.selected_port = None;
                 self.refresh_bay();

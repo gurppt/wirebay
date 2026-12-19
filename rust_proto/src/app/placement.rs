@@ -227,7 +227,6 @@ impl State {
             edit.apply_placement(&mut project.layout, true)
                 .expect("document unchanged during drag");
             self.push_edit(edit);
-            self.exit_armed = false;
             self.status = "PLACEMENT CHANGED / UNSAVED | CTRL Z UNDO".into();
         }
     }
@@ -273,7 +272,6 @@ impl State {
             }
         }
         self.push_edit(Edit::Unfold { before, after });
-        self.exit_armed = false;
         self.status = format!(
             "MODULE RELATIONS {} / CTRL Z UNDO",
             if after { "UNFOLDED" } else { "FOLDED" }
