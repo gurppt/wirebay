@@ -1,15 +1,14 @@
 use crate::{
     camera::Camera,
-    draw::{Bitmap, Point, Rect, rgb, text_width},
+    draw::{Bitmap, Font, Point, Rect, rgb},
     drawmer::{Drawmer, Port, Side},
 };
 
-const HEADER: i32 = 42;
-const FOOTER: i32 = 28;
+const HEADER: i32 = 38;
 const GRID: i32 = 20;
 const TABS: [(Rect, Side); 2] = [
-    (Rect::new(122, 8, 63, 26), Side::Front),
-    (Rect::new(191, 8, 63, 26), Side::Rear),
+    (Rect::new(122, 6, 66, 25), Side::Front),
+    (Rect::new(191, 6, 66, 25), Side::Rear),
 ];
 
 pub struct Canvas {
@@ -52,7 +51,7 @@ impl Canvas {
             0,
             HEADER,
             self.frame.width as i32,
-            (self.frame.height as i32 - HEADER - FOOTER).max(0),
+            (self.frame.height as i32 - HEADER).max(0),
         )
     }
 
@@ -76,19 +75,29 @@ impl Canvas {
         }
         self.side = *side;
         self.hover = None;
-        self.face = self.drawmer.draw(self.side, self.hover);
+        self.update_face();
         true
     }
 
-    pub fn point_at(&mut self, point: Option<Point>) -> bool {
-        let hover = point
+    fn update_face(&mut self) {
+        self.face = self
+            .camera
+            .rasterize(self.drawmer.draw(self.side, self.hover));
+    }
+
+    fn hit(&self, point: Option<Point>) -> Option<Port> {
+        point
             .filter(|&p| self.viewport().contains(p))
-            .and_then(|p| self.drawmer.hit(self.side, self.camera.logical_pixel(p)));
+            .and_then(|p| self.drawmer.hit(self.side, self.camera.logical_pixel(p)))
+    }
+
+    pub fn point_at(&mut self, point: Option<Point>) -> bool {
+        let hover = self.hit(point);
         if self.hover == hover {
             return false;
         }
         self.hover = hover;
-        self.face = self.drawmer.draw(self.side, hover);
+        self.update_face();
         true
     }
 
@@ -101,13 +110,14 @@ impl Canvas {
         if !self.viewport().contains(point) || !self.camera.zoom_at(point, up) {
             return false;
         }
-        self.point_at(Some(point));
+        self.hover = self.hit(Some(point));
+        self.update_face();
         true
     }
 
     pub fn render(&mut self) -> &Bitmap {
         let view = self.viewport();
-        self.frame.pixels.fill(rgb(0x121722));
+        self.frame.pixels.fill(rgb(0x0d1222));
         if view.w > 0 && view.h > 0 {
             self.draw_grid(view);
             self.draw_face(view);
@@ -117,74 +127,80 @@ impl Canvas {
     }
 
     fn draw_grid(&mut self, view: Rect) {
+        let size = i32::from((self.camera.percent() + 50) / 100);
         let first = self.camera.logical_pixel((view.x, view.y));
         let last = self
             .camera
             .logical_pixel((view.right() - 1, view.bottom() - 1));
         for y in (first.1.div_euclid(GRID)..=last.1.div_euclid(GRID)).map(|n| n * GRID) {
             for x in (first.0.div_euclid(GRID)..=last.0.div_euclid(GRID)).map(|n| n * GRID) {
-                let dot = self.camera.project(Rect::new(x, y, 2, 2)).intersect(view);
-                self.frame.fill(dot, rgb(0x252e40));
+                let dot = self.camera.project(Rect::new(x, y, 1, 1));
+                self.frame.fill(
+                    Rect::new(dot.x, dot.y, size, size).intersect(view),
+                    rgb(0x33405b),
+                );
             }
         }
     }
 
     fn draw_face(&mut self, view: Rect) {
-        let area = self.camera.project(self.face.bounds()).intersect(view);
+        let origin = self.camera.project(self.drawmer.bounds());
+        let area = Rect::new(
+            origin.x,
+            origin.y,
+            self.face.width as i32,
+            self.face.height as i32,
+        )
+        .intersect(view);
+        if area.w == 0 {
+            return;
+        }
         for y in area.y..area.bottom() {
-            let (_, row) = self.camera.logical_pixel((area.x, y));
-            for x in area.x..area.right() {
-                let (col, _) = self.camera.logical_pixel((x, y));
-                *self.frame.pixel(x, y) =
-                    self.face.pixels[row as usize * self.face.width + col as usize];
-            }
+            let src = (y - origin.y) as usize * self.face.width + (area.x - origin.x) as usize;
+            let dst = y as usize * self.frame.width + area.x as usize;
+            self.frame.pixels[dst..dst + area.w as usize]
+                .copy_from_slice(&self.face.pixels[src..src + area.w as usize]);
         }
     }
 
     fn draw_chrome(&mut self) {
         let width = self.frame.width as i32;
-        let footer = self.viewport().bottom();
         let frame = &mut self.frame;
-        frame.fill(Rect::new(0, 0, width, HEADER), rgb(0x191f2c));
-        frame.fill(Rect::new(0, HEADER - 1, width, 1), rgb(0x394659));
-        frame.fill(Rect::new(0, footer, width, FOOTER), rgb(0x191f2c));
-        frame.fill(Rect::new(0, footer, width, 1), rgb(0x394659));
-        frame.fill(Rect::new(12, 14, 3, 14), rgb(0x79c6be));
-        frame.text((21, 14), "WIREBAY", 1, true, rgb(0xe4eaf3));
-        frame.text((74, 14), "DEV3", 1, false, rgb(0x8e9db4));
+        let label = Font::Label;
+        frame.fill(Rect::new(0, 0, width, HEADER), rgb(0x192338));
+        frame.fill(Rect::new(0, HEADER - 2, width, 1), rgb(0x42546d));
+        frame.fill(Rect::new(0, HEADER - 1, width, 1), rgb(0x060b16));
+        for i in 0..3 {
+            for y in 0..12 {
+                frame.fill(Rect::new(18 + i * 6 - y / 2, 12 + y, 4, 1), rgb(0xffb345));
+            }
+        }
+        frame.text((42, 10), "WIREBAY", label, rgb(0xfff3db));
+        frame.fill(Rect::new(109, 7, 1, 23), rgb(0x40516b));
         for (rect, side) in TABS {
-            let active = side == self.side;
-            let (border, bg, ink) = if active {
-                (0x579e98, 0x294446, 0xcbf2ec)
+            let (top, bg, bottom, ink) = if side == self.side {
+                (0x9ff4e3, 0x4bd8c3, 0x248e8e, 0x0c2331)
             } else {
-                (0x415069, 0x222b3c, 0xb9c6d9)
+                (0x556884, 0x2a3952, 0x0a1021, 0xd6e0ea)
             };
-            frame.fill(rect, rgb(border));
-            frame.fill(
-                Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2),
-                rgb(bg),
-            );
-            let x = rect.x + (rect.w - text_width(side.name(), 1)) / 2;
-            frame.text((x, rect.y + 6), side.name(), 1, active, rgb(ink));
+            frame.bevel(rect, rgb(top), rgb(bg), rgb(bottom));
+            let x = rect.x + (rect.w - label.width(side.name())) / 2;
+            frame.text((x, 10), side.name(), label, rgb(ink));
         }
         let zoom = format!("{}%", self.camera.percent());
-        frame.text(
-            (width - 13 - text_width(&zoom, 1), 14),
-            &zoom,
-            1,
-            true,
-            rgb(0xe4eaf3),
-        );
-        let left = match self.hover {
-            Some(port) => format!("{}  /  {}  /  TRS", port.label(), port.id()),
-            None if self.side == Side::Front => "FRONT  /  Rear I/O projection".into(),
-            None => "REAR  /  Physical TRS jacks".into(),
-        };
-        frame.text((12, footer + 7), &left, 1, false, rgb(0xc3cfdf));
-        let help = "Drag to pan  /  Wheel to zoom";
-        let x = width - 12 - text_width(help, 1);
-        if x > 24 + text_width(&left, 1) {
-            frame.text((x, footer + 7), help, 1, false, rgb(0x9caec6));
+        if width >= 320 {
+            frame.text(
+                (width - 14 - label.width(&zoom), 10),
+                &zoom,
+                label,
+                rgb(0xe1eaf4),
+            );
+        }
+        if let Some(port) = self.hover
+            && width >= 460
+        {
+            let detail = format!("{} / TRS", port.id());
+            frame.text((275, 10), &detail, label, rgb(0xffce68));
         }
     }
 }

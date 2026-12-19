@@ -76,52 +76,56 @@ impl Bitmap {
         }
     }
 
-    pub fn rgba(&mut self, x: i32, y: i32, rgba: &[u8; 4]) {
-        let alpha = u16::from(rgba[3]);
-        if alpha != 0 {
-            let dest = self.pixel(x, y);
-            for (dst, src) in dest[..3].iter_mut().zip(rgba[..3].iter().rev()) {
-                *dst =
-                    ((u16::from(*src) * alpha + u16::from(*dst) * (255 - alpha) + 127) / 255) as u8;
-            }
-        }
+    pub fn bevel(&mut self, rect: Rect, light: Pixel, body: Pixel, dark: Pixel) {
+        let Rect { x, y, w, h } = rect;
+        self.fill(rect, dark);
+        self.fill(Rect::new(x, y, w - 1, h - 1), light);
+        self.fill(Rect::new(x + 1, y + 1, w - 2, h - 2), body);
     }
 
-    pub fn text(&mut self, (mut x, y): Point, text: &str, scale: i32, bold: bool, color: Pixel) {
+    // Unscii (public domain, viznut.fi/unscii), ASCII 32..126 from the project's
+    // unscii-8 and unscii-16 hex files. Both cuts have the same advance.
+    pub fn text(&mut self, (mut x, y): Point, text: &str, font: Font, color: Pixel) {
+        let (data, rows): (&[u8], &[i32]) = match font {
+            // Stretch the seven ink rows to 18px, retaining whole pixel strokes.
+            Font::Title => (
+                include_bytes!("../assets/unscii-8-ascii.bin"),
+                &[3, 2, 3, 2, 3, 2, 3, 2],
+            ),
+            Font::Label => (include_bytes!("../assets/unscii-16-ascii.bin"), &[1; 16]),
+        };
+        let scale = font.advance() / 8;
         for ch in text.bytes() {
-            let g = glyph(ch);
-            let left = x + i32::from(g[1] as i8) * scale;
-            let top = y + (10 - i32::from(g[2] as i8) - i32::from(g[4])) * scale;
-            for row in 0..usize::from(g[4]) {
-                let offset = 5 + row * 2;
-                let bits = u16::from_le_bytes([g[offset], g[offset + 1]]);
-                for col in 0..i32::from(g[3]) {
-                    if bits & (1 << col) != 0 {
-                        self.fill(
-                            Rect::new(
-                                left + col * scale,
-                                top + row as i32 * scale,
-                                scale + i32::from(bold),
-                                scale,
-                            ),
-                            color,
-                        );
+            let first = usize::from(ch.clamp(32, 126) - 32) * rows.len();
+            let mut top = y;
+            for (&height, bits) in rows.iter().zip(&data[first..]) {
+                for col in 0..8 {
+                    if bits & (128 >> col) != 0 {
+                        self.fill(Rect::new(x + col * scale, top, scale, height), color);
                     }
                 }
+                top += height;
             }
-            x += i32::from(g[0]) * scale;
+            x += font.advance();
         }
     }
 }
 
-// Cozette ASCII 32–126: 37-byte records, without the original codepoint field.
-fn glyph(ch: u8) -> &'static [u8] {
-    let data = include_bytes!("../assets/cozette-ascii.bin");
-    let ch = if (32..=126).contains(&ch) { ch } else { b'?' };
-    let start = usize::from(ch - 32) * 37;
-    &data[start..start + 37]
+#[derive(Clone, Copy)]
+pub enum Font {
+    Title,
+    Label,
 }
 
-pub fn text_width(text: &str, scale: i32) -> i32 {
-    text.bytes().map(|ch| i32::from(glyph(ch)[0])).sum::<i32>() * scale
+impl Font {
+    fn advance(self) -> i32 {
+        match self {
+            Self::Title => 16,
+            Self::Label => 8,
+        }
+    }
+
+    pub fn width(self, text: &str) -> i32 {
+        text.len() as i32 * self.advance()
+    }
 }

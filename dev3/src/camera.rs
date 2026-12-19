@@ -1,4 +1,4 @@
-use crate::draw::{Point, Rect};
+use crate::draw::{Bitmap, Point, Rect};
 
 const ZOOM: [u16; 12] = [50, 63, 75, 88, 100, 125, 150, 175, 200, 250, 300, 400];
 
@@ -82,11 +82,99 @@ impl Camera {
         );
         true
     }
+
+    // The local sprite is rebuilt only on zoom or content changes. Integer pans
+    // translate the same samples; neither the screen nor a previous zoom is filtered.
+    pub fn rasterize(&self, source: Bitmap) -> Bitmap {
+        if self.percent() == 100 {
+            return source;
+        }
+        if self.percent().is_multiple_of(100) {
+            let factor = usize::from(self.percent() / 100);
+            let mut result = Bitmap::new(source.width * factor, source.height * factor);
+            for (y, row) in result.pixels.chunks_mut(result.width).enumerate() {
+                let start = y / factor * source.width;
+                for (col, block) in row.chunks_mut(factor).enumerate() {
+                    block.fill(source.pixels[start + col]);
+                }
+            }
+            return result;
+        }
+
+        let rect = self.project(source.bounds());
+        let mut result = Bitmap::new(rect.w as usize, rect.h as usize);
+        let scale = self.scale();
+        let columns: Vec<_> = (rect.x..rect.right())
+            .map(|x| coverage(x, self.offset.0, scale, source.width))
+            .collect();
+        for (y, row) in result.pixels.chunks_mut(result.width).enumerate() {
+            let rows = coverage(rect.y + y as i32, self.offset.1, scale, source.height);
+            for (pixel, cols) in row.iter_mut().zip(&columns) {
+                let mut sum = [0u32; 3];
+                for &(sy, wy) in &rows {
+                    for &(sx, wx) in cols {
+                        let color = source.pixels[sy * source.width + sx];
+                        for (value, channel) in sum.iter_mut().zip(color) {
+                            *value += u32::from(channel) * wx * wy;
+                        }
+                    }
+                }
+                for (channel, value) in pixel.iter_mut().zip(sum) {
+                    *channel = ((value + 32768) >> 16) as u8;
+                }
+            }
+        }
+        result
+    }
+}
+
+// A screen pixel covers at most three source pixels per axis at zoom >= 50%.
+// Split its area into weights summing to 256, extending the edge texels.
+fn coverage(screen: i32, offset: f64, scale: f64, size: usize) -> [(usize, u32); 3] {
+    let start = (f64::from(screen) - offset) / scale;
+    let first = start.floor() as i32;
+    let mut previous = 0;
+    std::array::from_fn(|i| {
+        let index = first + i as i32;
+        let end = ((f64::from(index + 1) - start) * scale).min(1.0);
+        let cumulative = (end * 256.0).round() as u32;
+        let weight = cumulative - previous;
+        previous = cumulative;
+        (index.clamp(0, size as i32 - 1) as usize, weight)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::rgb;
+
+    #[test]
+    fn fractional_zoom_retains_single_pixel_lines_and_integer_zoom_is_exact() {
+        let line = || {
+            let mut image = Bitmap::new(4, 4);
+            image.fill(Rect::new(1, 0, 1, 4), rgb(0xffffff));
+            image
+        };
+        let mut camera = Camera::new();
+        camera.zoom_at((0, 0), true);
+        let filtered = camera.rasterize(line());
+        assert_eq!(filtered.width, 5);
+        for row in filtered.pixels.chunks(5) {
+            let total: u16 = row.iter().map(|pixel| u16::from(pixel[0])).sum();
+            assert!((318..=320).contains(&total));
+        }
+        for _ in 0..3 {
+            camera.zoom_at((0, 0), true);
+        }
+        let doubled = camera.rasterize(line());
+        assert_eq!((doubled.width, doubled.height), (8, 8));
+        for row in doubled.pixels.chunks(8) {
+            for (x, &pixel) in row.iter().enumerate() {
+                assert_eq!(pixel, rgb(if x / 2 == 1 { 0xffffff } else { 0 }));
+            }
+        }
+    }
 
     #[test]
     fn zoom_preserves_pointer_anchor_and_projected_pixels_after_pan() {
