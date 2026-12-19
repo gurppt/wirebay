@@ -1,0 +1,11 @@
+[package]
+name = "wirebay-dev3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+x11rb = { version = "0.13.2", default-features = false }
+
+[profile.release]
+strip = true
