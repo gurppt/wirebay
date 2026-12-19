@@ -225,9 +225,10 @@ fn studio_navigation_opens_real_patchbay_and_returns_to_racks() {
     let origin = first.origin;
     let mut state = State::new(800, 600, Some(project), None).unwrap();
     assert!(state.overview);
-    let global_zoom = state.cam.zoom;
+    assert_eq!(state.cam.zoom, 1.);
+    assert!(studio::fit(state.project.as_ref().unwrap(), state.cam.viewport).zoom < 1.);
     assert!(state.click((20, 80), 800, 600));
-    assert!(state.cam.zoom > global_zoom);
+    assert_eq!(state.cam.zoom, 1.);
     let studio_origin = (state.cam.x, state.cam.y);
     let point = (
         state.cam.viewport.x + (((origin[0] + 30) as f64 - state.cam.x) * state.cam.zoom) as i32,

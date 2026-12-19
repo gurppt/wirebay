@@ -22,7 +22,6 @@ pub enum Side {
 pub struct Label {
     pub section: String,
     pub alias: String,
-    pub family: String,
     pub channel: String,
     pub tint: Color,
     pub peer: Option<UnitId>,
@@ -47,11 +46,10 @@ pub struct Bay {
     pub reference: bool,
 }
 
-fn label(section: &str, family: &str, channel: &str, tint: Color) -> Label {
+fn label(section: &str, channel: &str, tint: Color) -> Label {
     Label {
         section: section.into(),
         alias: section.into(),
-        family: family.into(),
         channel: channel.into(),
         tint,
         peer: None,
@@ -74,21 +72,16 @@ impl Bay {
             let i = 24 - number;
             let (top, bottom, mode) = if i < 12 {
                 let top = if i < 2 {
-                    label("UMC1820", "MAIN", if i == 0 { "L" } else { "R" }, 0x30616b)
+                    label("UMC1820", if i == 0 { "L" } else { "R" }, 0x30616b)
                 } else if i < 4 {
-                    label("TAPE", "LINE", if i == 2 { "L" } else { "R" }, 0x906f4e)
+                    label("TAPE", if i == 2 { "L" } else { "R" }, 0x906f4e)
                 } else {
-                    label(
-                        "FOCUSRITE OCTOPRE",
-                        "OUT",
-                        &format!("OUT {}", i - 3),
-                        0x61597b,
-                    )
+                    label("FOCUSRITE OCTOPRE", &format!("OUT {}", i - 3), 0x61597b)
                 };
                 let bottom = if i < 4 {
-                    label("UMC1820", "IN", &format!("IN {}", i + 1), 0x30616b)
+                    label("UMC1820", &format!("IN {}", i + 1), 0x30616b)
                 } else {
-                    label("MACKIE CR1604", "IN", &format!("IN {}", i + 1), 0x526d4c)
+                    label("MACKIE CR1604", &format!("IN {}", i + 1), 0x526d4c)
                 };
                 (
                     Some(top),
@@ -156,7 +149,6 @@ impl Bay {
                         } else {
                             doc.alias(peer).into()
                         },
-                        family: badge.group.into(),
                         channel: badge.role.into(),
                         tint: badge.color.rgb(),
                         peer: (!explicit).then_some(peer),
@@ -268,9 +260,8 @@ fn run_end(labels: &[Pair], top: bool, start: usize) -> usize {
             break;
         };
         if other.peer != label.peer
-            || other.section != label.section
-            || other.family != label.family
-            || other.tint != label.tint
+            || (label.peer.is_none()
+                && (other.section != label.section || other.tint != label.tint))
         {
             break;
         }

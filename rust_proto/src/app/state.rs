@@ -109,7 +109,7 @@ impl State {
         let overview = project.is_some();
         let cam = project.as_ref().map_or_else(
             || scene::initial_camera(view),
-            |project| studio::fit(project, view),
+            |project| studio::initial_camera(project, view),
         );
         let split = split::Split::new(project.as_ref(), cam);
         let mut state = Self {

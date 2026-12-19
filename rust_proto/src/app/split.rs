@@ -193,15 +193,16 @@ impl State {
                 Side::Rear => project.layout.rear_camera,
                 Side::Front => project.layout.front_camera,
             };
-            saved.filter(|camera| !camera.auto_fit).map_or_else(
-                || studio::fit(project, viewport),
-                |camera| Camera {
+            match saved {
+                None => studio::initial_camera(project, viewport),
+                Some(camera) if camera.auto_fit => studio::fit(project, viewport),
+                Some(camera) => Camera {
                     x: camera.origin[0] * studio::PLACEMENT_SCALE,
                     y: camera.origin[1] * studio::PLACEMENT_SCALE,
                     zoom: camera.zoom,
                     viewport,
                 },
-            )
+            }
         };
         self.cam = camera_for(self.bay.side, self.cam.viewport);
         self.split.other.camera =
@@ -297,14 +298,8 @@ impl State {
         if !self.overview {
             return;
         }
-        let first_open =
-            !self.split.enabled && self.split.other.camera.viewport == self.inactive_cam.viewport;
         self.split.enabled = !self.split.enabled;
         self.resize_views(self.inactive_cam.viewport);
-        if first_open {
-            let project = self.project.as_ref().unwrap();
-            self.split.other.camera = studio::fit(project, self.split.other.camera.viewport);
-        }
         self.status = if self.split.enabled {
             "SPLIT / DRAG DIVIDER | REAR OR FRONT CHANGES ACTIVE PANE"
         } else {

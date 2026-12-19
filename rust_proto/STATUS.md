@@ -5,6 +5,31 @@ et d'intégration de Wirebay prime sur les anciennes démonstrations P0/P1.
 Référence : `../brief/wirebay_mockup/` et fixture Lab. Aucune acceptation
 ergonomique ou recette Atom/eCafé à ce stade.
 
+## Refonte du canvas bitmap (base `d276562`)
+- Racks, façades, textes, prises, modes et câbles sont composés en pixels
+  logiques fixes. Le pointage échantillonne le même pixel logique que le
+  rendu ; les glyphes sont natifs aux zooms entiers et filtrés localement
+  aux zooms fractionnaires à partir de 50 %. Les contours gardent leur
+  rendu natif. Le chrome reste en pixels écran et un lien inter-panneaux
+  joint les deux ancrages projetés.
+- Sans caméra enregistrée, le studio ouvre à 100 % sur le premier objet ;
+  `1` cadre l'ensemble. Les caméras enregistrées (y compris `auto_fit`)
+  restent prises en compte. Les sections contiguës Samson conservent
+  leurs noms et couleurs indépendants par rangée, avec une teinte
+  automatique commune à leur appareil. Les 24 paires et leurs modes
+  restent sur la même façade.
+- Release contrôlé sous Xvfb en 800×600 et 1024×600 : même extrait Lab
+  (PB1, TL Audio 5050, UMC1820 et sept câbles) à 68/85/100/134/200 % ;
+  fixture complète en Rear, Front, détail et Split. Le panneau Split
+  inactif est identique pixel par pixel après zoom de l'autre. À 54,4 %,
+  clic de mode et repatch du câble nº 3 vérifiés dans une copie sauvegardée,
+  avec conservation de l'ID et annulation des deux gestes. Pan et zoom
+  ancré contrôlés.
+- Captures finales : `/tmp/opencode/wb-canvas/final/{800,1024}/` (`work-*.png`,
+  `lab-pb1-all.png`, `lab-fit-*.png`, `lab-split*.png`, `gesture-*.png`).
+  `cargo fmt --check`, check, Clippy strict, 39 tests et build release
+  réussis pour le manifeste du prototype, Cargo verrouillé hors ligne.
+
 ## Présent
 - `main.rs` est un point d'entrée de 11 lignes ; état, historique, exécution
   X11, géométrie des racks, dessin des câbles et tests sont dans des modules
@@ -121,12 +146,12 @@ ergonomique ou recette Atom/eCafé à ce stade.
   avec copies enregistrées sous Xvfb aux deux tailles (`/tmp/opencode/wb-wiring-*`).
 
 ## Manques explicites et suite
-- Le cadrage global des 33 appareils reste une vue d'ensemble : textes détaillés
-  et prises masqués sous leurs seuils. Le pointage direct des tracés (câbles,
-  troncs et relations) et l'éditeur de voies multipaires restent à intégrer.
+- Le cadrage global des 33 appareils reste une vue d'ensemble : prises et
+  textes deviennent trop petits pour le travail de détail. Le pointage direct
+  des tracés (câbles, troncs et relations) et l'éditeur de voies multipaires
+  restent à intégrer.
 - Les configurations des baies et des sources spécialisées restent réservées ;
   la simulation n'anime pas les câbles. L'inventaire édite les références
   existantes et l'export Stikbay cible une baie à la fois.
-- Prochaine étape : recette intégrée et ergonomique aux deux tailles,
-  import Stikbay si disponible et profilage sur Atom/eCafé réel. Le zoom
-  fractionnaire reste une limite graphique.
+- Prochaine étape : revue ergonomique utilisateur du canvas, puis recette
+  intégrée, import Stikbay si disponible et profilage sur Atom/eCafé réel.

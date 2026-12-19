@@ -41,10 +41,8 @@ fn module_color_index(project: &Project, unit: UnitId) -> usize {
         % 10
 }
 
-fn module_tint(project: &Project, pal: &Palette, unit: UnitId) -> u32 {
-    let ink = module_ink(project, pal, unit);
-    let blend = |shift| ((ink >> shift & 255_u32) + 2_u32 * (pal.panel >> shift & 255_u32)) / 3_u32;
-    (blend(16) << 16) | (blend(8) << 8) | blend(0)
+pub(crate) fn module_tint(project: &Project, pal: &Palette, unit: UnitId) -> u32 {
+    p::blend(pal.panel, module_ink(project, pal, unit), 85)
 }
 
 pub fn module_ink(project: &Project, pal: &Palette, unit: UnitId) -> u32 {
@@ -61,8 +59,8 @@ mod interaction;
 #[cfg(test)]
 pub use interaction::unit_rect;
 pub use interaction::{
-    bay_hit, empty_canvas, fit, focus, hit, in_view, insert_before, placement_conflicts, port_hit,
-    rack_at, rack_header, select_units, unit_rects, world_point,
+    bay_hit, empty_canvas, fit, focus, hit, in_view, initial_camera, insert_before,
+    placement_conflicts, port_hit, rack_at, rack_header, select_units, unit_rects, world_point,
 };
 
 #[derive(Clone, Copy)]
@@ -98,28 +96,26 @@ fn drag_rect(start: (i32, i32), end: (i32, i32)) -> Rect {
     }
 }
 
-fn outline(f: &mut Frame, rect: Rect, color: u32) {
+fn outline(rect: Rect, mut edge: impl FnMut(Rect)) {
     if rect.w <= 0 || rect.h <= 0 {
         return;
     }
-    f.rect(Rect { h: 2, ..rect }, color);
-    f.rect(
-        Rect {
-            y: rect.y + rect.h - 2,
-            h: 2,
-            ..rect
-        },
-        color,
-    );
-    f.rect(Rect { w: 2, ..rect }, color);
-    f.rect(
-        Rect {
-            x: rect.x + rect.w - 2,
-            w: 2,
-            ..rect
-        },
-        color,
-    );
+    edge(Rect { h: 2, ..rect });
+    edge(Rect {
+        y: rect.y + rect.h - 2,
+        h: 2,
+        ..rect
+    });
+    edge(Rect { w: 2, ..rect });
+    edge(Rect {
+        x: rect.x + rect.w - 2,
+        w: 2,
+        ..rect
+    });
+}
+
+fn world_outline(f: &mut Frame, cam: Camera, rect: Rect, color: u32) {
+    outline(rect, |edge| p::rect_world(f, cam, edge, color));
 }
 
 #[allow(clippy::too_many_arguments)] // Scene, projection and input state are independent.
@@ -181,39 +177,27 @@ pub fn draw(
             },
             pal.chrome,
         );
-        if cam.zoom >= 0.8 {
-            p::text(
+        p::text(
+            f,
+            cam,
+            (outer.x + 12, outer.y + 8),
+            &rack.name,
+            Face::Title,
+            outer.w - 24,
+            pal.text,
+        );
+        for x in [outer.x + 5, outer.x + outer.w - 8] {
+            p::rect_world(
                 f,
                 cam,
-                (outer.x + 10, outer.y + 7),
-                &rack.name,
-                Face::Title,
-                outer.w - 20,
-                pal.text,
+                Rect {
+                    x,
+                    y: outer.y + HEADER,
+                    w: 3,
+                    h: outer.h - HEADER - 5,
+                },
+                p::blend(pal.panel, pal.border, 160),
             );
-        } else {
-            let header = cam.rect(Rect {
-                x: outer.x,
-                y: outer.y,
-                w: outer.w,
-                h: HEADER,
-            });
-            if header.h >= 9 {
-                let face = if header.h >= 15 {
-                    Face::Body
-                } else {
-                    Face::Micro
-                };
-                p::screen_text(
-                    f,
-                    header.x + 5,
-                    header.y + 1,
-                    &rack.name,
-                    face,
-                    header.w - 10,
-                    pal.text,
-                );
-            }
         }
     }
     cable::draw_all(f, cam, pal, project, selected, side, &rows, moving_cable);
@@ -226,11 +210,11 @@ pub fn draw(
             if !moving.contains_key(&id) {
                 draw_module(f, cam, pal, atlas, project, id, row, &panels);
             } else if preview.destination == Some(rack.id) {
-                outline(f, cam.rect(row), feedback);
+                world_outline(f, cam, row, feedback);
             }
         }
         if preview.destination == Some(rack.id) || preview.moving_rack == Some(rack.id) {
-            outline(f, cam.rect(outer), feedback);
+            world_outline(f, cam, outer, feedback);
         }
     }
     for (id, row) in free {
@@ -240,17 +224,17 @@ pub fn draw(
     }
     for &(id, row) in preview.lifted {
         draw_module(f, cam, pal, atlas, project, id, row, &panels);
-        outline(f, cam.rect(row), feedback);
+        world_outline(f, cam, row, feedback);
     }
     for &id in selected_units {
         if let Some(&row) = rows.get(&id) {
             if !moving.contains_key(&id) {
-                outline(f, cam.rect(row), pal.accent);
+                world_outline(f, cam, row, pal.accent);
             }
         }
     }
     if let Some((start, end)) = selection_box {
-        outline(f, drag_rect(start, end), pal.accent);
+        outline(drag_rect(start, end), |edge| f.rect(edge, pal.accent));
     }
     if let Some((from, pointer)) = drag.filter(|_| draw_local_drag) {
         cable::draw_drag(f, cam, pal, project, side, &rows, from, pointer);

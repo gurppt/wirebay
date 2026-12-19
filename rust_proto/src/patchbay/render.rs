@@ -1,10 +1,10 @@
-use super::{Bay, Geometry, Pair};
+use super::{Bay, Geometry, Label, Pair};
 use crate::{
     atlas::Atlas,
     paint::{self as p, Camera, Color, Face, Frame, Rect},
     scene::Palette,
 };
-use wirebay::document::NormalMode;
+use wirebay::document::{project::Project, NormalMode};
 
 fn contrast(background: Color, light: Color) -> Color {
     let brightness =
@@ -23,6 +23,7 @@ fn groups(
     labels: &[Pair],
     top: bool,
     pal: &Palette,
+    colors: impl Fn(&Label) -> (Color, Color),
 ) {
     let mut i = 0;
     while i < labels.len() {
@@ -33,6 +34,7 @@ fn groups(
         let end = super::run_end(labels, top, i);
         let area = geometry.group(i, end, top);
         if cam.visible(area) {
+            let (ink, tint) = colors(label);
             p::rect_world(
                 f,
                 cam,
@@ -40,27 +42,22 @@ fn groups(
                     w: area.w - 1,
                     ..area
                 },
-                label.tint,
+                tint,
             );
+            p::rect_world(f, cam, Rect { w: 2, ..area }, ink);
             let font = Face::Body.font();
             let name = if font.lines(&label.section, area.w - 8).take(4).count() <= 3 {
                 &label.section
             } else {
                 &label.alias
             };
-            p::caption(
-                f,
-                cam,
-                area,
-                name,
-                Face::Body,
-                contrast(label.tint, pal.text),
-            );
+            p::caption(f, cam, area, name, Face::Body, contrast(tint, pal.text));
         }
         i = end;
     }
 }
 
+#[allow(clippy::too_many_arguments)] // The project's palette also identifies peers in detail view.
 pub fn draw(
     f: &mut Frame,
     cam: Camera,
@@ -69,6 +66,7 @@ pub fn draw(
     geometry: Geometry,
     bay: &Bay,
     selected: Option<(usize, &'static str)>,
+    project: Option<&Project>,
 ) {
     if !cam.visible(geometry.panel) {
         return;
@@ -88,15 +86,25 @@ pub fn draw(
         );
     }
     let pairs = bay.visible();
-    groups(f, cam, geometry, pairs, true, pal);
-    groups(f, cam, geometry, pairs, false, pal);
+    let colors = |label: &Label| {
+        project
+            .zip(label.peer)
+            .map_or((label.tint, label.tint), |(p, peer)| {
+                (
+                    crate::studio::module_ink(p, pal, peer),
+                    crate::studio::module_tint(p, pal, peer),
+                )
+            })
+    };
+    groups(f, cam, geometry, pairs, true, pal, colors);
+    groups(f, cam, geometry, pairs, false, pal, colors);
     for (index, pair) in pairs.iter().enumerate() {
         let mode = geometry.mode(index);
         if cam.visible(mode) {
             let (ink, label) = match pair.mode {
-                Some(NormalMode::Thru) => (0x83a6ca, "TH"),
-                Some(NormalMode::HalfNormal) => (0x4ab7ad, "HN"),
-                Some(other) => (0xba9e78, other.abbreviation()),
+                Some(NormalMode::Thru) => (0x405e78, "TH"),
+                Some(NormalMode::HalfNormal) => (0x316c67, "HN"),
+                Some(other) => (0x806441, other.abbreviation()),
                 None => (pal.panel, "?"),
             };
             p::rect_world(
@@ -144,7 +152,7 @@ pub fn draw(
                 f,
                 cam,
                 Rect { w: 2, ..row },
-                label.as_ref().map_or(pal.border, |l| l.tint),
+                label.as_ref().map_or(pal.border, |label| colors(label).0),
             );
             let number = format!("{}{:02}", if top { 'T' } else { 'B' }, pair.number);
             p::caption(
@@ -161,6 +169,9 @@ pub fn draw(
             );
             let (x, y) = geometry.jack(index, top);
             atlas.sprite_at_pivot(f, cam, if occupied { "plug.trs" } else { "port.trs" }, x, y);
+            if occupied {
+                p::plug_mark(f, cam, x, y, pal.accent);
+            }
             if let Some(label) = label {
                 p::caption(
                     f,
@@ -182,13 +193,14 @@ pub fn draw(
                 "BOTTOM" => geometry.row(index, false),
                 _ => mode,
             };
-            let rect = cam.rect(area);
-            f.rect(Rect { h: 2, ..rect }, pal.accent);
-            f.rect(
+            p::rect_world(f, cam, Rect { h: 2, ..area }, pal.accent);
+            p::rect_world(
+                f,
+                cam,
                 Rect {
-                    y: rect.y + rect.h - 2,
+                    y: area.y + area.h - 2,
                     h: 2,
-                    ..rect
+                    ..area
                 },
                 pal.accent,
             );

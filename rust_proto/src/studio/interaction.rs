@@ -84,14 +84,11 @@ pub fn select_units(
 }
 
 pub fn port_hit(project: &Project, cam: Camera, point: (i32, i32), side: Side) -> Option<End> {
-    if cam.zoom < 0.65 {
-        return None;
-    }
     let (unit, row) = unit_at(project, cam, point)?;
+    let world = cam.world(point);
     let mut found = None;
     ports(&project.document, unit, row, side, |socket, (x, y)| {
-        let (sx, sy) = cam.point(x as f64, y as f64);
-        if (point.0 - sx).abs() <= 7 && (point.1 - sy).abs() <= 7 {
+        if world.0.abs_diff(x) <= 7 && world.1.abs_diff(y) <= 7 {
             found = Some(End::new(unit, &socket.id));
         }
     });
@@ -130,11 +127,26 @@ pub fn empty_canvas(project: &Project, cam: Camera, point: (i32, i32)) -> bool {
             .any(|(_, rect)| layout::contains(*rect, world))
 }
 
-pub fn fit(project: &Project, viewport: Rect) -> Camera {
-    let (x, y, right, bottom) = layout::racks(project)
+fn scene_rects(project: &Project) -> impl Iterator<Item = Rect> {
+    layout::racks(project)
         .into_iter()
         .map(|rack| rack.rect)
         .chain(layout::free(project).into_iter().map(|(_, rect)| rect))
+}
+
+pub fn initial_camera(project: &Project, viewport: Rect) -> Camera {
+    let anchor = scene_rects(project).min_by_key(|r| (r.y, r.x));
+    let (x, y) = anchor.map_or((0, 0), |r| (r.x - 15, r.y - 15));
+    Camera {
+        x: x.into(),
+        y: y.into(),
+        zoom: 1.0,
+        viewport,
+    }
+}
+
+pub fn fit(project: &Project, viewport: Rect) -> Camera {
+    let (x, y, right, bottom) = scene_rects(project)
         .map(|r| (r.x, r.y, r.x + r.w, r.y + r.h))
         .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
         .unwrap_or((0, 0, 720, 500));

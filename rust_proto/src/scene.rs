@@ -184,6 +184,7 @@ pub fn draw_world(
     atlas: &Atlas,
     bay: &Bay,
     selected: Option<(usize, &'static str)>,
+    project: Option<&Project>,
 ) {
     f.clip(cam.viewport);
     f.rect(cam.viewport, pal.canvas);
@@ -221,7 +222,7 @@ pub fn draw_world(
         },
         pal,
     );
-    patchbay::draw(f, cam, pal, atlas, bay_geometry, bay, selected);
+    patchbay::draw(f, cam, pal, atlas, bay_geometry, bay, selected, project);
     if bay.reference {
         // Keep the specimens below the full-height bay without changing their scale.
         let cam = Camera {

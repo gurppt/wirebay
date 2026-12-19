@@ -18,10 +18,7 @@ pub(super) fn badge(
     label: &str,
     ink: u32,
 ) {
-    let (x, y) = cam.point(point.0.into(), point.1.into());
-    if !cam.viewport.contains((x, y)) {
-        return;
-    }
+    let (x, y) = point;
     let w = Face::Body.font().width(label) + 10;
     let rect = Rect {
         x: x - w / 2,
@@ -29,8 +26,13 @@ pub(super) fn badge(
         w,
         h: 16,
     };
-    f.rect(rect, ink);
-    f.rect(
+    if !cam.visible(rect) {
+        return;
+    }
+    p::rect_world(f, cam, rect, ink);
+    p::rect_world(
+        f,
+        cam,
         Rect {
             x: rect.x + 1,
             y: rect.y + 1,
@@ -39,10 +41,10 @@ pub(super) fn badge(
         },
         pal.canvas,
     );
-    p::screen_text(
+    p::text(
         f,
-        rect.x + 5,
-        rect.y + 1,
+        cam,
+        (rect.x + 5, rect.y + 1),
         label,
         Face::Body,
         w - 10,

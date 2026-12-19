@@ -130,6 +130,22 @@ pub fn draw(
         let height = i32::from(g[8]);
         debug_assert!(source.height >= source.ascent);
         let top = pos.1 + source.ascent - yoff - height;
+        if cam.zoom.fract() != 0.0 && cam.zoom >= 0.5 {
+            filtered_glyph(
+                f,
+                cam,
+                Rect {
+                    x: x + xoff,
+                    y: top,
+                    w: width,
+                    h: height,
+                },
+                g,
+                color,
+            );
+            x += advance;
+            continue;
+        }
         for row in 0..height {
             let offset = 9 + row as usize * 2;
             let bits = u16::from_le_bytes([g[offset], g[offset + 1]]);
@@ -146,6 +162,55 @@ pub fn draw(
             }
         }
         x += advance;
+    }
+}
+
+// Local coverage of the original 1-bit mask. Sample the glyph as a whole
+// so two adjacent lit pixels contribute to the same output pixel.
+fn filtered_glyph(f: &mut Frame, cam: Camera, glyph: Rect, bits: &[u8], color: Color) {
+    if !glyph.visible() {
+        return;
+    }
+    let rect = cam.rect(glyph);
+    let area = f.clipped(cam.viewport.intersection(Rect {
+        x: rect.x.saturating_sub(1),
+        y: rect.y.saturating_sub(1),
+        w: rect.w + 2,
+        h: rect.h + 2,
+    }));
+    if !area.visible() {
+        return;
+    }
+    let offset = 0.25 / cam.zoom;
+    let taps = |center: f64, start, size| {
+        [center - offset, center + offset].map(|p| {
+            let i = p.floor() as i32 - start;
+            (0..size).contains(&i).then_some(i as usize)
+        })
+    };
+    for y in area.y..area.y + area.h {
+        let rows = taps(cam.sample_y(y), glyph.y, glyph.h).map(|row| {
+            row.map_or(0, |row| {
+                let offset = 9 + row * 2;
+                u16::from_le_bytes([bits[offset], bits[offset + 1]])
+            })
+        });
+        if rows == [0, 0] {
+            continue;
+        }
+        for x in area.x..area.x + area.w {
+            let mut covered = 0;
+            for col in taps(cam.sample_x(x), glyph.x, glyph.w)
+                .into_iter()
+                .flatten()
+            {
+                covered += (rows[0] >> col & 1) + (rows[1] >> col & 1);
+            }
+            if covered != 0 {
+                let dst = &mut f.pixels[(y * f.width + x) as usize];
+                *dst = crate::paint::blend(*dst, color, (u32::from(covered) * 255 + 2) / 4);
+            }
+        }
     }
 }
 

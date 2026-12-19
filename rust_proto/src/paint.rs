@@ -1,4 +1,7 @@
 //! Clipped software rasterizer; world primitives share one projection.
+mod curve;
+pub use curve::curve;
+
 pub type Color = u32; // 0x00RRGGBB; native X11 TrueColor conversion in main.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +40,10 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn clipped(&self, rect: Rect) -> Rect {
+        rect.intersection(self.clip)
+    }
+
     pub fn new(w: i32, h: i32) -> Self {
         Self {
             width: w,
@@ -63,75 +70,48 @@ impl Frame {
             self.pixels[start..start + r.w as usize].fill(color);
         }
     }
-    pub fn line(&mut self, a: (i32, i32), b: (i32, i32), width: i32, color: Color) {
-        let (mut x, mut y) = a;
-        let dx = (b.0 - x).abs();
-        let dy = -(b.1 - y).abs();
-        let sx = if x < b.0 { 1 } else { -1 };
-        let sy = if y < b.1 { 1 } else { -1 };
-        let mut err = dx + dy;
-        let radius = width.max(1);
-        loop {
-            self.disc(x, y, radius, color);
-            if x == b.0 && y == b.1 {
-                break;
-            }
-            let e = 2 * err;
-            if e >= dy {
-                err += dy;
-                x += sx;
-            }
-            if e <= dx {
-                err += dx;
-                y += sy;
-            }
-        }
-    }
-    pub fn disc(&mut self, x: i32, y: i32, diameter: i32, color: Color) {
-        let radius = diameter.max(1) / 2;
-        for row in -radius..=radius {
-            let half = ((radius * radius - row * row) as f64).sqrt() as i32;
-            self.rect(
-                Rect {
-                    x: x - half,
-                    y: y + row,
-                    w: 2 * half + 1,
-                    h: 1,
-                },
-                color,
-            );
-        }
-    }
     pub fn frame(&mut self, r: Rect, fill: Color, edge: Color, shine: Color) {
-        self.rect(r, edge);
-        self.rect(
-            Rect {
-                x: r.x + 2,
-                y: r.y + 2,
-                w: r.w - 4,
-                h: r.h - 4,
-            },
-            fill,
-        );
-        self.rect(
-            Rect {
-                x: r.x + 1,
-                y: r.y + 1,
-                w: r.w - 2,
-                h: 1,
-            },
-            shine,
-        );
-        self.rect(
-            Rect {
-                x: r.x + 1,
-                y: r.y + 1,
-                w: 1,
-                h: r.h - 2,
-            },
-            shine,
-        );
+        frame_parts(r, fill, edge, shine, |r, color| self.rect(r, color));
     }
+}
+
+pub fn blend(dst: Color, src: Color, alpha: u32) -> Color {
+    let inv = 255 - alpha;
+    let mix = |shift: u32| {
+        (((src >> shift & 255) * alpha + (dst >> shift & 255) * inv + 127) / 255) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
+
+fn frame_parts(r: Rect, fill: Color, edge: Color, shine: Color, mut rect: impl FnMut(Rect, Color)) {
+    rect(r, edge);
+    rect(
+        Rect {
+            x: r.x + 2,
+            y: r.y + 2,
+            w: r.w - 4,
+            h: r.h - 4,
+        },
+        fill,
+    );
+    rect(
+        Rect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: r.w - 2,
+            h: 1,
+        },
+        shine,
+    );
+    rect(
+        Rect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: 1,
+            h: r.h - 2,
+        },
+        shine,
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -143,10 +123,18 @@ pub struct Camera {
 }
 
 impl Camera {
+    pub fn sample_x(self, x: i32) -> f64 {
+        (f64::from(x - self.viewport.x) + 0.5) / self.zoom + self.x
+    }
+
+    pub fn sample_y(self, y: i32) -> f64 {
+        (f64::from(y - self.viewport.y) + 0.5) / self.zoom + self.y
+    }
+
     pub fn world(self, point: (i32, i32)) -> (i32, i32) {
         (
-            (f64::from(point.0 - self.viewport.x) / self.zoom + self.x).floor() as i32,
-            (f64::from(point.1 - self.viewport.y) / self.zoom + self.y).floor() as i32,
+            self.sample_x(point.0).floor() as i32,
+            self.sample_y(point.1).floor() as i32,
         )
     }
 
@@ -154,15 +142,22 @@ impl Camera {
         (
             self.viewport
                 .x
-                .saturating_add(((x - self.x) * self.zoom).round() as i32),
+                .saturating_add(((x + 0.5 - self.x) * self.zoom).floor() as i32),
             self.viewport
                 .y
-                .saturating_add(((y - self.y) * self.zoom).round() as i32),
+                .saturating_add(((y + 0.5 - self.y) * self.zoom).floor() as i32),
         )
     }
     pub fn rect(self, r: Rect) -> Rect {
-        let (x, y) = self.point(r.x as f64, r.y as f64);
-        let (right, bottom) = self.point((r.x + r.w) as f64, (r.y + r.h) as f64);
+        // A logical half-open interval owns precisely the screen pixels
+        // whose centers land inside it, including on negative coordinates.
+        let edge = |coord: i32, origin: f64, offset: i32| {
+            offset.saturating_add(((f64::from(coord) - origin) * self.zoom - 0.5).ceil() as i32)
+        };
+        let x = edge(r.x, self.x, self.viewport.x);
+        let y = edge(r.y, self.y, self.viewport.y);
+        let right = edge(r.x + r.w, self.x, self.viewport.x);
+        let bottom = edge(r.y + r.h, self.y, self.viewport.y);
         Rect {
             x,
             y,
@@ -174,25 +169,36 @@ impl Camera {
         self.rect(r).intersection(self.viewport).visible()
     }
     pub fn anchor_zoom(&mut self, screen: (i32, i32), factor: f64) {
-        let before = (
-            (screen.0 - self.viewport.x) as f64 / self.zoom + self.x,
-            (screen.1 - self.viewport.y) as f64 / self.zoom + self.y,
-        );
+        let before = (self.sample_x(screen.0), self.sample_y(screen.1));
         self.zoom = (self.zoom * factor).clamp(0.35, 3.0);
-        self.x = before.0 - (screen.0 - self.viewport.x) as f64 / self.zoom;
-        self.y = before.1 - (screen.1 - self.viewport.y) as f64 / self.zoom;
+        self.x = before.0 - (f64::from(screen.0 - self.viewport.x) + 0.5) / self.zoom;
+        self.y = before.1 - (f64::from(screen.1 - self.viewport.y) + 0.5) / self.zoom;
     }
 }
 
 pub fn box_world(f: &mut Frame, cam: Camera, r: Rect, fill: Color, edge: Color, shine: Color) {
     if cam.visible(r) {
-        f.frame(cam.rect(r), fill, edge, shine);
+        frame_parts(r, fill, edge, shine, |r, color| {
+            rect_world(f, cam, r, color)
+        });
     }
 }
 pub fn rect_world(f: &mut Frame, cam: Camera, r: Rect, color: Color) {
-    if cam.visible(r) {
-        f.rect(cam.rect(r), color);
-    }
+    f.rect(cam.rect(r).intersection(cam.viewport), color);
+}
+
+pub fn plug_mark(f: &mut Frame, cam: Camera, x: i32, y: i32, color: Color) {
+    rect_world(
+        f,
+        cam,
+        Rect {
+            x: x + 7,
+            y: y - 5,
+            w: 4,
+            h: 4,
+        },
+        color,
+    );
 }
 #[derive(Clone, Copy)]
 pub enum Face {
@@ -220,14 +226,6 @@ pub fn text(
     max_width: i32,
     color: Color,
 ) {
-    let min_zoom = match face {
-        Face::Title => 0.4,
-        Face::Body => 0.55,
-        Face::Micro | Face::Alt => 0.65,
-    };
-    if cam.zoom < min_zoom {
-        return;
-    }
     crate::font::draw(f, cam, pos, s, face.font(), max_width, color);
 }
 
@@ -273,83 +271,6 @@ pub fn screen_text(f: &mut Frame, x: i32, y: i32, s: &str, face: Face, max: i32,
         max,
         color,
     );
-}
-
-pub fn curve(
-    f: &mut Frame,
-    cam: Camera,
-    points: [(i32, i32); 4],
-    diameter: i32,
-    color: Color,
-    highlight: Color,
-) {
-    let points = points.map(|(x, y)| cam.point(x.into(), y.into()));
-    let width = (diameter as f64 * cam.zoom).round().max(1.0) as i32;
-    let (left, top, right, bottom) = points.iter().fold(
-        (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
-        |(left, top, right, bottom), &(x, y)| {
-            (left.min(x), top.min(y), right.max(x), bottom.max(y))
-        },
-    );
-    if right.saturating_add(width) < f.clip.x
-        || left.saturating_sub(width) >= f.clip.x + f.clip.w
-        || bottom.saturating_add(width) < f.clip.y
-        || top.saturating_sub(width) >= f.clip.y + f.clip.h
-    {
-        return;
-    }
-    // Same cubic control points can later serve point-to-curve hit testing.
-    let p = |t: f64| {
-        let u = 1.0 - t;
-        let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-        let x: f64 = points
-            .iter()
-            .zip(weights)
-            .map(|(p, w)| p.0 as f64 * w)
-            .sum();
-        let y: f64 = points
-            .iter()
-            .zip(weights)
-            .map(|(p, w)| p.1 as f64 * w)
-            .sum();
-        (x.round() as i32, y.round() as i32)
-    };
-    let distance =
-        |a: (i32, i32), b: (i32, i32)| a.0.abs_diff(b.0) as u64 + a.1.abs_diff(b.1) as u64;
-    let steps =
-        (points.windows(2).map(|p| distance(p[0], p[1])).sum::<u64>() / 4).clamp(16, 400) as usize;
-    let mut samples = [(0, 0); 401];
-    for (i, sample) in samples[..=steps].iter_mut().enumerate() {
-        *sample = p(i as f64 / steps as f64);
-    }
-    // Draw each complete layer before the next, otherwise later outlines
-    // cut through earlier colored segments on the same curve.
-    for layer in 0..3 {
-        if layer == 2 && width < 4 {
-            break;
-        }
-        for pair in samples[..=steps].windows(2) {
-            let (prev, next) = (pair[0], pair[1]);
-            if next.0.abs_diff(prev.0) < f.width as u32
-                && next.1.abs_diff(prev.1) < f.height as u32
-                && prev.0.max(next.0).saturating_add(width) >= f.clip.x
-                && prev.1.max(next.1).saturating_add(width) >= f.clip.y
-                && prev.0.min(next.0).saturating_sub(width) < f.clip.x + f.clip.w
-                && prev.1.min(next.1).saturating_sub(width) < f.clip.y + f.clip.h
-            {
-                match layer {
-                    0 => f.line(prev, next, width + 2, 0x080f1c),
-                    1 => f.line(prev, next, width, color),
-                    _ => f.line(
-                        (prev.0 - 1, prev.1 - 1),
-                        (next.0 - 1, next.1 - 1),
-                        1,
-                        highlight,
-                    ),
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -400,5 +321,73 @@ mod tests {
         };
         cam.anchor_zoom((300, 240), 1.25);
         assert_eq!(cam.point(130.0, 172.0), (300, 240));
+    }
+
+    #[test]
+    fn projected_edges_match_pointer_samples() {
+        let viewport = Rect {
+            x: 17,
+            y: 29,
+            w: 60,
+            h: 48,
+        };
+        let rect = Rect {
+            x: -9,
+            y: -3,
+            w: 25,
+            h: 8,
+        };
+        for zoom in [0.35, 0.68, 0.85, 1.0, 1.34, 2.0] {
+            let cam = Camera {
+                x: -5.75,
+                y: -10.125,
+                zoom,
+                viewport,
+            };
+            for y in viewport.y..viewport.y + viewport.h {
+                for x in viewport.x..viewport.x + viewport.w {
+                    let point = (x, y);
+                    assert_eq!(
+                        cam.rect(rect).contains(point),
+                        rect.contains(cam.world(point))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn integer_zoom_magnifies_native_glyphs_and_cable_layers() {
+        let draw = |zoom, size| {
+            let mut f = Frame::new(size, size);
+            let cam = Camera {
+                x: 0.,
+                y: 0.,
+                zoom,
+                viewport: Rect {
+                    x: 0,
+                    y: 0,
+                    w: size,
+                    h: size,
+                },
+            };
+            curve(
+                &mut f,
+                cam,
+                [(5, 25), (22, 38), (37, 5), (46, 28)],
+                4,
+                0xaa00cc,
+                0xfffeef,
+            );
+            text(&mut f, cam, (2, 1), "×12", Face::Body, 26, 0xffffff);
+            f.pixels
+        };
+        let native = draw(1., 50);
+        let doubled = draw(2., 100);
+        for y in 0..100 {
+            for x in 0..100 {
+                assert_eq!(doubled[y * 100 + x], native[(y / 2) * 50 + x / 2]);
+            }
+        }
     }
 }

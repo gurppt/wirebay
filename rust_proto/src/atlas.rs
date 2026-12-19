@@ -99,12 +99,10 @@ impl Atlas {
             h: f.height,
         });
         for sy in screen.y..screen.y + screen.h {
-            let ly = (((sy - cam.viewport.y) as f64 / cam.zoom + cam.y).floor() as i32 - dst.y)
-                .clamp(0, dst.h - 1);
+            let ly = (cam.sample_y(sy).floor() as i32 - dst.y).clamp(0, dst.h - 1);
             let vy = band(ly, dst.h, part.h1, part.h2, part.h3);
             for sx in screen.x..screen.x + screen.w {
-                let lx = (((sx - cam.viewport.x) as f64 / cam.zoom + cam.x).floor() as i32 - dst.x)
-                    .clamp(0, dst.w - 1);
+                let lx = (cam.sample_x(sx).floor() as i32 - dst.x).clamp(0, dst.w - 1);
                 let vx = band(lx, dst.w, part.w1, part.w2, part.w3);
                 if lx >= part.w1 && lx < dst.w - part.w3 && ly >= part.h1 && ly < dst.h - part.h3 {
                     if let Some(color) = center {
@@ -136,11 +134,9 @@ impl Atlas {
             h: f.height,
         });
         for sy in screen.y..screen.y + screen.h {
-            let ly = (((sy - cam.viewport.y) as f64 / cam.zoom + cam.y).floor() as i32 - y)
-                .clamp(0, part.h - 1);
+            let ly = (cam.sample_y(sy).floor() as i32 - y).clamp(0, part.h - 1);
             for sx in screen.x..screen.x + screen.w {
-                let lx = (((sx - cam.viewport.x) as f64 / cam.zoom + cam.x).floor() as i32 - x)
-                    .clamp(0, part.w - 1);
+                let lx = (cam.sample_x(sx).floor() as i32 - x).clamp(0, part.w - 1);
                 self.pixel(f, sx, sy, part.x + lx, part.y + ly);
             }
         }
@@ -165,11 +161,7 @@ impl Atlas {
         if alpha == 255 {
             *dst = rgb;
         } else {
-            let inv = 255 - alpha;
-            let mix = |shift: u32| {
-                (((rgb >> shift & 255) * alpha + (*dst >> shift & 255) * inv + 127) / 255) << shift
-            };
-            *dst = mix(16) | mix(8) | mix(0);
+            *dst = crate::paint::blend(*dst, rgb, alpha);
         }
     }
 }

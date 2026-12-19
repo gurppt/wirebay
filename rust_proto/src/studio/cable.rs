@@ -210,9 +210,10 @@ pub(super) fn draw_drag(
         );
     }
     if to.is_some() {
-        let (x, y) = cam.point(f64::from(at.0), f64::from(at.1));
-        outline(
+        let (x, y) = at;
+        world_outline(
             f,
+            cam,
             Rect {
                 x: x - 9,
                 y: y - 9,
@@ -333,10 +334,11 @@ pub fn draw_split_links(
     if let Some((from, pointer)) = drag {
         let target = panes.iter().find_map(|pane| {
             let end = port_hit(project, pane.camera, pointer, pane.side)?;
-            let screen = end_at(&end, *pane)?;
-            Some((end, screen))
+            let (x, y) = anchor(project, &rows, &end, pane.side)?;
+            let at = pane.camera.point(f64::from(x), f64::from(y));
+            in_view(pane.camera, at).then_some((end, pane.camera, (x, y), at))
         });
-        let at = target.as_ref().map_or(pointer, |(_, screen)| *screen);
+        let at = target.as_ref().map_or(pointer, |(_, _, _, at)| *at);
         let point = |end: &End| {
             if end == from {
                 Some(at)
@@ -349,10 +351,11 @@ pub fn draw_split_links(
         } else if let Some(a) = panes.iter().find_map(|&pane| end_at(from, pane)) {
             line(f, a, at, pal.accent, true);
         }
-        if let Some((end, (x, y))) = target {
+        if let Some((end, camera, (x, y), _)) = target {
             let valid = project.document.validate_drop(from, &end).is_ok();
-            outline(
+            world_outline(
                 f,
+                camera,
                 Rect {
                     x: x - 9,
                     y: y - 9,

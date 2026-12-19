@@ -3,9 +3,9 @@ use super::*;
 use wirebay::document::Definition;
 
 const PAD: i32 = 12;
-const TITLE: i32 = 42; // up to two native Unscii-16 lines plus insets
+const TITLE: i32 = 40; // up to two native Unscii-16 lines plus insets
 const PORT_WIDTH: i32 = 68;
-const PORT_ROW: i32 = 53; // two native Cozette lines, jack and clearance
+const PORT_ROW: i32 = 49; // two native Cozette lines, jack and clearance
 
 fn on_side(socket: &Socket, side: Side) -> bool {
     socket.id.starts_with("front-") == (side == Side::Front)
@@ -63,7 +63,7 @@ fn cells(
             w: width * (col + 1) / columns as i32 - x,
             h: PORT_ROW,
         };
-        visit(socket, cell, (cell.x + cell.w / 2, cell.y + 38));
+        visit(socket, cell, (cell.x + cell.w / 2, cell.y + 36));
     }
 }
 
@@ -139,7 +139,7 @@ pub(super) fn draw_module(
                     .map(|(number, top)| (number, if top { "TOP" } else { "BOTTOM" }))
             });
         let geometry = patchbay::Geometry::in_panel(row, bay.pairs.len());
-        patchbay::draw(f, cam, pal, atlas, geometry, &bay, selected);
+        patchbay::draw(f, cam, pal, atlas, geometry, &bay, selected, Some(project));
         if let Some(signal) = panels.signal {
             draw_bay_signal(f, cam, pal, &project.document, id, &bay, geometry, signal);
         }
@@ -157,47 +157,35 @@ pub(super) fn draw_module(
     let Some(definition) = project.document.device(id) else {
         return;
     };
-    if cam.zoom >= 0.65 {
-        let cabled = panels.cabled;
-        cells(definition, row, panels.side, |socket, cell, (x, y)| {
-            if !jack(f, cam, pal, atlas, socket, cell, (x, y)) {
-                return;
-            }
-            let end = End::new(id, &socket.id);
-            if let Some(signal) = panels.signal {
-                signal_mark(f, cam, pal, signal, &end, (x, y));
-            }
-            if cabled.occupied(&end) {
-                p::rect_world(
-                    f,
-                    cam,
-                    Rect {
-                        x: x + 7,
-                        y: y - 5,
-                        w: 4,
-                        h: 4,
-                    },
-                    pal.accent,
-                );
-            }
-            if panels.selected_id.is_some() && cabled.attached(&end) == panels.selected_id {
-                atlas.sprite_at_pivot(f, cam, "plug.trs", x, y);
-            }
-            if panels.selected == Some(&end) {
-                p::rect_world(
-                    f,
-                    cam,
-                    Rect {
-                        x: x - 8,
-                        y: y + 9,
-                        w: 16,
-                        h: 2,
-                    },
-                    pal.accent,
-                );
-            }
-        });
-    }
+    cells(definition, row, panels.side, |socket, cell, (x, y)| {
+        let end = End::new(id, &socket.id);
+        let occupied = panels.cabled.occupied(&end);
+        let sprite = if occupied { "plug.trs" } else { "port.trs" };
+        if !jack(f, cam, pal, atlas, &socket.label, cell, (x, y), sprite) {
+            return;
+        }
+        if occupied {
+            p::plug_mark(f, cam, x, y, pal.accent);
+        }
+        if let Some(signal) = panels.signal {
+            signal_mark(f, cam, pal, signal, &end, (x, y));
+        }
+        if panels.selected == Some(&end)
+            || (panels.selected_id.is_some() && panels.cabled.attached(&end) == panels.selected_id)
+        {
+            p::rect_world(
+                f,
+                cam,
+                Rect {
+                    x: x - 8,
+                    y: y + 9,
+                    w: 16,
+                    h: 2,
+                },
+                pal.accent,
+            );
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)] // Overlay uses the same bay geometry as drawing and pointage.
@@ -211,18 +199,16 @@ pub fn draw_bay_signal(
     geometry: patchbay::Geometry,
     signal: &Simulation,
 ) {
-    if cam.zoom >= 0.65 {
-        if let Some(definition) = doc.device(unit) {
-            bay_ports(
-                definition,
-                bay.side,
-                bay.pairs.len(),
-                geometry,
-                |socket, at| {
-                    signal_mark(f, cam, pal, signal, &End::new(unit, &socket.id), at);
-                },
-            );
-        }
+    if let Some(definition) = doc.device(unit) {
+        bay_ports(
+            definition,
+            bay.side,
+            bay.pairs.len(),
+            geometry,
+            |socket, at| {
+                signal_mark(f, cam, pal, signal, &End::new(unit, &socket.id), at);
+            },
+        );
     }
 }
 
@@ -234,8 +220,8 @@ fn signal_mark(
     end: &End,
     at: (i32, i32),
 ) {
-    let (x, y) = cam.point((at.0 - 16).into(), at.1.into());
-    if !cam.viewport.contains((x, y)) {
+    let (x, y) = (at.0 - 16, at.1 - 6);
+    if !cam.visible(Rect { x, y, w: 8, h: 13 }) {
         return;
     }
     let mut rank = 0;
@@ -257,7 +243,7 @@ fn signal_mark(
         1 => ("?", pal.pending),
         _ => return,
     };
-    p::screen_text(f, x, y - 6, mark, Face::Body, 8, color);
+    p::text(f, cam, (x, y), mark, Face::Body, 8, color);
 }
 
 fn panel(
@@ -274,7 +260,7 @@ fn panel(
         x: row.x + 5,
         y: row.y + 5,
         w: row.w - 10,
-        h: TITLE - 9,
+        h: TITLE - 6,
     };
     p::rect_world(f, cam, title, pal.chrome);
     if cam.visible(title) {
@@ -297,27 +283,22 @@ fn panel(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // A label and its sprite share the cell geometry.
 fn jack(
     f: &mut Frame,
     cam: Camera,
     pal: &Palette,
     atlas: &Atlas,
-    socket: &Socket,
+    label: &str,
     cell: Rect,
     at: (i32, i32),
+    sprite: &str,
 ) -> bool {
     if !cam.visible(cell) {
         return false;
     }
-    p::caption(
-        f,
-        cam,
-        Rect { h: 26, ..cell },
-        &socket.label,
-        Face::Body,
-        pal.text,
-    );
-    atlas.sprite_at_pivot(f, cam, "port.trs", at.0, at.1);
+    p::caption(f, cam, Rect { h: 26, ..cell }, label, Face::Body, pal.text);
+    atlas.sprite_at_pivot(f, cam, sprite, at.0, at.1);
     true
 }
 
@@ -361,15 +342,20 @@ pub fn draw_draft(
             ((a.0, lane), (b.0, lane)),
             ((b.0, lane), b),
         ] {
-            f.line(
-                cam.point(start.0.into(), start.1.into()),
-                cam.point(end.0.into(), end.1.into()),
-                1,
+            p::rect_world(
+                f,
+                cam,
+                Rect {
+                    x: start.0.min(end.0),
+                    y: start.1.min(end.1),
+                    w: (start.0 - end.0).abs() + 1,
+                    h: (start.1 - end.1).abs() + 1,
+                },
                 ink,
             );
         }
     }
     cells(definition, rect, side, |socket, cell, at| {
-        jack(f, cam, pal, atlas, socket, cell, at);
+        jack(f, cam, pal, atlas, &socket.label, cell, at, "port.trs");
     });
 }

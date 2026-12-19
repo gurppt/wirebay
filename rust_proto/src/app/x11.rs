@@ -27,7 +27,15 @@ fn draw(
     } else if state.overview {
         state.draw_canvas(frame, palette, atlas);
     } else {
-        scene::draw_world(frame, state.cam, palette, atlas, &state.bay, state.selected);
+        scene::draw_world(
+            frame,
+            state.cam,
+            palette,
+            atlas,
+            &state.bay,
+            state.selected,
+            state.project.as_ref(),
+        );
         if let (Some(project), Some(unit), Some(signal)) =
             (&state.project, state.unit, &state.signal.result)
         {

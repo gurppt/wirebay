@@ -30,9 +30,9 @@ pub fn draw_range(
         mark(f, cam, pal, at, i + 1, pal.blue);
     }
     if let Some((x, y)) = invalid.and_then(point) {
-        let (x, y) = cam.point(x.into(), y.into());
-        outline(
+        world_outline(
             f,
+            cam,
             Rect {
                 x: x - 9,
                 y: y - 9,
@@ -45,26 +45,25 @@ pub fn draw_range(
 }
 
 fn mark(f: &mut Frame, cam: Camera, pal: &Palette, at: (i32, i32), index: usize, color: u32) {
-    let (x, y) = cam.point(at.0.into(), at.1.into());
-    if cam.viewport.contains((x, y)) {
-        outline(
-            f,
-            Rect {
-                x: x - 8,
-                y: y - 8,
-                w: 17,
-                h: 17,
-            },
-            color,
-        );
-        p::screen_text(
-            f,
-            x + 10,
-            y - 6,
-            &index.to_string(),
-            Face::Body,
-            24,
-            pal.text,
-        );
-    }
+    let (x, y) = at;
+    world_outline(
+        f,
+        cam,
+        Rect {
+            x: x - 8,
+            y: y - 8,
+            w: 17,
+            h: 17,
+        },
+        color,
+    );
+    p::text(
+        f,
+        cam,
+        (x + 10, y - 6),
+        &index.to_string(),
+        Face::Body,
+        24,
+        pal.text,
+    );
 }
