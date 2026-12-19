@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn matrix_group_shift_keeps_cable_ids_and_undoes_in_one_step() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/wirebay-lab-base.wirebay.json");
+    let mut project = Project::load(&fixture).unwrap();
+    project.document.cables.clear();
+    let size = (800, 600);
+    let mut state = State::new(size.0, size.1, Some(project), None).unwrap();
+    state.toggle_matrix(size);
+    let click = |state: &mut State, x, y, modifiers| {
+        assert!(state.matrix_press(
+            ButtonPressEvent {
+                detail: 1,
+                event_x: x,
+                event_y: y,
+                state: modifiers,
+                ..Default::default()
+            },
+            size
+        ));
+    };
+    click(&mut state, 190, 125, KeyButMask::CONTROL);
+    click(&mut state, 190, 144, KeyButMask::CONTROL);
+    click(&mut state, 305, 83, KeyButMask::default());
+    state.matrix_key(0xff0d, false, size);
+    let bay = state.unit.unwrap();
+    let at = |state: &State, column: usize| {
+        state
+            .project
+            .as_ref()
+            .unwrap()
+            .document
+            .attached(&End::new(bay, format!("rear-top-{column}")))
+    };
+    let ids = (at(&state, 1).unwrap(), at(&state, 2).unwrap());
+    state.matrix_key(0xff53, true, size);
+    assert_eq!(
+        (at(&state, 1), at(&state, 2), at(&state, 3)),
+        (None, Some(ids.0), Some(ids.1))
+    );
+    assert_eq!(state.history.len(false), 2);
+    state.step_edit(false);
+    assert_eq!(
+        (at(&state, 1), at(&state, 2), at(&state, 3)),
+        (Some(ids.0), Some(ids.1), None)
+    );
+}
+
+#[test]
 fn library_places_a_valid_model_into_an_empty_studio_with_stable_identity() {
     let size = (800, 600);
     let mut state = State::new(size.0, size.1, None, None).unwrap();

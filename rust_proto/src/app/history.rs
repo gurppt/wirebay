@@ -247,6 +247,9 @@ impl State {
         self.history.put(!redo, entry);
         self.refresh_bay();
         self.wiring.clear();
+        if let Some(matrix) = &mut self.matrix {
+            matrix.reset_preview();
+        }
         self.status = format!(
             "{} / {}{}",
             description,

@@ -354,6 +354,7 @@ pub fn draw_ui(
     overview: bool,
     selected_port: Option<&End>,
     split: Option<wirebay::document::project::ProjectSplit>,
+    matrix: bool,
 ) {
     let (w, h) = (f.width, f.height);
     f.clip(Rect { x: 0, y: 0, w, h });
@@ -394,6 +395,8 @@ pub fn draw_ui(
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
+        } else if matrix {
+            "STUDIO / MATRIX"
         } else if split.is_some() {
             "STUDIO / SPLIT"
         } else if overview {
@@ -424,6 +427,22 @@ pub fn draw_ui(
         pal,
     );
     let start = sidebar + 3;
+    if project.is_some() {
+        button(
+            f,
+            atlas,
+            screen,
+            Rect {
+                x: start + 298,
+                y: 25,
+                w: 71,
+                h: 21,
+            },
+            "MATRIX",
+            matrix,
+            pal,
+        );
+    }
     if project.is_some() && unit.is_some() {
         button(
             f,

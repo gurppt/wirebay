@@ -86,6 +86,11 @@ ergonomique ou recette Atom/eCafé à ce stade.
   dans un studio vierge, annulation et rétablissement avec les mêmes IDs.
   Recherche, ajout, Ctrl+Z/Ctrl+Y et sauvegarde testés sous Xvfb aux deux tailles
   (`/tmp/opencode/wb-library-*`).
+- Matrix utilise les lignes, adresses et états de cellule communs à Wirebay 1.
+  Choix de baie et de rangée, recherche, défilement dans les deux axes,
+  marqueurs C/M/Y et survol possible/existant/impossible ; plage atomique
+  et déplacement de fiches par Ctrl+gauche/droite. Cas vérifiés sous Xvfb
+  aux deux tailles, dont repatch ordonné et undo (`/tmp/opencode/wb-matrix-*`).
 - Atlas Aseprite utilisateur inchangé. Captures Xvfb 800×600 Rear/Front
   (`/tmp/opencode/wb-relations-rack-800.png`) et 1024×600 Rear
   (`/tmp/opencode/wb-relations-1024.png`), déplacement
@@ -93,7 +98,7 @@ ergonomique ou recette Atom/eCafé à ce stade.
   (`/tmp/opencode/wb-colored-canvas-{800,1024}.png`), zoom de travail
   (`/tmp/opencode/wb-24pairs-workzoom.png`). `cargo fmt --check`,
   `cargo check --locked --offline`, Clippy strict, `cargo test --locked
-  --offline` (34 tests), vérifications Wirebay 1 et release réussis sur la
+  --offline` (35 tests), vérifications Wirebay 1 et release réussis sur la
   station de développement. Pas de mesure sur matériel Atom/eCafé.
   Recette de composition native à 800×600 et 1024×600 :
   `/tmp/opencode/wb-native/`. À 800×600, les douze colonnes documentées de
@@ -106,8 +111,8 @@ ergonomique ou recette Atom/eCafé à ce stade.
   et prises masqués sous leurs seuils. Le pointage direct des tracés (câbles,
   troncs et relations) et l'éditeur de voies multipaires restent à intégrer.
 - Les entrées spécifiques à chaque présentation (dont la disposition)
-  restent propres à leur éditeur. Matrix, éditeur, préférences,
+  restent propres à leur éditeur. Éditeur, préférences,
   simulation et inventaire restent à réintégrer.
-- Continuer par Matrix. Regrouper les recettes sous Xvfb ;
+- Continuer par l'éditeur de modules. Regrouper les recettes sous Xvfb ;
   vérifier à 800×600 et 1024×600. Ne pas bloquer l'intégration sur le zoom
   fractionnaire, mais conserver le défaut comme limite graphique.

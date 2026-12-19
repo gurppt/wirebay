@@ -197,6 +197,7 @@ fn item(frame: &mut Frame, pal: &scene::Palette, rect: Rect, text: &str, active:
 impl State {
     pub(super) fn open_library(&mut self) {
         self.context = None;
+        self.matrix = None;
         self.library = Some(Library::new());
     }
 

@@ -63,6 +63,7 @@ pub(super) struct State {
     pub(super) wiring: wiring::Wiring,
     pub(super) context: Option<context::ContextMenu>,
     pub(super) library: Option<library::Library>,
+    pub(super) matrix: Option<matrix::Matrix>,
 }
 
 impl State {
@@ -123,6 +124,7 @@ impl State {
             wiring: wiring::Wiring::default(),
             context: None,
             library: None,
+            matrix: None,
         };
         state.viewport(width, height);
         state.load_cameras();
@@ -180,6 +182,10 @@ impl State {
                 return true;
             }
             let start = self.sidebar + 3;
+            if self.project.is_some() && (start + 298..start + 369).contains(&x) {
+                self.toggle_matrix((w, h));
+                return true;
+            }
             if self.overview && (start + 104..start + 156).contains(&x) {
                 self.toggle_split();
                 return true;
@@ -317,6 +323,7 @@ impl State {
     }
 
     fn switch_view(&mut self) {
+        self.matrix = None;
         self.wiring.clear();
         std::mem::swap(&mut self.cam, &mut self.inactive_cam);
         self.overview = !self.overview;
@@ -331,6 +338,7 @@ impl State {
     }
 
     pub(super) fn set_side(&mut self, side: patchbay::Side) {
+        self.matrix = None;
         if self.bay.side == side || self.bay.reference {
             return;
         }

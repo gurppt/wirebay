@@ -21,7 +21,9 @@ fn draw(
     byte_order: ImageOrder,
 ) -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
-    if state.overview {
+    if state.matrix.is_some() {
+        state.draw_matrix(frame, palette);
+    } else if state.overview {
         state.draw_canvas(frame, palette, atlas);
     } else {
         scene::draw_world(frame, state.cam, palette, atlas, &state.bay, state.selected);
@@ -40,6 +42,7 @@ fn draw(
         state.overview,
         state.selected_port.as_ref(),
         state.split_visible().then_some(state.split.axis),
+        state.matrix.is_some(),
     );
     if let Some(menu) = &state.context {
         menu.draw(frame, palette);
@@ -175,6 +178,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 | EventMask::BUTTON_PRESS
                 | EventMask::BUTTON_RELEASE
                 | EventMask::POINTER_MOTION
+                | EventMask::LEAVE_WINDOW
                 | EventMask::KEY_PRESS,
         ),
     )?
@@ -214,12 +218,18 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     let point = (e.event_x.into(), e.event_y.into());
                     dirty |= state.file_press(point, e.detail, size)
                         || state.library_press(point, e.detail, size)
+                        || state.matrix_press(e, size)
                         || pointer.press(&mut state, e, &frame);
                 }
                 Event::ButtonRelease(e) => dirty |= pointer.release(&mut state, e),
                 Event::MotionNotify(e) if !state.files.is_modal() && state.library.is_none() => {
-                    dirty |= pointer.motion(&mut state, e, &frame)
+                    if state.matrix.is_some() {
+                        dirty |= state.matrix_hover((e.event_x.into(), e.event_y.into()), size);
+                    } else {
+                        dirty |= pointer.motion(&mut state, e, &frame);
+                    }
                 }
+                Event::LeaveNotify(_) => dirty |= state.matrix_hover((-1, -1), size),
                 Event::KeyPress(e) => {
                     // Resolve keysyms rather than relying on a server-specific keycode layout.
                     let mapping = c.get_keyboard_mapping(e.detail, 1)?.reply()?;
@@ -236,6 +246,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     match sym {
                         _ if state.file_key(sym, ctrl, size) => dirty = true,
                         _ if state.library_key(sym, ctrl, size) => dirty = true,
+                        _ if state.matrix_key(sym, ctrl, size) => dirty = true,
                         0xff1b if pointer.active() => {
                             pointer.cancel(&mut state, &frame);
                             dirty = true;

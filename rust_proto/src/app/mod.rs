@@ -22,6 +22,7 @@ mod context;
 mod files;
 mod history;
 mod library;
+mod matrix;
 mod placement;
 mod pointer;
 mod split;
