@@ -47,6 +47,7 @@ fn draw(
     if let Some(menu) = &state.context {
         menu.draw(frame, palette);
     }
+    state.draw_editor(frame, palette, atlas);
     state.draw_file_dialog(frame, palette);
     state.draw_library(frame, palette);
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
@@ -218,12 +219,23 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     let point = (e.event_x.into(), e.event_y.into());
                     dirty |= state.file_press(point, e.detail, size)
                         || state.library_press(point, e.detail, size)
+                        || state.editor_press(e, size)
                         || state.matrix_press(e, size)
                         || pointer.press(&mut state, e, &frame);
                 }
-                Event::ButtonRelease(e) => dirty |= pointer.release(&mut state, e),
+                Event::ButtonRelease(e) => {
+                    if state.editor.is_some() {
+                        if e.detail == 2 {
+                            dirty |= state.editor_pointer(None);
+                        }
+                    } else {
+                        dirty |= pointer.release(&mut state, e);
+                    }
+                }
                 Event::MotionNotify(e) if !state.files.is_modal() && state.library.is_none() => {
-                    if state.matrix.is_some() {
+                    if state.editor.is_some() {
+                        dirty |= state.editor_pointer(Some((e.event_x.into(), e.event_y.into())));
+                    } else if state.matrix.is_some() {
                         dirty |= state.matrix_hover((e.event_x.into(), e.event_y.into()), size);
                     } else {
                         dirty |= pointer.motion(&mut state, e, &frame);
@@ -246,6 +258,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     match sym {
                         _ if state.file_key(sym, ctrl, size) => dirty = true,
                         _ if state.library_key(sym, ctrl, size) => dirty = true,
+                        _ if state.editor_key(sym, ctrl) => dirty = true,
                         _ if state.matrix_key(sym, ctrl, size) => dirty = true,
                         0xff1b if pointer.active() => {
                             pointer.cancel(&mut state, &frame);

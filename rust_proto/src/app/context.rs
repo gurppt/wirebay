@@ -15,6 +15,7 @@ enum Action {
     PreviewRange(End),
     CommitRange,
     ReleaseMultipair(End),
+    Edit(UnitId),
     Relations(UnitId),
     Remove(UnitId),
     Fit,
@@ -32,6 +33,7 @@ impl Action {
             Self::PreviewRange(_) => "Preview patch range",
             Self::CommitRange => "Connect previewed range",
             Self::ReleaseMultipair(_) => "Dissolve multipair",
+            Self::Edit(_) => "Edit module",
             Self::Relations(_) => "Fold / unfold relations",
             Self::Remove(_) => "Remove module selection",
             Self::Fit => "Fit studio",
@@ -56,6 +58,7 @@ impl Action {
                 state.selected_port = Some(end);
                 state.edit_assembly(true);
             }
+            Self::Edit(unit) => state.open_editor(unit),
             Self::Relations(id) | Self::Remove(id) => {
                 let remove = matches!(self, Self::Remove(_));
                 if !state.selected_units.contains(&id) {
@@ -116,6 +119,9 @@ impl ContextMenu {
                 }
             }
         } else if let Some(unit) = studio::hit(project, state.cam, point) {
+            if !project.document.is_bay(unit) && project.document.instrument(unit).is_none() {
+                actions.push(Action::Edit(unit));
+            }
             actions.push(Action::Relations(unit));
             actions.push(Action::Remove(unit));
         } else {

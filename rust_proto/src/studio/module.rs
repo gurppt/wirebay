@@ -1,5 +1,6 @@
 //! Native panel metrics, physical jack placement and card composition.
 use super::*;
+use wirebay::document::Definition;
 
 const PAD: i32 = 12;
 const TITLE: i32 = 42; // up to two native Unscii-16 lines plus insets
@@ -10,7 +11,7 @@ fn on_side(socket: &Socket, side: Side) -> bool {
     socket.id.starts_with("front-") == (side == Side::Front)
 }
 
-fn columns(definition: &wirebay::document::Definition, width: i32) -> usize {
+fn columns(definition: &Definition, width: i32) -> usize {
     let front = definition
         .sockets
         .iter()
@@ -26,6 +27,10 @@ pub(super) fn height(doc: &Document, unit: UnitId, width: i32) -> i32 {
     let Some(definition) = doc.device(unit) else {
         return TITLE;
     };
+    definition_height(definition, width)
+}
+
+fn definition_height(definition: &Definition, width: i32) -> i32 {
     let front = definition
         .sockets
         .iter()
@@ -37,15 +42,11 @@ pub(super) fn height(doc: &Document, unit: UnitId, width: i32) -> i32 {
 }
 
 fn cells(
-    doc: &Document,
-    unit: UnitId,
+    definition: &Definition,
     row: Rect,
     side: Side,
     mut visit: impl FnMut(&Socket, Rect, (i32, i32)),
 ) {
-    let Some(definition) = doc.device(unit) else {
-        return;
-    };
     let columns = columns(definition, row.w);
     let width = row.w - 2 * PAD;
     for (index, socket) in definition
@@ -74,14 +75,14 @@ pub(super) fn ports(
     mut visit: impl FnMut(&Socket, (i32, i32)),
 ) {
     let count = doc.patch_pairs(unit);
-    if count == 0 {
-        cells(doc, unit, row, side, |socket, _, at| visit(socket, at));
-        return;
-    }
-    let geometry = patchbay::Geometry::in_panel(row, count);
     let Some(definition) = doc.device(unit) else {
         return;
     };
+    if count == 0 {
+        cells(definition, row, side, |socket, _, at| visit(socket, at));
+        return;
+    }
+    let geometry = patchbay::Geometry::in_panel(row, count);
     for socket in &definition.sockets {
         if let Some((number, top)) = patchbay::socket(&socket.id, side, count) {
             visit(
@@ -132,14 +133,68 @@ pub(super) fn draw_module(
         );
         return;
     }
-    atlas.frame(
+    panel(
         f,
         cam,
-        "frame.window",
+        pal,
+        atlas,
         row,
-        Some(module_tint(project, pal, id)),
+        project.document.name(id),
+        module_tint(project, pal, id),
     );
-    let name = project.document.name(id);
+    let Some(definition) = project.document.device(id) else {
+        return;
+    };
+    if cam.zoom >= 0.65 {
+        let cabled = panels.cabled;
+        cells(definition, row, panels.side, |socket, cell, (x, y)| {
+            if !jack(f, cam, pal, atlas, socket, cell, (x, y)) {
+                return;
+            }
+            let end = End::new(id, &socket.id);
+            if cabled.occupied(&end) {
+                p::rect_world(
+                    f,
+                    cam,
+                    Rect {
+                        x: x + 7,
+                        y: y - 5,
+                        w: 4,
+                        h: 4,
+                    },
+                    pal.accent,
+                );
+            }
+            if panels.selected_id.is_some() && cabled.attached(&end) == panels.selected_id {
+                atlas.sprite_at_pivot(f, cam, "plug.trs", x, y);
+            }
+            if panels.selected == Some(&end) {
+                p::rect_world(
+                    f,
+                    cam,
+                    Rect {
+                        x: x - 8,
+                        y: y + 9,
+                        w: 16,
+                        h: 2,
+                    },
+                    pal.accent,
+                );
+            }
+        });
+    }
+}
+
+fn panel(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    atlas: &Atlas,
+    row: Rect,
+    name: &str,
+    tint: u32,
+) {
+    atlas.frame(f, cam, "frame.window", row, Some(tint));
     let title = Rect {
         x: row.x + 5,
         y: row.y + 5,
@@ -165,57 +220,81 @@ pub(super) fn draw_module(
             );
         }
     }
-    if cam.zoom >= 0.65 {
-        let cabled = panels.cabled;
-        cells(
-            &project.document,
-            id,
-            row,
-            panels.side,
-            |socket, cell, (x, y)| {
-                if !cam.visible(cell) {
-                    return;
-                }
-                p::caption(
-                    f,
-                    cam,
-                    Rect { h: 26, ..cell },
-                    &socket.label,
-                    Face::Body,
-                    pal.text,
-                );
-                atlas.sprite_at_pivot(f, cam, "port.trs", x, y);
-                let end = End::new(id, &socket.id);
-                if cabled.occupied(&end) {
-                    p::rect_world(
-                        f,
-                        cam,
-                        Rect {
-                            x: x + 7,
-                            y: y - 5,
-                            w: 4,
-                            h: 4,
-                        },
-                        pal.accent,
-                    );
-                }
-                if panels.selected_id.is_some() && cabled.attached(&end) == panels.selected_id {
-                    atlas.sprite_at_pivot(f, cam, "plug.trs", x, y);
-                }
-                if panels.selected == Some(&end) {
-                    p::rect_world(
-                        f,
-                        cam,
-                        Rect {
-                            x: x - 8,
-                            y: y + 9,
-                            w: 16,
-                            h: 2,
-                        },
-                        pal.accent,
-                    );
-                }
-            },
-        );
+}
+
+fn jack(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    atlas: &Atlas,
+    socket: &Socket,
+    cell: Rect,
+    at: (i32, i32),
+) -> bool {
+    if !cam.visible(cell) {
+        return false;
     }
+    p::caption(
+        f,
+        cam,
+        Rect { h: 26, ..cell },
+        &socket.label,
+        Face::Body,
+        pal.text,
+    );
+    atlas.sprite_at_pivot(f, cam, "port.trs", at.0, at.1);
+    true
+}
+
+pub fn draw_draft(
+    f: &mut Frame,
+    cam: Camera,
+    pal: &Palette,
+    atlas: &Atlas,
+    definition: &Definition,
+    side: Side,
+    selected_route: Option<usize>,
+) {
+    let w = 720;
+    let rect = Rect {
+        x: 8,
+        y: 8,
+        w,
+        h: definition_height(definition, w),
+    };
+    f.clip(cam.viewport);
+    f.rect(cam.viewport, pal.canvas);
+    panel(f, cam, pal, atlas, rect, &definition.name, pal.panel);
+    let mut anchors = BTreeMap::new();
+    cells(definition, rect, side, |socket, _, at| {
+        anchors.insert(socket.id.clone(), at);
+    });
+    for (i, route) in definition.relations.iter().enumerate() {
+        let (Some(&a), Some(&b)) = (anchors.get(&route.from), anchors.get(&route.to)) else {
+            continue;
+        };
+        let ink = if selected_route == Some(i) {
+            pal.accent
+        } else if route.enabled {
+            pal.blue
+        } else {
+            pal.muted
+        };
+        let lane = a.1.min(b.1) - 7 - (i % 3) as i32 * 2;
+        for (start, end) in [
+            (a, (a.0, lane)),
+            ((a.0, lane), (b.0, lane)),
+            ((b.0, lane), b),
+        ] {
+            f.line(
+                cam.point(start.0.into(), start.1.into()),
+                cam.point(end.0.into(), end.1.into()),
+                1,
+                ink,
+            );
+        }
+    }
+    cells(definition, rect, side, |socket, cell, at| {
+        jack(f, cam, pal, atlas, socket, cell, at);
+    });
 }

@@ -19,6 +19,7 @@ use x11rb::{
 };
 
 mod context;
+mod editor;
 mod files;
 mod history;
 mod library;
@@ -35,4 +36,16 @@ mod x11;
 
 pub fn run() -> Result<(), Box<dyn Error>> {
     x11::run()
+}
+
+fn text_symbol(sym: u32) -> Option<char> {
+    let value = match sym {
+        0x20..=0xff => sym,
+        0x13bc => 0x152,
+        0x13bd => 0x153,
+        0xffb0..=0xffb9 => sym - 0xffb0 + u32::from(b'0'),
+        0x01000000..=0x0110ffff => sym & 0x00ff_ffff,
+        _ => return None,
+    };
+    char::from_u32(value).filter(|ch| !ch.is_control())
 }

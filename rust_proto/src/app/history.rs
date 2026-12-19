@@ -7,6 +7,12 @@ pub(super) struct CordEdit {
     ports: [Option<End>; 2],
 }
 
+impl CordEdit {
+    pub fn cables(&self) -> impl Iterator<Item = &wirebay::document::Cable> {
+        self.records.iter().filter_map(|(_, cable)| cable.as_ref())
+    }
+}
+
 impl State {
     pub(super) fn edit_mode(&mut self, pair: usize) {
         let (Some(p), Some(unit)) = (self.project.as_mut(), self.unit) else {
@@ -145,6 +151,23 @@ impl State {
         };
         let doc = &mut project.document;
         let outcome = match &mut entry {
+            Edit::Definition {
+                unit,
+                before,
+                after,
+            } => {
+                let (expected, next) = if redo {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                if doc.device(*unit) != Some(expected.as_ref()) {
+                    Err("module definition changed outside history")
+                } else {
+                    doc.apply_definition(*unit, next.as_ref().clone())
+                        .map_err(|_| "module definition is no longer valid")
+                }
+            }
             Edit::Mode(mode) => {
                 let expected = if redo { mode.before } else { mode.after };
                 let value = if redo { mode.after } else { mode.before };
@@ -222,6 +245,7 @@ impl State {
             return;
         }
         let description = match &entry {
+            Edit::Definition { unit, .. } => format!("MODULE {}", project.document.alias(*unit)),
             Edit::Mode(mode) => format!("MODE {}", mode.pair),
             Edit::Cords(change) => {
                 self.selected_port = change.ports[usize::from(redo)].clone();

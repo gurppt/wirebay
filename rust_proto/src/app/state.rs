@@ -13,6 +13,11 @@ pub(super) struct ModeChange {
 }
 
 pub(super) enum Edit {
+    Definition {
+        unit: UnitId,
+        before: Box<wirebay::document::Definition>,
+        after: Box<wirebay::document::Definition>,
+    },
     Mode(ModeChange),
     Cords(history::CordEdit),
     Multipair {
@@ -64,6 +69,7 @@ pub(super) struct State {
     pub(super) context: Option<context::ContextMenu>,
     pub(super) library: Option<library::Library>,
     pub(super) matrix: Option<matrix::Matrix>,
+    pub(super) editor: Option<editor::Editor>,
 }
 
 impl State {
@@ -125,6 +131,7 @@ impl State {
             context: None,
             library: None,
             matrix: None,
+            editor: None,
         };
         state.viewport(width, height);
         state.load_cameras();
