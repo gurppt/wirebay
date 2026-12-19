@@ -23,6 +23,12 @@ pub struct RemovedModules {
     sources: Vec<(usize, Terminal)>,
 }
 
+impl RemovedModules {
+    pub fn cables(&self) -> impl Iterator<Item = &crate::document::Cable> {
+        self.units.iter().flat_map(RemovedUnit::cables)
+    }
+}
+
 impl Project {
     pub fn remove_modules(&mut self, ids: &[UnitId]) -> Result<Box<RemovedModules>, &'static str> {
         let mut units = self.document.remove_units(ids)?;

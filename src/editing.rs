@@ -60,15 +60,7 @@ impl History {
         u: UnitId,
         def: &crate::document::Definition,
     ) -> bool {
-        let compatible = |c: &Cable| {
-            c.ends().filter(|e| e.unit == u).all(|e| {
-                doc.socket(e).is_some_and(|old| {
-                    def.sockets.iter().any(|s| {
-                        s.id == old.id && s.role == old.role && s.connector == old.connector
-                    })
-                })
-            })
-        };
+        let compatible = |c: &Cable| def.preserves_cable(doc, u, c);
         self.edits.entries().all(|entry| match entry {
             Change::Cables(cables, _) => cables
                 .iter()

@@ -1,7 +1,20 @@
-use super::{Definition, Role, Socket};
+use super::{Cable, Definition, Document, Role, Socket};
+use crate::instance::UnitId;
 use std::collections::BTreeSet;
 
 impl Definition {
+    pub fn preserves_cable(&self, document: &Document, unit: UnitId, cable: &Cable) -> bool {
+        cable.ends().filter(|end| end.unit == unit).all(|end| {
+            document.socket(end).is_some_and(|old| {
+                self.sockets.iter().any(|socket| {
+                    socket.id == old.id
+                        && socket.role == old.role
+                        && socket.connector == old.connector
+                })
+            })
+        })
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.validate_ports(None)
     }
