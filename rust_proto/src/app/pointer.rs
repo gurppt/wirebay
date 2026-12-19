@@ -44,6 +44,10 @@ impl Pointer {
             state.context = Some(context::ContextMenu::files(state, frame));
             return true;
         }
+        if e.detail == 1 && scene::DEVICE_TAB.contains(point) {
+            state.open_library();
+            return true;
+        }
         if e.detail == 3 {
             let activated = state.activate_at(point);
             state.context = context::ContextMenu::at(state, point, frame);

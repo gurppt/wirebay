@@ -19,7 +19,7 @@ use wirebay::{
 
 mod module;
 use layout::HEADER;
-pub use layout::PLACEMENT_SCALE;
+pub use layout::{place_new, PLACEMENT_SCALE};
 use module::{draw_module, ports, Panels};
 pub use range::draw_range;
 

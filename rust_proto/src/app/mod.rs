@@ -21,6 +21,7 @@ use x11rb::{
 mod context;
 mod files;
 mod history;
+mod library;
 mod placement;
 mod pointer;
 mod split;

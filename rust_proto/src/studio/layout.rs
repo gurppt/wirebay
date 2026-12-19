@@ -37,6 +37,76 @@ fn bay_width(document: &Document, unit: UnitId) -> i32 {
     crate::patchbay::Geometry::width(document.patch_pairs(unit))
 }
 
+pub fn place_new(
+    project: &mut Project,
+    cam: &mut Camera,
+    unit: UnitId,
+    horizontal: bool,
+    color: Option<usize>,
+) {
+    let doc = &project.document;
+    let width = RACK_WIDTH.max(bay_width(doc, unit));
+    let height = module_height(doc, unit, width);
+    let occupied: Vec<_> = racks(project)
+        .into_iter()
+        .map(|rack| rack.rect)
+        .chain(free(project).into_iter().map(|(_, rect)| rect))
+        .collect();
+    let view = cam.viewport;
+    let (x, y) = cam.world((view.x + 16, view.y + 16));
+    let (right, bottom) = cam.world((view.x + view.w - 16, view.y + view.h - 16));
+    let (target_x, target_y) = cam.world((view.x + view.w / 2, view.y + view.h / 2));
+    let fits = |[x, y]: [f64; 2]| {
+        let area = Rect {
+            x: x as i32 - GAP,
+            y: y as i32 - GAP,
+            w: width + 2 * GAP,
+            h: height + 2 * GAP,
+        };
+        occupied
+            .iter()
+            .all(|other| !other.intersection(area).visible())
+    };
+    let (mut anchor, free) = wirebay::rack_geometry::near(
+        [x.into(), y.into()],
+        [right.into(), bottom.into()],
+        [
+            f64::from(target_x - width.min(140) / 2),
+            f64::from(target_y - 28),
+        ],
+        [width.into(), height.into()],
+        |point| point.map(f64::round),
+        fits,
+    );
+    if !free && !fits(anchor) {
+        anchor[0] = f64::from(
+            occupied
+                .iter()
+                .map(|rect| rect.x + rect.w + GAP * 2)
+                .max()
+                .unwrap_or(x),
+        );
+    }
+    let limit = f64::from(i32::MAX) / 4.;
+    let position = anchor.map(|p| (p / PLACEMENT_SCALE).clamp(-limit, limit));
+    project.layout.rear.insert(
+        unit,
+        wirebay::document::project::Placement {
+            position,
+            horizontal,
+            color,
+        },
+    );
+    if doc.has_front_block(unit) {
+        project.layout.front.insert(unit, position);
+    }
+    if !free || cam.zoom < 0.65 {
+        cam.x = position[0] * PLACEMENT_SCALE - 15.;
+        cam.y = position[1] * PLACEMENT_SCALE - 15.;
+        cam.zoom = 1.;
+    }
+}
+
 pub(super) fn racks(project: &Project) -> Vec<Rack> {
     racks_in(project, &project.layout)
 }

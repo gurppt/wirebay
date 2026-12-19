@@ -122,9 +122,10 @@ impl State {
         match project.remove_modules(&units) {
             Ok(removed) => {
                 self.status = format!("{} MODULE(S) REMOVED / CTRL Z UNDO", units.len());
-                self.push_edit(Edit::Remove {
+                self.push_edit(Edit::Units {
                     units,
                     removed: Some(removed),
+                    added: false,
                 });
                 self.selected_units.clear();
                 self.selected_port = None;
@@ -197,8 +198,12 @@ impl State {
                     Ok(())
                 }
             }
-            Edit::Remove { units, removed } => {
-                if redo {
+            Edit::Units {
+                units,
+                removed,
+                added,
+            } => {
+                if redo != *added {
                     project
                         .remove_modules(units)
                         .map(|record| *removed = Some(record))
@@ -226,13 +231,17 @@ impl State {
             Edit::MoveRack { id, .. } => format!("RACK {id}"),
             Edit::Arrange { positions, .. } => format!("{} MODULE(S)", positions.len()),
             Edit::Unfold { before, .. } => format!("RELATIONS / {} MODULE(S)", before.len()),
-            Edit::Remove { units, .. } => {
+            Edit::Units { units, added, .. } => {
                 self.selected_units.clear();
-                if !redo {
+                if redo == *added {
                     self.selected_units.extend(units.iter().copied());
                 }
                 self.selected_port = None;
-                format!("REMOVE {} MODULE(S)", units.len())
+                format!(
+                    "{} {} MODULE(S)",
+                    if *added { "ADD" } else { "REMOVE" },
+                    units.len()
+                )
             }
         };
         self.history.put(!redo, entry);

@@ -45,6 +45,7 @@ fn draw(
         menu.draw(frame, palette);
     }
     state.draw_file_dialog(frame, palette);
+    state.draw_library(frame, palette);
     // Keep requests under the server's ordinary maximum length (without BIG-REQUESTS).
     let stripe = (100_000 / (frame.width as usize * 4)).clamp(1, 48);
     transfer.resize(frame.width as usize * stripe * 4, 0);
@@ -114,9 +115,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
     if !(320..=2048).contains(&width) || !(300..=1200).contains(&height) {
         return Err("window must be 320..2048 by 300..1200".into());
     }
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or("missing project root")?;
+    let base = wirebay::paths::project_root().ok_or("missing portable project root")?;
     let theme = std::fs::read_to_string(
         argument("--theme")
             .map(std::path::PathBuf::from)
@@ -214,10 +213,11 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 Event::ButtonPress(e) => {
                     let point = (e.event_x.into(), e.event_y.into());
                     dirty |= state.file_press(point, e.detail, size)
+                        || state.library_press(point, e.detail, size)
                         || pointer.press(&mut state, e, &frame);
                 }
                 Event::ButtonRelease(e) => dirty |= pointer.release(&mut state, e),
-                Event::MotionNotify(e) if !state.files.is_modal() => {
+                Event::MotionNotify(e) if !state.files.is_modal() && state.library.is_none() => {
                     dirty |= pointer.motion(&mut state, e, &frame)
                 }
                 Event::KeyPress(e) => {
@@ -235,6 +235,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                     let ctrl = e.state.contains(KeyButMask::CONTROL);
                     match sym {
                         _ if state.file_key(sym, ctrl, size) => dirty = true,
+                        _ if state.library_key(sym, ctrl, size) => dirty = true,
                         0xff1b if pointer.active() => {
                             pointer.cancel(&mut state, &frame);
                             dirty = true;
@@ -268,6 +269,10 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                         }
                         0x6e | 0x4e if ctrl => {
                             state.new_document(size);
+                            dirty = true;
+                        }
+                        0xff63 => {
+                            state.open_library();
                             dirty = true;
                         }
                         0x6f | 0x4f if ctrl => {

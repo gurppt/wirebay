@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn library_places_a_valid_model_into_an_empty_studio_with_stable_identity() {
+    let size = (800, 600);
+    let mut state = State::new(size.0, size.1, None, None).unwrap();
+    state.open_library();
+    for symbol in b"dl241" {
+        assert!(state.library_key((*symbol).into(), false, size));
+    }
+    state.library_key(0xff0d, false, size);
+    let unit = *state.selected_units.first().unwrap();
+    let project = state.project.as_ref().unwrap();
+    assert_eq!(
+        project.document.instance(unit).unwrap().library_key,
+        "DL241"
+    );
+    let position = project.layout.rear[&unit].position;
+    state.step_edit(false);
+    assert!(state
+        .project
+        .as_ref()
+        .unwrap()
+        .document
+        .instance(unit)
+        .is_none());
+    state.step_edit(true);
+    assert_eq!(
+        state.project.as_ref().unwrap().layout.rear[&unit].position,
+        position
+    );
+    assert!(state
+        .project
+        .as_ref()
+        .unwrap()
+        .document
+        .instance(unit)
+        .is_some());
+}
+
+#[test]
 fn range_preview_is_read_only_and_commits_all_links_with_one_undo() {
     let mut document = wirebay::document::Document::empty();
     let from = document.install_patchbay(4).unwrap();

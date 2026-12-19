@@ -34,9 +34,10 @@ pub(super) enum Edit {
         before: Vec<(UnitId, bool)>,
         after: bool,
     },
-    Remove {
+    Units {
         units: Vec<UnitId>,
         removed: Option<Box<wirebay::document::project::RemovedModules>>,
+        added: bool,
     },
 }
 
@@ -61,6 +62,7 @@ pub(super) struct State {
     pub(super) split: split::Split,
     pub(super) wiring: wiring::Wiring,
     pub(super) context: Option<context::ContextMenu>,
+    pub(super) library: Option<library::Library>,
 }
 
 impl State {
@@ -120,6 +122,7 @@ impl State {
             split,
             wiring: wiring::Wiring::default(),
             context: None,
+            library: None,
         };
         state.viewport(width, height);
         state.load_cameras();

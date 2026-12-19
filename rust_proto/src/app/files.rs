@@ -98,6 +98,8 @@ impl State {
     }
 
     fn request_transition(&mut self, transition: Transition, size: (i32, i32)) {
+        self.library = None;
+        self.context = None;
         if self.modified() {
             self.files.pending = Some(transition);
             self.files.dialog = Some(Dialog::Leave);

@@ -75,6 +75,12 @@ pub const FILE_TAB: Rect = Rect {
     w: 51,
     h: 20,
 };
+pub const DEVICE_TAB: Rect = Rect {
+    x: 164,
+    y: 1,
+    w: 62,
+    h: 20,
+};
 
 pub fn viewport(w: i32, h: i32, sidebar: i32) -> Rect {
     Rect {
@@ -381,9 +387,10 @@ pub fn draw_ui(
     );
     p::screen_text(f, 5, 4, "WIREBAY", Face::Title, 105, pal.text);
     button(f, atlas, screen, FILE_TAB, "FILE", false, pal);
+    button(f, atlas, screen, DEVICE_TAB, "DEVICE", false, pal);
     p::screen_text(
         f,
-        173,
+        234,
         6,
         if bay.reference {
             "REFERENCE / NON-DOCUMENT"
@@ -399,7 +406,7 @@ pub fn draw_ui(
             "DOCUMENT / MODES EDIT"
         },
         Face::Body,
-        w - 186,
+        w - 244,
         pal.muted,
     );
     button(
