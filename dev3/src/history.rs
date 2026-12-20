@@ -1,13 +1,13 @@
-use crate::{interaction::Link, placement::Placement};
+use crate::{assembly::Patch, placement::Placement};
 use std::collections::VecDeque;
 
 pub enum Edit {
     Move(Placement),
-    Patch(Vec<Link>),
+    Patch(Patch),
 }
 
 impl Edit {
-    fn swap(&mut self, placement: &mut Placement, links: &mut Vec<Link>) {
+    fn swap(&mut self, placement: &mut Placement, links: &mut Patch) {
         match self {
             Self::Move(p) => std::mem::swap(p, placement),
             Self::Patch(l) => std::mem::swap(l, links),
@@ -30,7 +30,7 @@ impl History {
         self.past.push_back(before);
     }
 
-    pub fn step(&mut self, placement: &mut Placement, links: &mut Vec<Link>, redo: bool) -> bool {
+    pub fn step(&mut self, placement: &mut Placement, links: &mut Patch, redo: bool) -> bool {
         if redo {
             let Some(mut next) = self.future.pop() else {
                 return false;

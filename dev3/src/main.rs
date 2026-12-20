@@ -1,3 +1,4 @@
+mod assembly;
 mod bay;
 mod cable;
 mod camera;
@@ -7,6 +8,7 @@ mod cords;
 mod draw;
 mod equipment;
 mod events;
+mod fanout;
 mod geometry;
 mod history;
 mod interaction;
@@ -17,6 +19,8 @@ mod panel;
 mod placement;
 mod rack;
 mod split;
+mod tools;
+mod trace;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     events::run()

@@ -57,13 +57,18 @@ fn button(frame: &mut Bitmap, rect: Rect, active: bool) -> u32 {
     ink
 }
 
+pub struct Status {
+    pub hover: Option<Jack>,
+    pub hint: Option<String>,
+}
+
 pub fn draw(
     frame: &mut Bitmap,
     panes: &[Pane],
     active: usize,
     axis: Option<Axis>,
     bay: &Bay,
-    hover: Option<Jack>,
+    status: Status,
     edit: Option<(&Rename, usize)>,
 ) {
     let width = frame.width as i32;
@@ -148,7 +153,9 @@ pub fn draw(
                 rgb(0xe4eaf0),
             );
         }
-    } else if let Some(port) = hover {
+    } else if let Some(hint) = status.hint {
+        frame.text((x, 10), &hint, label, rgb(0xffce68));
+    } else if let Some(port) = status.hover {
         let detail = match port {
             Jack::Bay(_, row, n) => {
                 let point = &bay.rows[row as usize][n - 1];
@@ -184,8 +191,16 @@ pub fn draw(
             font,
             rgb(0xffce68),
         );
-    } else if !split {
-        frame.text((width - 155, 10), "SPLIT", label, rgb(0xb7c7da));
+    } else {
+        frame.text(
+            (x, 10),
+            "Ctrl+click  Ctrl+M bundle  Y TRS",
+            label,
+            rgb(0xb7c7da),
+        );
+        if !split {
+            frame.text((width - 155, 10), "SPLIT", label, rgb(0xb7c7da));
+        }
     }
     frame.set_clip(frame.bounds());
 }

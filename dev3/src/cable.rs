@@ -20,15 +20,16 @@ impl Cable {
 }
 
 // Jacket shadow, pigment and light. Independent of panel identities.
-const JACKETS: [[u32; 3]; 4] = [
+pub const JACKETS: [[u32; 3]; 4] = [
     [0x982e27, 0xf46548, 0xffb875],
     [0x13578b, 0x339ce5, 0x9fe5ff],
     [0x886320, 0xf5b632, 0xffed8b],
     [0x157666, 0x43cca0, 0xb7ffe0],
 ];
 
-type Coord = (f64, f64);
-const SAMPLES: usize = 65;
+pub type Coord = (f64, f64);
+pub const SAMPLES: usize = 65;
+pub type Path = [Coord; SAMPLES];
 
 // As in Wirebay's cord_world, compute the cubic and its slack before projection.
 // Drop alongside the lower panel before turning back up into its socket.
@@ -73,62 +74,43 @@ fn curve(layout: &Layout, a: Point, b: Point) -> [Coord; SAMPLES] {
     })
 }
 
-pub fn draw(
-    frame: &mut Bitmap,
-    camera: &Camera,
-    layout: &Layout,
-    a: Point,
-    b: Point,
-    color: usize,
-) {
-    let path = curve(layout, a, b).map(|p| camera.screen(p));
-    let scale = camera.scale();
-    stroke(frame, &path, scale, color);
-    for p in [path[0], path[SAMPLES - 1]] {
-        plug(frame, p, scale, color);
-    }
+pub fn internal(camera: &Camera, layout: &Layout, a: Point, b: Point) -> Path {
+    curve(layout, a, b).map(|p| camera.screen(p))
 }
 
 // Each half terminates at the same divider coordinate. Neither its shape nor
 // its thickness depends on the other camera, even if a plug leaves the view.
-pub fn span(
-    frame: &mut Bitmap,
-    start: Coord,
-    seam: Point,
-    scale: f64,
-    color: usize,
-    stacked: bool,
-) {
+pub fn span(start: Coord, seam: Point, stacked: bool) -> Path {
     let (x, y) = start;
     let (u, v) = (f64::from(seam.0), f64::from(seam.1));
     let slack = ((u - x).hypot(v - y) * 0.24).clamp(16., 92.);
-    let path: [Coord; SAMPLES] = std::array::from_fn(|i| {
+    std::array::from_fn(|i| {
         let t = i as f64 / (SAMPLES - 1) as f64;
         let s = 1. - t;
         let smooth = t * t * (3. - 2. * t);
         let dx = if stacked { smooth } else { t * t * (2. - t) };
         let dy = if stacked { t } else { smooth };
         (x + (u - x) * dx, y + (v - y) * dy + 4. * slack * t * s * s)
-    });
-    stroke(frame, &path, scale.clamp(0.75, 1.25), color);
-    plug(frame, start, scale, color);
+    })
 }
 
-pub fn crossing(frame: &mut Bitmap, (x, y): Point, color: usize, stacked: bool) {
+pub fn crossing((x, y): Point, stacked: bool) -> [Coord; 2] {
     let (x, y) = (f64::from(x), f64::from(y));
     let (dx, dy) = if stacked { (0., 4.) } else { (4., 0.) };
-    stroke(frame, &[(x - dx, y - dy), (x + dx, y + dy)], 0.9, color);
+    [(x - dx, y - dy), (x + dx, y + dy)]
 }
 
-fn stroke(frame: &mut Bitmap, path: &[Coord], scale: f64, color: usize) {
+pub fn stroke(frame: &mut Bitmap, path: &[Coord], scale: f64, color: usize, selected: bool) {
     let [shade, jacket, light] = JACKETS[color % JACKETS.len()];
+    let rim = if selected { 2. } else { 0. };
+    let radius = 4. * scale + rim;
     // Only the first segment needs a start cap: all subsequent ones already
     // have the previous end cap. Paint in cable order, including at crossings.
     for (i, pair) in path.windows(2).enumerate() {
         let [(x, y), (u, v)] = [pair[0], pair[1]];
         let (dx, dy) = (u - x, v - y);
         let length2 = (dx * dx + dy * dy).max(0.001);
-        let pad = 4. * scale + 1.;
+        let pad = radius + 1.;
         let bounds = Rect::new(
             (x.min(u) - pad).floor() as i32,
             (y.min(v) - pad).floor() as i32,
@@ -145,12 +127,15 @@ fn stroke(frame: &mut Bitmap, path: &[Coord], scale: f64, color: usize) {
                 }
                 let t = (along / length2).clamp(0., 1.);
                 let (nx, ny) = (rx - t * dx, ry - t * dy);
-                let r2 = (nx * nx + ny * ny) / (scale * scale);
-                if r2 > 16. {
+                let dist = nx * nx + ny * ny;
+                if dist > radius * radius {
                     continue;
                 }
+                let r2 = dist / (scale * scale);
                 let highlight = (nx + ny * 0.8) / scale;
-                let ink = if r2 > 10. {
+                let ink = if r2 > 16. {
+                    0xfff0a2
+                } else if r2 > 10. {
                     0x0b101a
                 } else if r2 > 6.5 || highlight > 1.6 {
                     shade
@@ -195,7 +180,7 @@ pub fn highlight(frame: &mut Bitmap, camera: &Camera, layout: &Layout, jack: Jac
     }
 }
 
-fn disc(frame: &mut Bitmap, (x, y): Coord, radius: f64, ink: u32) {
+pub fn disc(frame: &mut Bitmap, (x, y): Coord, radius: f64, ink: u32) {
     for py in (y - radius - 0.5).ceil() as i32..(y + radius - 0.5).ceil() as i32 {
         let dy = py as f64 + 0.5 - y;
         let half = (radius * radius - dy * dy).sqrt();

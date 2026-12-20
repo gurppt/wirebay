@@ -106,7 +106,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     pointer = Some(point);
                     if drag.is_none() && !canvas.dragging() {
                         match e.detail {
-                            1 if canvas.press(point) => dirty = true,
+                            1 if canvas
+                                .press_with(point, e.state.contains(KeyButMask::CONTROL)) =>
+                            {
+                                dirty = true
+                            }
                             1 | 2 => {
                                 if let Some(pane) = canvas.pane_at(point) {
                                     drag = Some((e.detail, pane, point));
@@ -148,6 +152,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         if e.state.contains(KeyButMask::CONTROL) {
                             if drag.is_none() && matches!(base, 0x7a | 0x79) {
                                 dirty |= canvas.history(shift || base == 0x79, pointer);
+                            } else if drag.is_none() && base == 0x6d {
+                                dirty |= canvas.command(if shift { 0x4d } else { 0x6d });
                             }
                         } else {
                             dirty |= canvas.key(if shift && upper != 0 { upper } else { base });

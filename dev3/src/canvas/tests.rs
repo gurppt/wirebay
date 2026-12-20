@@ -1,9 +1,16 @@
 use super::*;
 use crate::{
+    assembly::Patch,
     draw::Pixel,
     model::{Device::*, Port, Row, Side::*},
     split::Axis,
 };
+
+impl Canvas {
+    fn press(&mut self, point: Point) -> bool {
+        self.press_with(point, false)
+    }
+}
 
 fn screen(c: &Canvas, i: usize, p: Point) -> Point {
     c.panes[i]
@@ -46,7 +53,7 @@ fn rack_follows_grab_at_zoom_and_escape_restores_all_anchors() {
 fn transfer_is_one_edit_across_faces_and_preserves_wiring() {
     let mut c = Canvas::new(800, 600);
     let before = c.studio.placement.clone();
-    let links = c.wiring.links.clone();
+    let links = c.wiring.patch.links.clone();
     let drawmer = c.studio.rear.rect(Drawmer);
     c.press(screen(&c, 0, (drawmer.x + 45, drawmer.y + 12)));
     let target = c.studio.rear.rect(Behringer);
@@ -71,7 +78,7 @@ fn transfer_is_one_edit_across_faces_and_preserves_wiring() {
     assert!(c.history(true, None));
     c.press((220, 16));
     assert_eq!(c.studio.placement, after);
-    assert_eq!(c.wiring.links, links);
+    assert_eq!(c.wiring.patch.links, links);
     for link in links {
         for jack in [link.cable.a, link.cable.b] {
             c.point_at(Some(socket(&c, 0, jack)));
@@ -131,7 +138,7 @@ fn front_moves_rack_and_free_device_in_physical_coordinates() {
 fn cross_face_repatch_preserves_identity_and_cancels_without_an_edit() {
     let mut c = Canvas::new(800, 600);
     c.action(Action::Split(Axis::Columns));
-    let initial = c.wiring.links.clone();
+    let initial = c.wiring.patch.clone();
     let a = Jack::Unit(Behringer, Port::Out(3));
     let b = Jack::Unit(Behringer, Port::In(1));
     let other = Jack::Unit(Behringer, Port::In(2));
@@ -142,18 +149,18 @@ fn cross_face_repatch_preserves_identity_and_cancels_without_an_edit() {
     assert!(c.wiring.accepts(b));
     c.render();
     c.release(target);
-    let patched = c.wiring.links.clone();
-    let cable = patched.last().unwrap().cable;
+    let patched = c.wiring.patch.clone();
+    let cable = patched.links.last().unwrap().cable;
     assert!(cable.touches(a) && cable.touches(b));
     c.press(target);
     c.point_at(Some(socket(&c, 1, other)));
     assert!(c.key(0xff1b));
     c.press(target);
     c.release((400, 300));
-    assert_eq!(c.wiring.links, patched);
+    assert_eq!(c.wiring.patch, patched);
     c.press(target);
     c.release(socket(&c, 1, other));
-    let moved = c.wiring.links.last().unwrap().cable;
+    let moved = c.wiring.patch.links.last().unwrap().cable;
     assert_eq!((moved.id, moved.color), (cable.id, cable.color));
     assert!(moved.touches(other) && moved.touches(a));
     c.action(Action::Face(0, Front));
@@ -161,11 +168,165 @@ fn cross_face_repatch_preserves_identity_and_cancels_without_an_edit() {
     c.action(Action::Close);
     c.render();
     assert!(c.history(false, None));
-    assert_eq!(c.wiring.links, patched);
+    assert_eq!(c.wiring.patch, patched);
     assert!(c.history(false, None));
-    assert_eq!(c.wiring.links, initial);
+    assert_eq!(c.wiring.patch, initial);
     assert!(c.history(true, None));
-    assert_eq!(c.wiring.links, patched);
+    assert_eq!(c.wiring.patch, patched);
+}
+
+fn check_edit(c: &mut Canvas, before: &Patch) {
+    let after = c.wiring.patch.clone();
+    assert_ne!(&after, before);
+    assert!(c.history(false, None));
+    assert_eq!(&c.wiring.patch, before);
+    assert!(c.history(true, None));
+    assert_eq!(c.wiring.patch, after);
+}
+
+#[test]
+fn multipair_preview_is_temporary_and_dissociation_preserves_every_cord() {
+    let mut c = Canvas::new(800, 600);
+    let initial = c.wiring.patch.clone();
+    c.press((563, 405));
+    assert!(c.command(0x4d));
+    let loose = c.wiring.patch.clone();
+    assert!(loose.pairs.is_empty());
+    assert_eq!(loose.links, initial.links);
+    check_edit(&mut c, &initial);
+
+    for cancel in [true, false] {
+        for i in [3, 0, 2] {
+            c.press_with(socket(&c, 0, loose.links[i].cable.a), true);
+        }
+        assert!(c.command(0x6d));
+        c.key(0x2b);
+        c.key(0x63);
+        let preview = c.wiring.tools.preview.clone().unwrap();
+        assert_eq!(preview.lanes.len(), 8);
+        assert_eq!(preview.lane(3), Some(0));
+        assert_eq!(preview.lane(0), Some(1));
+        assert_eq!(preview.lane(2), Some(2));
+        assert_eq!(c.wiring.patch, loose);
+        if cancel {
+            c.key(0xff1b);
+            assert!(c.history(false, None));
+            assert_eq!(c.wiring.patch, initial);
+            assert!(c.history(true, None));
+        } else {
+            c.key(0xff0d);
+            assert_eq!(c.wiring.patch.pairs, [preview]);
+            assert_eq!(c.wiring.patch.links, initial.links);
+            check_edit(&mut c, &loose);
+        }
+    }
+}
+
+#[test]
+fn unplug_and_refill_keep_lane_number_and_identity() {
+    let mut c = Canvas::new(800, 600);
+    let initial = c.wiring.patch.clone();
+    let lane = initial.links[2].cable;
+    c.press((372, 551));
+    assert_eq!(c.wiring.tools.single(), Some(lane.id));
+    c.key(0xffff);
+    let reserved = c.wiring.patch.clone();
+    assert!(reserved.link(lane.id).is_none());
+    assert_eq!(reserved.pairs, initial.pairs);
+    check_edit(&mut c, &initial);
+
+    c.key(0xff09);
+    c.key(0x72);
+    assert_eq!(c.wiring.tools.refill, Some((initial.pairs[0].id, 2)));
+    let new = Jack::Bay(Rear, Row::Bottom, 4);
+    c.press(socket(&c, 0, new));
+    c.release(socket(&c, 0, initial.links[0].cable.b));
+    assert_eq!(c.wiring.patch, reserved);
+    c.press(socket(&c, 0, new));
+    c.release(socket(&c, 0, lane.b));
+    let filled = c.wiring.patch.link(lane.id).unwrap().cable;
+    assert_eq!((filled.a, filled.b), (new, lane.b));
+    assert_eq!(c.wiring.patch.pairs, initial.pairs);
+    check_edit(&mut c, &reserved);
+}
+
+#[test]
+fn distribution_requires_three_distinct_free_rear_jacks_and_deletes_as_one() {
+    let mut c = Canvas::new(800, 600);
+    c.action(Action::Split(Axis::Columns));
+    let initial = c.wiring.patch.clone();
+    let common = Jack::Unit(Behringer, Port::Out(3));
+    let [a, b] = [11, 12].map(|n| Jack::Bay(Rear, Row::Bottom, n));
+    c.key(0x79);
+    c.press(socket(&c, 0, common));
+    c.press(socket(&c, 0, common));
+    c.press(socket(&c, 1, Jack::Bay(Front, Row::Top, 11)));
+    c.press(socket(&c, 0, initial.ys[0].ends[1]));
+    c.press(socket(&c, 0, initial.links[0].cable.a));
+    c.press(socket(&c, 0, a));
+    assert_eq!(c.wiring.patch, initial);
+    c.key(0xff1b);
+    assert!(!c.history(false, None));
+
+    c.action(Action::Face(1, Rear));
+    c.key(0x79);
+    for (i, j) in [(0, common), (1, a), (1, b)] {
+        c.press(socket(&c, i, j));
+    }
+    let made = c.wiring.patch.clone();
+    let y = made.ys[1];
+    assert_eq!(y.ends, [common, a, b]);
+    assert_eq!(y.panels, [0, 1, 1]);
+    check_edit(&mut c, &initial);
+    c.press_with(socket(&c, 1, b), true);
+    c.key(0xffff);
+    assert_eq!(c.wiring.patch, initial);
+    check_edit(&mut c, &made);
+}
+
+fn bridge_assemblies(c: &mut Canvas) {
+    let lane = c.wiring.patch.links[0].cable;
+    let y = c.wiring.patch.ys[0];
+    let new = Jack::Bay(Rear, Row::Bottom, 9);
+    c.press(socket(c, 1, lane.a));
+    c.release(socket(c, 0, new));
+    assert_eq!(c.wiring.patch.occupied(new), Some(lane.id));
+    assert_eq!(c.wiring.patch.pairs[0].split_from, Some(0));
+    let out = Jack::Unit(Behringer, Port::Out(7));
+    c.press(socket(c, 0, y.ends[0]));
+    c.release(socket(c, 1, out));
+    assert_eq!(c.wiring.patch.occupied(out), Some(y.id));
+    assert_eq!(c.wiring.patch.ys[0].panels, [1, 0, 0]);
+    c.point_at(None);
+}
+
+#[test]
+fn repatch_from_one_rear_view_preserves_split_routing() {
+    let mut c = Canvas::new(1024, 600);
+    c.action(Action::Split(Axis::Columns));
+    c.action(Action::Face(1, Rear));
+    bridge_assemblies(&mut c);
+    c.action(Action::Face(1, Front));
+    for (n, single) in [(10, false), (11, true)] {
+        if single {
+            c.action(Action::Close);
+        }
+        for (origin, port) in [
+            (c.wiring.patch.links[0].cable.a, n),
+            (c.wiring.patch.ys[0].ends[1], n + 2),
+        ] {
+            let before = c.wiring.patch.clone();
+            let target = Jack::Bay(Rear, Row::Top, port);
+            let id = before.occupied(origin).unwrap();
+            c.press(socket(&c, 0, origin));
+            c.release(socket(&c, 0, target));
+            assert_eq!(c.wiring.patch.occupied(target), Some(id));
+            assert_eq!(c.wiring.patch.pairs, before.pairs);
+            assert_eq!(c.wiring.patch.ys[0].panels, [1, 0, 0]);
+            assert_eq!(c.wiring.patch.links[0].split_from, Some(0));
+            check_edit(&mut c, &before);
+        }
+    }
 }
 
 fn pixels(c: &mut Canvas, i: usize) -> Vec<Pixel> {
@@ -212,9 +373,10 @@ fn cables_and_clipping_keep_other_pane_pixel_identical() {
             c.press(socket(&c, 0, a));
             c.release(socket(&c, 1, b));
             c.point_at(None);
-            assert_eq!(c.wiring.links.len(), 4);
+            assert_eq!(c.wiring.patch.links.len(), 5);
             if side == Rear {
-                assert_eq!(c.wiring.links[3].split_from, Some(0));
+                assert_eq!(c.wiring.patch.links[4].split_from, Some(0));
+                bridge_assemblies(&mut c);
             }
             for i in [0, 1] {
                 let before = pixels(&mut c, 1 - i);

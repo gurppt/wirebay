@@ -10,6 +10,7 @@ use crate::{
     pane::Pane,
     split::Split,
 };
+mod wiring;
 
 pub struct Canvas {
     frame: Bitmap,
@@ -85,6 +86,11 @@ impl Canvas {
 
     fn action(&mut self, action: Action) {
         self.hover = None;
+        if self.wiring.tools.y.is_some()
+            && !matches!(action,Action::Split(_) if self.split.is_some())
+        {
+            self.wiring.tools = Default::default();
+        }
         match action {
             Action::Face(i, side) => {
                 self.active = i;
@@ -130,7 +136,7 @@ impl Canvas {
     }
 
     // Return false only for a press that should pan the viewport.
-    pub fn press(&mut self, point: Point) -> bool {
+    pub fn press_with(&mut self, point: Point, ctrl: bool) -> bool {
         self.rename = None;
         let view = self.viewport();
         if !view.contains(point) {
@@ -147,19 +153,16 @@ impl Canvas {
             return true;
         };
         self.active = i;
+        if self.wire_press(i, point, ctrl) {
+            return true;
+        }
         let pane = &self.panes[i];
         let layout = self.studio.layout(pane.side);
         let at = pane.camera.logical_pixel(point);
         let pick = layout.pick(&self.studio.placement, at);
         let local = layout.bay_local(at);
         let on_bay = pick == Some(Pick::Device(Device::Samson));
-        if let Some(jack) = layout.hit(&self.studio.placement, at) {
-            self.wiring
-                .start(jack, point, i, self.panes.get(1 - i).map(|p| p.side));
-            self.hover = Some((i, jack));
-        } else if on_bay
-            && let Some(section) = layout.sections.iter().find(|s| s.rect.contains(local))
-        {
+        if on_bay && let Some(section) = layout.sections.iter().find(|s| s.rect.contains(local)) {
             let device = section.device;
             self.rename = Some(Rename {
                 target: Name::Section(device),
@@ -210,12 +213,8 @@ impl Canvas {
                     .layout(pane.side)
                     .background(&self.studio.placement, at)
                     .then_some(pane.side);
-                let before = self.wiring.links.clone();
-                self.wiring
-                    .finish(self.hover.map(|(_, j)| j), i, background);
-                if before != self.wiring.links {
-                    self.history.record(Edit::Patch(before));
-                }
+                let jack = self.hover.map(|(_, j)| j);
+                self.edit_patch(|w| w.finish(jack, i, background));
             } else {
                 self.wiring.drag = None;
             }
@@ -228,10 +227,11 @@ impl Canvas {
             || self.rename.is_some()
             || !self
                 .history
-                .step(&mut self.studio.placement, &mut self.wiring.links, redo)
+                .step(&mut self.studio.placement, &mut self.wiring.patch, redo)
         {
             return false;
         }
+        self.wiring.tools = Default::default();
         self.arrange_studio();
         self.point_at(pointer);
         true
@@ -262,10 +262,12 @@ impl Canvas {
                 self.studio.arrange();
                 return true;
             }
-            return self.wiring.drag.take().is_some() || self.rename.take().is_some();
+            return self.wiring.drag.take().is_some()
+                || self.rename.take().is_some()
+                || self.wiring.command(sym);
         }
         let Some(mut edit) = self.rename.take() else {
-            return false;
+            return !matches!(sym, 0x6d | 0x4d) && self.command(sym);
         };
         if matches!(sym, 0xff0d | 0xff8d) && !edit.text.trim().is_empty() {
             match edit.target {
@@ -366,13 +368,14 @@ impl Canvas {
             split.draw(&mut self.frame, view);
         }
         Cords {
-            frame: &mut self.frame,
             studio: &self.studio,
             panes: &self.panes,
             split: self.split.as_ref(),
             view,
+            wiring: &self.wiring,
+            hover: self.hover,
         }
-        .draw(&self.wiring, self.hover);
+        .draw(&mut self.frame);
         self.frame.set_clip(self.frame.bounds());
         let edit = self
             .rename
@@ -384,7 +387,10 @@ impl Canvas {
             self.active,
             self.split.as_ref().map(|s| s.axis),
             &self.bay,
-            self.hover.map(|(_, j)| j),
+            chrome::Status {
+                hover: self.hover.map(|(_, j)| j),
+                hint: self.wiring.hint(),
+            },
             edit,
         );
         &self.frame
