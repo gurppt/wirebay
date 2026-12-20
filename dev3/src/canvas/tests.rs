@@ -328,6 +328,31 @@ fn unplug_and_refill_keep_lane_number_and_identity() {
 }
 
 #[test]
+fn modes_and_patch_share_safe_undo_order() {
+    use crate::model::Mode::*;
+    let mut c = Canvas::new(800, 600);
+    let pair = 15;
+    let index = pair - 1;
+    c.cycle_mode(index);
+    c.cycle_mode(index);
+    assert_eq!(c.wiring.bay.modes[index], Thru);
+    let top = Jack::Bay(Rear, Row::Top, pair);
+    c.press(socket(&c, 0, Jack::Unit(Behringer, Port::Out(1))));
+    c.release(socket(&c, 0, top));
+    c.cycle_mode(index);
+    assert_eq!(c.wiring.bay.modes[index], Thru);
+    assert!(c.wiring.tools.error.is_some());
+    assert!(c.history(false, None));
+    assert!(c.wiring.patch.occupied(top).is_none());
+    assert!(c.history(false, None));
+    assert_eq!(c.wiring.bay.modes[index], Half);
+    assert!(c.history(true, None));
+    assert!(c.history(true, None));
+    assert_eq!(c.wiring.bay.modes[index], Thru);
+    assert!(c.wiring.patch.occupied(top).is_some());
+}
+
+#[test]
 fn distribution_requires_three_distinct_free_rear_jacks_and_deletes_as_one() {
     let mut c = Canvas::new(800, 600);
     c.action(Action::Split(Axis::Columns));
@@ -515,10 +540,13 @@ fn tidy_merges_non_adjacent_rows_and_uses_effective_lane_colors() {
     p.pairs[0].trunk = Some(3);
     let groups = c.cords().relations(0);
     assert_eq!(groups.len(), 3);
-    assert_eq!(groups[0].hint(&c.bay), "x2  Samson - DL241 B1 Y1");
+    assert_eq!(groups[0].hint(&c.wiring.bay), "x2  Samson - DL241 B1 Y1");
     assert_eq!(groups[2].targets(), [Target::Assembly(5)]);
     c.wiring.patch.links.remove(1);
-    assert_eq!(c.cords().relations(0)[0].hint(&c.bay), "x1  Samson - DL241");
+    assert_eq!(
+        c.cords().relations(0)[0].hint(&c.wiring.bay),
+        "x1  Samson - DL241"
+    );
 }
 
 #[test]
@@ -534,7 +562,7 @@ fn tidy_keeps_one_pair_for_local_and_crossing_members_and_a_bay_loop() {
         let groups = c.cords().relations(i);
         assert_eq!(groups.len(), 4);
         assert_eq!(groups[0].targets(), [Target::Cord(0), Target::Cord(1)]);
-        assert_eq!(groups[1].hint(&c.bay), "x1  Samson - Samson");
+        assert_eq!(groups[1].hint(&c.wiring.bay), "x1  Samson - Samson");
         c.render();
     }
 }
@@ -551,7 +579,7 @@ fn tidy_selects_real_lanes_and_preserves_history_including_redo() {
     assert!(tidy != original);
     let badge = (32, 378);
     c.point_at(Some(badge));
-    assert_eq!(c.wiring.hint(&c.bay).as_deref(), Some("x2  Samson - DL241"));
+    assert_eq!(c.wiring.hint().as_deref(), Some("x2  Samson - DL241"));
     c.press(badge);
     assert_eq!(c.wiring.tools.selected, [Target::Lane(0), Target::Lane(1)]);
     c.action(Action::Tidy(0));

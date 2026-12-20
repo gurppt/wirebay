@@ -165,10 +165,6 @@ impl Jack {
         !matches!(self, Self::Unit(_, port) if port.input())
     }
 
-    pub fn sink(self) -> bool {
-        !matches!(self, Self::Unit(_, port) if !port.input())
-    }
-
     pub fn side(self) -> Side {
         match self {
             Self::Bay(side, ..) => side,

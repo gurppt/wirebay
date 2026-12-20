@@ -3,6 +3,19 @@ use crate::bend::{Pull, Segment};
 use crate::fanout::Grab;
 
 impl Canvas {
+    pub(super) fn cycle_mode(&mut self, index: usize) {
+        let mut modes = self.wiring.bay.modes;
+        let before = modes[index];
+        modes[index] = before.next();
+        if let Err(reason) = self.wiring.patch.check_splits(&modes, None, &[], false) {
+            self.wiring.tools.error = Some(reason);
+            return;
+        }
+        self.history.record(Edit::Mode(index, before));
+        self.wiring.bay.modes = modes;
+        self.update_bay();
+    }
+
     pub(super) fn edit_patch<T>(&mut self, edit: impl FnOnce(&mut Wiring) -> T) -> T {
         let before = self.wiring.patch.clone();
         let result = edit(&mut self.wiring);

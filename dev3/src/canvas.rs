@@ -5,7 +5,7 @@ use crate::{
     geometry::{Pick, Studio},
     history::{Edit, History},
     interaction::{Name, Rename, Wiring},
-    model::{Bay, Device, Jack, PAIRS, Side},
+    model::{Device, Jack, PAIRS, Side},
     movement::Movement,
     pane::Pane,
     split::Split,
@@ -14,7 +14,6 @@ mod wiring;
 
 pub struct Canvas {
     frame: Bitmap,
-    bay: Bay,
     studio: Studio,
     panes: Vec<Pane>,
     active: usize,
@@ -29,11 +28,10 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Self {
-        let bay = Bay::reference();
-        let studio = Studio::new(&bay);
+        let wiring = Wiring::reference();
+        let studio = Studio::new(&wiring.bay);
         let mut canvas = Self {
             frame: Bitmap::new(width, height),
-            bay,
             studio,
             panes: Vec::with_capacity(2),
             active: 0,
@@ -41,7 +39,7 @@ impl Canvas {
             names: ["Patch / Conversion".into(), "Dynamics".into()],
             movement: None,
             history: History::default(),
-            wiring: Wiring::reference(),
+            wiring,
             hover: None,
             rename: None,
         };
@@ -60,7 +58,7 @@ impl Canvas {
 
     fn add_pane(&mut self, view: Rect, side: Side) {
         let mut pane = Pane::new(view, side, self.studio.bounds(side));
-        pane.update_faces(self.studio.layout(side), &self.bay, &self.names);
+        pane.update_faces(self.studio.layout(side), &self.wiring.bay, &self.names);
         self.panes.push(pane);
     }
 
@@ -105,7 +103,7 @@ impl Canvas {
                 let pane = &mut self.panes[i];
                 if pane.side != side {
                     pane.side = side;
-                    pane.update_faces(self.studio.layout(side), &self.bay, &self.names);
+                    pane.update_faces(self.studio.layout(side), &self.wiring.bay, &self.names);
                 }
             }
             Action::Split(axis) => {
@@ -183,14 +181,12 @@ impl Canvas {
             let device = section.device;
             self.rename = Some(Rename {
                 target: Name::Section(device),
-                text: self.bay.names[device as usize].clone(),
+                text: self.wiring.bay.names[device as usize].clone(),
                 selected: true,
             });
         } else if on_bay && let Some(pair) = (1..=PAIRS).find(|&n| layout.switch(n).contains(local))
         {
-            let mode = &mut self.bay.modes[pair - 1];
-            *mode = mode.next();
-            self.update_bay();
+            self.cycle_mode(pair - 1);
         } else if let Some(pick) = pick {
             self.movement = Some(Movement::start(&self.studio, pick, layout.physical(at)));
         } else {
@@ -252,16 +248,21 @@ impl Canvas {
     }
 
     pub fn history(&mut self, redo: bool, pointer: Option<Point>) -> bool {
+        let modes = self.wiring.bay.modes;
         if self.dragging()
             || self.rename.is_some()
             || !self
                 .history
-                .step(&mut self.studio.placement, &mut self.wiring.patch, redo)
+                .step(&mut self.studio.placement, &mut self.wiring, redo)
         {
             return false;
         }
         self.wiring.tools = Default::default();
-        self.arrange_studio();
+        if modes != self.wiring.bay.modes {
+            self.update_bay();
+        } else {
+            self.arrange_studio();
+        }
         self.point_at(pointer);
         true
     }
@@ -269,7 +270,7 @@ impl Canvas {
     fn arrange_studio(&mut self) {
         self.studio.arrange();
         for pane in &mut self.panes {
-            pane.refresh_positions(self.studio.layout(pane.side), &self.bay);
+            pane.refresh_positions(self.studio.layout(pane.side), &self.wiring.bay);
         }
     }
 
@@ -301,7 +302,7 @@ impl Canvas {
         if matches!(sym, 0xff0d | 0xff8d) && !edit.text.trim().is_empty() {
             match edit.target {
                 Name::Section(device) => {
-                    self.bay.names[device as usize] = edit.text;
+                    self.wiring.bay.names[device as usize] = edit.text;
                     self.update_bay();
                 }
                 Name::Rack(i) => {
@@ -320,7 +321,7 @@ impl Canvas {
 
     fn update_bay(&mut self) {
         for pane in &mut self.panes {
-            pane.update_bay(self.studio.layout(pane.side), &self.bay);
+            pane.update_bay(self.studio.layout(pane.side), &self.wiring.bay);
         }
     }
 
@@ -384,7 +385,7 @@ impl Canvas {
             return false;
         }
         self.active = i;
-        pane.update_faces(self.studio.layout(pane.side), &self.bay, &self.names);
+        pane.update_faces(self.studio.layout(pane.side), &self.wiring.bay, &self.names);
         self.point_at(Some(point));
         true
     }
@@ -419,10 +420,10 @@ impl Canvas {
             &self.panes,
             self.active,
             self.split.as_ref().map(|s| s.axis),
-            &self.bay,
+            &self.wiring.bay,
             chrome::Status {
                 hover: self.hover.map(|(_, j)| j),
-                hint: self.wiring.hint(&self.bay),
+                hint: self.wiring.hint(),
             },
             edit,
         );

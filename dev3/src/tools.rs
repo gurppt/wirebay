@@ -5,7 +5,7 @@ use crate::{
     draw::Point,
     fanout::Grab,
     interaction::Wiring,
-    model::{Bay, Jack, Side},
+    model::{Jack, Side},
     tidy::Relation,
 };
 
@@ -54,7 +54,7 @@ pub struct Tools {
     pub preview: Option<Multipair>,
     pub y: Option<Vec<(usize, Jack)>>,
     pub refill: Option<(u64, usize)>,
-    error: Option<&'static str>,
+    pub error: Option<&'static str>,
 }
 
 impl Tools {
@@ -93,7 +93,7 @@ impl Wiring {
         }
     }
 
-    pub fn hint(&self, bay: &Bay) -> Option<String> {
+    pub fn hint(&self) -> Option<String> {
         let t = &self.tools;
         if let Some(error) = t.error {
             return Some(error.into());
@@ -103,7 +103,7 @@ impl Wiring {
         }
         if let Some(y) = &t.y {
             return Some(format!(
-                "Y TRS  {}  / Rear  Esc",
+                "Y split TRS  {}  / Rear  Esc",
                 ["Common", "Branch 1", "Branch 2"][y.len()]
             ));
         }
@@ -111,7 +111,7 @@ impl Wiring {
             return Some(format!("Lane {}: patch Rear  R next  Esc", i + 1));
         }
         if let Some((_, relation)) = &t.relation {
-            return Some(relation.hint(bay));
+            return Some(relation.hint(&self.bay));
         }
         if t.hot.is_some() || matches!(t.single(), Some(Target::Joint(..))) {
             return Some("Joint  Drag move  A auto".into());
@@ -141,7 +141,7 @@ impl Wiring {
                 return Some(format!("{what}  {action}"));
             }
             if self.patch.ys.iter().any(|y| y.id == id) {
-                return Some("Y TRS  C color A auto Del remove".into());
+                return Some("Y split TRS  C color A auto Del remove".into());
             }
         }
         if t.selected.len() > 1 && t.selected.iter().any(|s| !matches!(s, Target::Cord(_))) {
@@ -155,7 +155,8 @@ impl Wiring {
     }
 
     pub fn y_click(&mut self, pane: usize, jack: Jack) {
-        if !self.accepts(jack) {
+        self.tools.error = self.validate(jack).err();
+        if self.tools.error.is_some() {
             return;
         }
         let points = self.tools.y.as_mut().unwrap();
@@ -310,8 +311,7 @@ impl Wiring {
                 {
                     return false;
                 }
-                self.patch.unplug(id);
-                *t = Tools::default();
+                self.unplug_checked(id);
             }
             _ => return false,
         }

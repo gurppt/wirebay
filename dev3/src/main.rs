@@ -6,6 +6,7 @@ mod camera;
 mod canvas;
 mod chrome;
 mod cords;
+mod distribution;
 mod draw;
 mod equipment;
 mod events;

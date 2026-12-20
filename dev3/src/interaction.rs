@@ -2,7 +2,7 @@ use crate::{
     assembly::{Link, Patch},
     cable::{Cable, JACKETS},
     draw::Point,
-    model::{Device, Jack, Side},
+    model::{Bay, Device, Jack, Side},
     tools::{Target, Tools},
 };
 
@@ -19,6 +19,7 @@ pub struct Drag {
 }
 
 pub struct Wiring {
+    pub bay: Bay,
     pub patch: Patch,
     pub tools: Tools,
     pub drag: Option<Drag>,
@@ -28,6 +29,7 @@ pub struct Wiring {
 impl Wiring {
     pub fn reference() -> Self {
         Self {
+            bay: Bay::reference(),
             patch: Patch::reference(),
             tools: Tools::default(),
             drag: None,
@@ -82,42 +84,23 @@ impl Wiring {
     }
 
     pub fn accepts(&self, jack: Jack) -> bool {
-        if let Some(y) = &self.tools.y {
-            return self.free_rear(jack)
-                && !y.iter().any(|&(_, j)| j == jack)
-                && if y.is_empty() {
-                    jack.source()
-                } else {
-                    jack.sink()
-                };
-        }
-        let Some(drag) = self.drag else {
-            return self.tools.refill.is_none() || self.free_rear(jack);
-        };
-        if let Some(y) = self.patch.ys.iter().find(|y| y.id == drag.id) {
-            return self.free_rear(jack)
-                && if y.ends[0] == drag.origin {
-                    jack.source()
-                } else {
-                    jack.sink()
-                };
-        }
-        ((self.patch.bundle(drag.id).is_none() && self.tools.refill.is_none())
-            || jack.side() == Side::Rear)
-            && drag.fixed.compatible(jack)
-            && self.patch.occupied(jack).is_none_or(|id| id == drag.id)
+        self.validate(jack).is_ok()
     }
 
     // The original cord stays intact until a valid drop or explicit unplug.
     pub fn finish(&mut self, target: Option<Jack>, pane: usize, background: Option<Side>) {
-        let valid = target.is_none_or(|j| self.accepts(j));
+        let result = target.map(|j| self.validate(j));
         let Some(drag) = self.drag.take() else { return };
-        if !valid || target == Some(drag.origin) {
+        if target == Some(drag.origin) {
+            return;
+        }
+        if let Some(Err(reason)) = result {
+            self.tools.error = Some(reason);
             return;
         }
         if target.is_none() {
             if background == Some(drag.origin.side()) {
-                self.patch.unplug(drag.id);
+                self.unplug_checked(drag.id);
             }
             return;
         }
