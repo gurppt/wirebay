@@ -7,6 +7,7 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cable {
+    pub id: u64,
     pub a: Jack,
     pub b: Jack,
     pub color: usize,
@@ -82,6 +83,44 @@ pub fn draw(
 ) {
     let path = curve(layout, a, b).map(|p| camera.screen(p));
     let scale = camera.scale();
+    stroke(frame, &path, scale, color);
+    for p in [path[0], path[SAMPLES - 1]] {
+        plug(frame, p, scale, color);
+    }
+}
+
+// Each half terminates at the same divider coordinate. Neither its shape nor
+// its thickness depends on the other camera, even if a plug leaves the view.
+pub fn span(
+    frame: &mut Bitmap,
+    start: Coord,
+    seam: Point,
+    scale: f64,
+    color: usize,
+    stacked: bool,
+) {
+    let (x, y) = start;
+    let (u, v) = (f64::from(seam.0), f64::from(seam.1));
+    let slack = ((u - x).hypot(v - y) * 0.24).clamp(16., 92.);
+    let path: [Coord; SAMPLES] = std::array::from_fn(|i| {
+        let t = i as f64 / (SAMPLES - 1) as f64;
+        let s = 1. - t;
+        let smooth = t * t * (3. - 2. * t);
+        let dx = if stacked { smooth } else { t * t * (2. - t) };
+        let dy = if stacked { t } else { smooth };
+        (x + (u - x) * dx, y + (v - y) * dy + 4. * slack * t * s * s)
+    });
+    stroke(frame, &path, scale.clamp(0.75, 1.25), color);
+    plug(frame, start, scale, color);
+}
+
+pub fn crossing(frame: &mut Bitmap, (x, y): Point, color: usize, stacked: bool) {
+    let (x, y) = (f64::from(x), f64::from(y));
+    let (dx, dy) = if stacked { (0., 4.) } else { (4., 0.) };
+    stroke(frame, &[(x - dx, y - dy), (x + dx, y + dy)], 0.9, color);
+}
+
+fn stroke(frame: &mut Bitmap, path: &[Coord], scale: f64, color: usize) {
     let [shade, jacket, light] = JACKETS[color % JACKETS.len()];
     // Only the first segment needs a start cap: all subsequent ones already
     // have the previous end cap. Paint in cable order, including at crossings.
@@ -96,7 +135,7 @@ pub fn draw(
             (dx.abs() + pad * 2.).ceil() as i32 + 1,
             (dy.abs() + pad * 2.).ceil() as i32 + 1,
         )
-        .intersect(frame.bounds());
+        .intersect(frame.clip());
         for py in bounds.y..bounds.bottom() {
             for px in bounds.x..bounds.right() {
                 let (rx, ry) = (px as f64 + 0.5 - x, py as f64 + 0.5 - y);
@@ -124,16 +163,18 @@ pub fn draw(
             }
         }
     }
-    for p in [path[0], path[SAMPLES - 1]] {
-        for (r, ink) in [
-            (8., 0x090f1a),
-            (7., 0xc3cdd0),
-            (6., shade),
-            (5., jacket),
-            (2.5, light),
-        ] {
-            disc(frame, p, r * scale, ink);
-        }
+}
+
+pub fn plug(frame: &mut Bitmap, p: Coord, scale: f64, color: usize) {
+    let [shade, jacket, light] = JACKETS[color % JACKETS.len()];
+    for (r, ink) in [
+        (8., 0x090f1a),
+        (7., 0xc3cdd0),
+        (6., shade),
+        (5., jacket),
+        (2.5, light),
+    ] {
+        disc(frame, p, r * scale, ink);
     }
 }
 
@@ -147,7 +188,7 @@ pub fn highlight(frame: &mut Bitmap, camera: &Camera, layout: &Layout, jack: Jac
             let px = center.0 as i32 + dx;
             let py = center.1 as i32 + dy;
             let dist = (px as f64 + 0.5 - center.0).hypot(py as f64 + 0.5 - center.1);
-            if (10. * camera.scale()..r).contains(&dist) && frame.bounds().contains((px, py)) {
+            if (10. * camera.scale()..r).contains(&dist) && frame.clip().contains((px, py)) {
                 *frame.pixel(px, py) = rgb(ink);
             }
         }

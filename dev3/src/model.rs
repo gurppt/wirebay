@@ -7,6 +7,13 @@ pub enum Side {
 }
 
 impl Side {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Front => Self::Rear,
+            Self::Rear => Self::Front,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Front => "FRONT",
@@ -171,7 +178,6 @@ impl Jack {
 
     pub fn compatible(self, other: Self) -> bool {
         self != other
-            && self.side() == other.side()
             && !matches!((self, other), (Self::Unit(_, a), Self::Unit(_, b)) if a.input() == b.input())
     }
 }

@@ -87,7 +87,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     let mut canvas = Canvas::new(width.into(), height.into());
     let mut pointer: Option<Point> = None;
-    let mut drag: Option<(u8, Point)> = None;
+    let mut drag: Option<(u8, usize, Point)> = None;
     loop {
         let mut event = conn.wait_for_event()?;
         let mut dirty = false;
@@ -107,10 +107,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     if drag.is_none() && !canvas.dragging() {
                         match e.detail {
                             1 if canvas.press(point) => dirty = true,
-                            1 | 2 if canvas.viewport().contains(point) => {
-                                drag = Some((e.detail, point));
-                                dirty |= canvas.point_at(None);
-                                dirty |= e.detail == 1;
+                            1 | 2 => {
+                                if let Some(pane) = canvas.pane_at(point) {
+                                    drag = Some((e.detail, pane, point));
+                                    dirty |= canvas.point_at(None);
+                                    dirty |= e.detail == 1;
+                                }
                             }
                             4 | 5 => dirty |= canvas.zoom(point, e.detail == 4),
                             _ => {}
@@ -123,13 +125,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         pointer = Some(point);
                         canvas.release(point);
                         dirty = true;
-                    } else if let Some((button, last)) = drag
+                    } else if let Some((button, pane, last)) = drag
                         && button == e.detail
                     {
-                        dirty |= canvas.pan((point.0 - last.0, point.1 - last.1));
+                        dirty |= canvas.pan(pane, (point.0 - last.0, point.1 - last.1));
                         drag = None;
                         pointer = Some(point);
-                        dirty |= canvas.point_at(pointer);
+                        dirty |=
+                            canvas.point_at(pointer.filter(|&p| canvas.pane_at(p) == Some(pane)));
                     }
                 }
                 Event::KeyPress(e) => {
@@ -158,8 +161,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 Event::MotionNotify(e) => {
                     let point = (i32::from(e.event_x), i32::from(e.event_y));
                     pointer = Some(point);
-                    if let Some((_, last)) = &mut drag {
-                        dirty |= canvas.pan((point.0 - last.0, point.1 - last.1));
+                    if let Some((_, pane, last)) = &mut drag {
+                        dirty |= canvas.pan(*pane, (point.0 - last.0, point.1 - last.1));
                         *last = point;
                     } else {
                         dirty |= canvas.point_at(pointer);

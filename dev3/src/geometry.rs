@@ -100,7 +100,7 @@ impl Module {
             Side::Front => {
                 for i in 0..2 {
                     ports.push((Port::In(i + 1), socket(50 + i32::from(i) * 60, 62)));
-                    ports.push((Port::Phones(i + 1), socket(640 + i32::from(i) * 90, 62)));
+                    ports.push((Port::Phones(i + 1), socket(644 + i32::from(i) * 80, 62)));
                 }
             }
         }
@@ -121,17 +121,91 @@ fn socket(x: i32, y: i32) -> Rect {
     Rect::new(x - SOCKET / 2, y - SOCKET / 2, SOCKET, SOCKET)
 }
 
+// Placement stays in the original Rear coordinates. Both views use the
+// same fixed axis, even while resizing a rack or dragging a free device.
+pub struct Studio {
+    pub placement: Placement,
+    pub rear: Layout,
+    front: Layout,
+}
+
+impl Studio {
+    pub fn new(bay: &Bay) -> Self {
+        let mut studio = Self {
+            placement: Placement::reference(),
+            rear: Layout::new(bay, Side::Rear),
+            front: Layout::new(bay, Side::Front),
+        };
+        studio.placement.racks[1].origin.1 =
+            studio.rear.rack(&studio.placement, 0).bounds.bottom() + 8;
+        studio.arrange();
+        studio
+    }
+
+    pub fn layout(&self, side: Side) -> &Layout {
+        match side {
+            Side::Rear => &self.rear,
+            Side::Front => &self.front,
+        }
+    }
+
+    pub fn bounds(&self, side: Side) -> Rect {
+        let layout = self.layout(side);
+        let mut area = layout.rack(&self.placement, 0).bounds;
+        for &layer in &self.placement.layers {
+            let rect = match layer {
+                Layer::Rack(i) => layout.rack(&self.placement, i).bounds,
+                Layer::Free(d, _) => layout.rect(d),
+            };
+            let x = area.x.min(rect.x);
+            let y = area.y.min(rect.y);
+            area = Rect::new(
+                x,
+                y,
+                area.right().max(rect.right()) - x,
+                area.bottom().max(rect.bottom()) - y,
+            );
+        }
+        area.h += 12; // Include the loop below the last pair of sockets.
+        area
+    }
+
+    pub fn position(&mut self, device: Device, at: Point) {
+        self.rear.position(device, at);
+        self.front.position(device, at);
+    }
+
+    pub fn arrange(&mut self) {
+        for &layer in &self.placement.layers {
+            match layer {
+                Layer::Free(d, at) => {
+                    self.rear.position(d, at);
+                    self.front.position(d, at);
+                }
+                Layer::Rack(r) => {
+                    let rack = &self.placement.racks[r];
+                    for (d, slot) in RackGeometry::slots(rack, &self.rear) {
+                        self.front.position(d, (slot.x, slot.y));
+                    }
+                    for (d, slot) in RackGeometry::slots(rack, &self.front) {
+                        self.rear.position(d, (slot.x, slot.y));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub struct Layout {
     pub side: Side,
     pub bay: Rect,
     pub sections: Vec<Section>,
     pub modules: [Module; 3],
     pub pitch: i32,
-    pub placement: Placement,
 }
 
 impl Layout {
-    pub fn new(bay: &Bay, side: Side) -> Self {
+    fn new(bay: &Bay, side: Side) -> Self {
         let pitch = bay
             .rows
             .iter()
@@ -145,7 +219,6 @@ impl Layout {
             side,
             bay: bounds,
             pitch,
-            placement: Placement::reference(),
             sections: Vec::new(),
             modules: [
                 Module::new(Device::Alesis, "Alesis 3630", side),
@@ -165,13 +238,26 @@ impl Layout {
                 start = end;
             }
         }
-        layout.placement.racks[1].origin.1 = layout.rack(0).bounds.bottom() + 8;
-        layout.arrange();
         layout
     }
 
-    pub fn rack(&self, index: usize) -> RackGeometry {
-        RackGeometry::measure(&self.placement.racks[index], self)
+    pub fn reflect(&self, mut rect: Rect) -> Rect {
+        if self.side == Side::Front {
+            rect.x = self.bay.w + EDGE * 2 - rect.right();
+        }
+        rect
+    }
+
+    pub fn physical(&self, (x, y): Point) -> Point {
+        (self.reflect(Rect::new(x, y, 1, 1)).x, y)
+    }
+
+    pub fn rack(&self, placement: &Placement, index: usize) -> RackGeometry {
+        let rack = RackGeometry::measure(&placement.racks[index], self);
+        RackGeometry {
+            bounds: self.reflect(rack.bounds),
+            title: self.reflect(rack.title),
+        }
     }
 
     pub fn rect(&self, device: Device) -> Rect {
@@ -186,7 +272,8 @@ impl Layout {
         }
     }
 
-    pub fn position(&mut self, device: Device, (x, y): Point) {
+    fn position(&mut self, device: Device, (x, y): Point) {
+        let x = self.reflect(Rect::new(x, y, self.rect(device).w, 1)).x;
         let rect = if device == Device::Samson {
             &mut self.bay
         } else {
@@ -201,35 +288,17 @@ impl Layout {
         rect.y = y;
     }
 
-    pub fn arrange(&mut self) {
-        for i in 0..self.placement.layers.len() {
-            match self.placement.layers[i] {
-                Layer::Free(d, at) => self.position(d, at),
-                Layer::Rack(r) => {
-                    let rack = &self.placement.racks[r];
-                    let mut slots = [None; 4];
-                    for (dst, slot) in slots.iter_mut().zip(RackGeometry::slots(rack, self)) {
-                        *dst = Some(slot);
-                    }
-                    for (d, slot) in slots.into_iter().flatten() {
-                        self.position(d, (slot.x, slot.y));
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn pick(&self, point: Point) -> Option<Pick> {
-        for &layer in self.placement.layers.iter().rev() {
+    pub fn pick(&self, placement: &Placement, point: Point) -> Option<Pick> {
+        for &layer in placement.layers.iter().rev() {
             match layer {
                 Layer::Free(d, _) if self.rect(d).contains(point) => return Some(Pick::Device(d)),
                 Layer::Rack(i) => {
-                    let rack = self.rack(i);
+                    let rack = self.rack(placement, i);
                     if rack.title.contains(point) {
                         return Some(Pick::Rack(i));
                     }
                     if rack.bounds.contains(point) {
-                        return self.placement.racks[i]
+                        return placement.racks[i]
                             .devices
                             .iter()
                             .copied()
@@ -298,8 +367,8 @@ impl Layout {
         }))
     }
 
-    pub fn hit(&self, point: Point) -> Option<Jack> {
-        let Pick::Device(device) = self.pick(point)? else {
+    pub fn hit(&self, placement: &Placement, point: Point) -> Option<Jack> {
+        let Pick::Device(device) = self.pick(placement, point)? else {
             return None;
         };
         self.jacks()
@@ -323,9 +392,9 @@ impl Layout {
         self.jacks().find(|(id, _)| *id == jack).unwrap().1.center()
     }
 
-    pub fn background(&self, point: Point) -> bool {
-        self.pick(point).is_none()
-            && !(0..self.placement.racks.len()).any(|i| self.rack(i).bounds.contains(point))
+    pub fn background(&self, placement: &Placement, point: Point) -> bool {
+        self.pick(placement, point).is_none()
+            && !(0..placement.racks.len()).any(|i| self.rack(placement, i).bounds.contains(point))
     }
 }
 
@@ -336,18 +405,23 @@ mod tests {
     #[test]
     fn faces_mirror_pairs_and_expose_only_their_physical_ports() {
         let bay = Bay::reference();
-        let rear = Layout::new(&bay, Side::Rear);
-        let front = Layout::new(&bay, Side::Front);
+        let studio = Studio::new(&bay);
+        let rear = &studio.rear;
+        let front = studio.layout(Side::Front);
+        let placement = &studio.placement;
         assert_eq!(front.jacks().count(), 52);
         assert_eq!(rear.jacks().count(), 72);
         let top = front.anchor(Jack::Bay(Side::Front, Row::Top, 1));
         let bottom = rear.anchor(Jack::Bay(Side::Rear, Row::Bottom, 1));
-        assert_eq!(rear.hit(top).unwrap().id(), "rear-top-24");
-        assert_eq!(front.hit(bottom).unwrap().id(), "front-bottom-24");
-        for layout in [&front, &rear] {
+        assert_eq!(rear.hit(placement, top).unwrap().id(), "rear-top-24");
+        assert_eq!(
+            front.hit(placement, bottom).unwrap().id(),
+            "front-bottom-24"
+        );
+        for layout in [front, rear] {
             for (id, rect) in layout.jacks() {
                 assert_eq!(id.side(), layout.side);
-                assert_eq!(layout.hit(rect.center()), Some(id));
+                assert_eq!(layout.hit(placement, rect.center()), Some(id));
                 if layout.side == Side::Front
                     && let Jack::Unit(d, _) = id
                 {
@@ -360,9 +434,10 @@ mod tests {
     #[test]
     fn independent_strips_fit_at_native_resolution() {
         let bay = Bay::reference();
+        let studio = Studio::new(&bay);
         for side in [Side::Front, Side::Rear] {
-            let layout = Layout::new(&bay, side);
-            assert!(layout.rack(0).bounds.w <= 800);
+            let layout = studio.layout(side);
+            assert!(layout.rack(&studio.placement, 0).bounds.w <= 800);
             assert_eq!(layout.sections.len(), 4 + 5);
             for section in &layout.sections {
                 assert!(

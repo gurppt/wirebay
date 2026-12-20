@@ -1,17 +1,28 @@
-use crate::placement::Placement;
+use crate::{interaction::Link, placement::Placement};
 use std::collections::VecDeque;
+
+pub enum Edit {
+    Move(Placement),
+    Patch(Vec<Link>),
+}
+
+impl Edit {
+    fn swap(&mut self, placement: &mut Placement, links: &mut Vec<Link>) {
+        match self {
+            Self::Move(p) => std::mem::swap(p, placement),
+            Self::Patch(l) => std::mem::swap(l, links),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct History {
-    past: VecDeque<Placement>,
-    future: Vec<Placement>,
+    past: VecDeque<Edit>,
+    future: Vec<Edit>,
 }
 
 impl History {
-    pub fn record(&mut self, before: Placement, after: &Placement) {
-        if before == *after {
-            return;
-        }
+    pub fn record(&mut self, before: Edit) {
         self.future.clear();
         if self.past.len() == 64 {
             self.past.pop_front();
@@ -19,17 +30,19 @@ impl History {
         self.past.push_back(before);
     }
 
-    pub fn step(&mut self, current: &mut Placement, redo: bool) -> bool {
+    pub fn step(&mut self, placement: &mut Placement, links: &mut Vec<Link>, redo: bool) -> bool {
         if redo {
-            let Some(next) = self.future.pop() else {
+            let Some(mut next) = self.future.pop() else {
                 return false;
             };
-            self.past.push_back(std::mem::replace(current, next));
+            next.swap(placement, links);
+            self.past.push_back(next);
         } else {
-            let Some(previous) = self.past.pop_back() else {
+            let Some(mut previous) = self.past.pop_back() else {
                 return false;
             };
-            self.future.push(std::mem::replace(current, previous));
+            previous.swap(placement, links);
+            self.future.push(previous);
         }
         true
     }

@@ -13,23 +13,15 @@ pub fn draw(module: &Module, side: Side) -> Bitmap {
     } else {
         panel::channel_pair(&mut face, side);
         if side == Side::Front {
-            // Screen-printed channel controls, not simulation parameters.
-            let controls = if module.device == Device::Drawmer {
-                ["GATE", "COMP", "PEAK"]
-            } else {
-                ["THR", "RATIO", "GAIN"]
-            };
-            for channel in 0..2 {
-                for (i, label) in controls.iter().enumerate() {
-                    let x = 39 + channel * (bounds.w / 2 - 15) + i as i32 * 40;
-                    face.text(
-                        (x - Font::Point.width(label) / 2, 36),
-                        label,
-                        Font::Point,
-                        rgb(0xfff2d9),
-                    );
-                    knob(&mut face, x, 60, (i as i32 + channel) % 3 - 1);
-                }
+            for (x, label) in [(22, "CHANNEL 1"), (bounds.w / 2 + 11, "CHANNEL 2")] {
+                let width = bounds.w / 2 - 33;
+                face.text(
+                    (x + (width - Font::Label.width(label)) / 2, 33),
+                    label,
+                    Font::Label,
+                    rgb(0xfff2d9),
+                );
+                meter(&mut face, x, 53, width, 10);
             }
         }
     }
@@ -62,49 +54,35 @@ fn interface(face: &mut Bitmap, side: Side) {
         face.text((468, 10), "MIC / LINE", Font::Label, rgb(0xf2e5cf));
     } else {
         inset(20, 120);
-        inset(569, 195);
-        for i in 0..8 {
-            let x = 170 + 40 * i;
-            face.text(
-                (x - 4, 32),
-                &(i + 1).to_string(),
-                Font::Label,
-                rgb(0xfff2d9),
-            );
-            knob(face, x, 62, i % 3 - 1);
-        }
-        for (x, label) in [(500, "MIX"), (544, "MAIN")] {
-            face.text(
-                (x - Font::Label.width(label) / 2, 32),
-                label,
-                Font::Label,
-                rgb(0xfff2d9),
-            );
-            knob(face, x, 62, 0);
-        }
-        for x in [600, 690] {
-            knob(face, x, 62, -1);
+        inset(604, 160);
+        inset(160, 424);
+        face.text((177, 47), "MAIN OUT", Font::Label, rgb(0xfff2d9));
+        for (y, label) in [(36, "L"), (57, "R")] {
+            face.text((262, y), label, Font::Label, rgb(0xd1dde0));
+            meter(face, 278, y, 288, 24);
         }
     }
 }
 
-fn knob(face: &mut Bitmap, x: i32, y: i32, tilt: i32) {
-    for dy in -10..=10 {
-        for dx in -10..=10 {
-            let color = match dx * dx + dy * dy {
-                0..=49 => 0x283345,
-                50..=74 if dy < 0 => 0xc4cddd,
-                50..=74 => 0x687d93,
-                75..=100 => 0x101927,
-                _ => continue,
-            };
-            *face.pixel(x + dx, y + dy) = rgb(color);
-        }
-    }
-    for i in 2..8 {
+// Printed scales, independent of any audio state.
+fn meter(face: &mut Bitmap, x: i32, y: i32, w: i32, count: i32) {
+    face.bevel(
+        Rect::new(x, y, w, 17),
+        rgb(0x11192c),
+        rgb(0x142034),
+        rgb(0x8294aa),
+    );
+    for i in 0..count {
+        let ink = match i * 10 / count {
+            0..=5 => 0x73ebc9,
+            6..=8 => 0xffc763,
+            _ => 0xfa8174,
+        };
+        let left = i * (w - 8) / count;
+        let right = (i + 1) * (w - 8) / count;
         face.fill(
-            Rect::new(x + tilt * (i / 2) - 1, y - i, 2, 1),
-            rgb(0xffdb94),
+            Rect::new(x + 5 + left, y + 5, right - left - 2, 7),
+            rgb(ink),
         );
     }
 }

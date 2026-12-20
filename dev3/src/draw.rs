@@ -54,6 +54,7 @@ pub struct Bitmap {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<Pixel>,
+    clip: Rect,
 }
 
 impl Bitmap {
@@ -62,6 +63,7 @@ impl Bitmap {
             width,
             height,
             pixels: vec![[0; 4]; width * height],
+            clip: Rect::new(0, 0, width as i32, height as i32),
         }
     }
 
@@ -69,12 +71,20 @@ impl Bitmap {
         Rect::new(0, 0, self.width as i32, self.height as i32)
     }
 
+    pub fn clip(&self) -> Rect {
+        self.clip
+    }
+
+    pub fn set_clip(&mut self, area: Rect) {
+        self.clip = area.intersect(self.bounds());
+    }
+
     pub fn pixel(&mut self, x: i32, y: i32) -> &mut Pixel {
         &mut self.pixels[y as usize * self.width + x as usize]
     }
 
     pub fn blit(&mut self, source: &Bitmap, origin: Point) {
-        let area = source.bounds().translated(origin).intersect(self.bounds());
+        let area = source.bounds().translated(origin).intersect(self.clip);
         if area.w == 0 {
             return;
         }
@@ -87,7 +97,7 @@ impl Bitmap {
     }
 
     pub fn fill(&mut self, rect: Rect, color: Pixel) {
-        let rect = rect.intersect(self.bounds());
+        let rect = rect.intersect(self.clip);
         if rect.w == 0 {
             return;
         }

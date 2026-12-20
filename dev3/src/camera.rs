@@ -19,6 +19,29 @@ impl Camera {
         ZOOM[self.step]
     }
 
+    pub fn fit(view: Rect, bounds: Rect) -> Self {
+        let step = ZOOM
+            .iter()
+            .rposition(|&z| {
+                bounds.w * i32::from(z) <= (view.w + 2) * 100
+                    && bounds.h * i32::from(z) <= (view.h + 2) * 100
+            })
+            .unwrap_or(0)
+            .min(4);
+        let mut camera = Self {
+            step,
+            ..Self::new()
+        };
+        let scale = camera.scale();
+        let center = view.center();
+        let (x, y) = bounds.center();
+        camera.pan((
+            center.0 - (x as f64 * scale).round() as i32,
+            center.1 - (y as f64 * scale).round() as i32,
+        ));
+        camera
+    }
+
     pub fn scale(&self) -> f64 {
         f64::from(self.percent()) / 100.0
     }

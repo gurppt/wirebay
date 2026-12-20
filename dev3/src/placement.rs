@@ -12,7 +12,7 @@ pub enum Layer {
     Free(Device, Point),
 }
 
-// Only placement is transactional. Titles, sockets and cords keep their identities.
+// Physical positions are independent of titles, sockets and cords.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placement {
     pub racks: [Rack; 2],

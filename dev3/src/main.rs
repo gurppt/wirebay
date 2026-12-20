@@ -2,6 +2,8 @@ mod bay;
 mod cable;
 mod camera;
 mod canvas;
+mod chrome;
+mod cords;
 mod draw;
 mod equipment;
 mod events;
@@ -10,9 +12,11 @@ mod history;
 mod interaction;
 mod model;
 mod movement;
+mod pane;
 mod panel;
 mod placement;
 mod rack;
+mod split;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     events::run()
