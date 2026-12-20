@@ -609,6 +609,88 @@ fn tidy_selects_real_lanes_and_preserves_history_including_redo() {
 }
 
 #[test]
+fn rear_exceptions_keep_bends_reservations_and_shared_joints() {
+    let mut c = Canvas::new(800, 600);
+    c.press((563, 409));
+    c.release((620, 422));
+    c.key(0xff1b);
+    let input = c.wiring.patch.links[1].cable.b;
+    c.press_with(socket(&c, 0, input), true);
+    c.key(0xffff);
+    c.press(socket(&c, 0, c.wiring.patch.ys[0].ends[2]));
+    c.release(socket(&c, 0, input));
+    c.point_at(None);
+    let patch = c.wiring.patch.clone();
+    assert_eq!(patch.ys[0].ends[2], input);
+    assert_eq!(patch.bends.len(), 1);
+    assert_eq!(patch.pairs[0].lanes.len(), 4);
+    let physical = pixels(&mut c, 0);
+    // Unplugging a lane moves the mean, so sample the reshaped trunk
+    // after that edit, before filtering the remaining lanes.
+    let trunk = (580..690)
+        .map(|x| (x, 422))
+        .find(|&p| {
+            c.cords()
+                .hit(p)
+                .is_some_and(|h| h.target == Target::Assembly(4))
+        })
+        .unwrap();
+    c.action(Action::Tidy(0));
+    let drawmer = (150, 423);
+    let alesis = (200, 515);
+    assert!(c.local_view(drawmer, false));
+    let groups = c.cords().relations(0);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].targets(), [Target::Lane(2), Target::Lane(3)]);
+    assert_eq!(
+        groups[1].hint(&c.wiring.bay),
+        "x1  UMC1820 - Samson  Y whole"
+    );
+    assert_eq!(c.cords().hit(trunk).unwrap().target, Target::Assembly(4));
+    assert!(c.local_view(alesis, false));
+    assert_eq!(c.cords().relations(0).len(), 1);
+    let mixed = pixels(&mut c, 0);
+    c.action(Action::Face(0, Front));
+    assert!(!c.panes[0].has_groups());
+    assert!(chrome::hit(800, &c.panes, (323, 18)).is_none());
+    assert!(!c.local_view(drawmer, false));
+    assert!(c.cords().relations(0).is_empty());
+    c.action(Action::Face(0, Rear));
+    assert!(mixed == pixels(&mut c, 0));
+    assert!(c.local_view((323, 18), false));
+    assert_eq!(c.cords().relations(0).len(), 4);
+    c.action(Action::Tidy(0));
+    assert!(physical == pixels(&mut c, 0));
+    assert_eq!(c.wiring.patch, patch);
+    assert!(c.history(false, None));
+    assert_eq!(c.wiring.patch.occupied(input), None);
+}
+
+#[test]
+fn detail_beats_opposite_fold_only_in_its_own_pane() {
+    let mut c = Canvas::new(1024, 600);
+    c.action(Action::Split(Axis::Columns));
+    c.action(Action::Face(1, Rear));
+    bridge_assemblies(&mut c);
+    c.action(Action::Tidy(1));
+    let other = pixels(&mut c, 1);
+    let bay = screen(&c, 0, c.studio.rear.bay.center());
+    let drawmer = screen(&c, 0, c.studio.rear.rect(Drawmer).center());
+    assert!(c.local_view(bay, false));
+    assert_eq!(c.cords().relations(0).len(), 3);
+    assert!(c.local_view(drawmer, true));
+    let groups = c.cords().relations(0);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].targets(), [Target::Lane(2), Target::Lane(3)]);
+    assert!(other == pixels(&mut c, 1));
+    assert!(c.local_view(drawmer, false));
+    assert_eq!(c.cords().relations(0).len(), 3);
+    assert!(c.local_view((223, 18), false));
+    assert!(c.cords().relations(0).is_empty());
+    assert!(other == pixels(&mut c, 1));
+}
+
+#[test]
 fn cables_and_clipping_keep_other_pane_pixel_identical() {
     for axis in [Axis::Columns, Axis::Rows] {
         for side in [Front, Rear] {

@@ -118,6 +118,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                                     dirty |= e.detail == 1;
                                 }
                             }
+                            3 => {
+                                dirty |=
+                                    canvas.local_view(point, e.state.contains(KeyButMask::SHIFT))
+                            }
                             4 | 5 => dirty |= canvas.zoom(point, e.detail == 4),
                             _ => {}
                         }

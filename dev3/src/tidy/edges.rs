@@ -78,9 +78,7 @@ impl Borders {
         let (u, v) = other.center();
         let dx = if u < x - 12 {
             -1
-        } else if u > x + 12 {
-            1
-        } else if x < other.x {
+        } else if u > x + 12 || x < other.x {
             1
         } else {
             -1

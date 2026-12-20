@@ -87,8 +87,11 @@ impl Canvas {
         self.wiring.tools.hot = None;
         self.wiring.tools.relation = None;
         if let Action::Tidy(i) = action {
-            self.active = i;
-            self.panes[i].tidy ^= true;
+            if self.panes[i].side == Side::Rear {
+                self.active = i;
+                let rear = &mut self.panes[i].rear;
+                rear.reset(!rear.tidy);
+            }
             return;
         }
         if self.wiring.tools.y.is_some()
@@ -114,10 +117,10 @@ impl Canvas {
                     let split = Split::new(axis);
                     let [a, _, b] = split.areas(self.viewport());
                     let side = self.panes[0].side;
-                    let tidy = self.panes[0].tidy;
+                    let rear = std::mem::take(&mut self.panes[0].rear);
                     self.panes.clear();
                     self.add_pane(a, side);
-                    self.panes[0].tidy = tidy;
+                    self.panes[0].rear = rear;
                     self.add_pane(b, side.opposite());
                     self.split = Some(split);
                 }
@@ -155,7 +158,7 @@ impl Canvas {
         self.rename = None;
         let view = self.viewport();
         if !view.contains(point) {
-            if let Some(action) = chrome::hit(view.w, self.panes.len(), point) {
+            if let Some(action) = chrome::hit(view.w, &self.panes, point) {
                 self.action(action);
             }
             return true;

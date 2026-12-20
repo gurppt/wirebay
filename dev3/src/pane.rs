@@ -4,7 +4,7 @@ use crate::{
     draw::{Bitmap, Point, Rect, rgb},
     equipment,
     geometry::{Layout, Pick, Studio},
-    model::{Bay, Device, Side},
+    model::{Bay, Device, Jack, Side},
     movement::Movement,
     placement::Layer,
     rack,
@@ -16,11 +16,55 @@ struct Face {
     image: Bitmap,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Override {
+    Detail,
+    Group,
+}
+
+#[derive(Default)]
+pub struct RearView {
+    pub tidy: bool,
+    exceptions: Vec<(Device, Override)>,
+}
+
+impl RearView {
+    fn exception(&self, device: Device) -> Option<Override> {
+        self.exceptions.iter().find(|e| e.0 == device).map(|e| e.1)
+    }
+
+    pub fn toggle(&mut self, device: Device, detail: bool) {
+        let mode = if detail || self.tidy {
+            Override::Detail
+        } else {
+            Override::Group
+        };
+        if let Some(n) = self.exceptions.iter().position(|e| e.0 == device) {
+            if detail && self.exceptions[n].1 != mode {
+                self.exceptions[n].1 = mode;
+                return;
+            }
+            self.exceptions.swap_remove(n);
+        } else {
+            self.exceptions.push((device, mode));
+        }
+    }
+
+    pub fn reset(&mut self, tidy: bool) {
+        self.tidy = tidy;
+        self.exceptions.clear();
+    }
+
+    pub fn mixed(&self) -> bool {
+        !self.exceptions.is_empty()
+    }
+}
+
 pub struct Pane {
     pub view: Rect,
     pub camera: Camera,
     pub side: Side,
-    pub tidy: bool,
+    pub rear: RearView,
     pub routes: std::cell::RefCell<Option<crate::tidy::Projection>>,
     faces: Vec<Face>,
     titles: [Bitmap; 2],
@@ -31,12 +75,25 @@ impl Pane {
         Self {
             view,
             side,
-            tidy: false,
+            rear: RearView::default(),
             routes: Default::default(),
             camera: Camera::fit(view, bounds),
             faces: Vec::new(),
             titles: std::array::from_fn(|_| Bitmap::new(0, 0)),
         }
+    }
+
+    pub fn has_groups(&self) -> bool {
+        self.side == Side::Rear && (self.rear.tidy || self.rear.mixed())
+    }
+
+    pub fn physical(&self, ends: [Jack; 2]) -> bool {
+        if self.side == Side::Front || !self.rear.mixed() {
+            return self.side == Side::Front || !self.rear.tidy;
+        }
+        let modes = ends.map(|j| self.rear.exception(j.device()));
+        modes.contains(&Some(Override::Detail))
+            || (!self.rear.tidy && !modes.contains(&Some(Override::Group)))
     }
 
     pub fn resize(&mut self, view: Rect) {
@@ -116,6 +173,17 @@ impl Pane {
             let origin = self.camera.project(layout.rect(device));
             let face = self.faces.iter().find(|f| f.device == device).unwrap();
             frame.blit(&face.image, (origin.x, origin.y));
+            if self.side == Side::Rear
+                && let Some(mode) = self.rear.exception(device)
+            {
+                let color = rgb(if mode == Override::Detail {
+                    0xffce68
+                } else {
+                    0x4bd8c3
+                });
+                frame.fill(Rect::new(origin.x + 2, origin.y + 2, 14, 3), color);
+                frame.fill(Rect::new(origin.x + 2, origin.y + 2, 3, 10), color);
+            }
         };
         for &layer in &studio.placement.layers {
             match layer {

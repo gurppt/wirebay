@@ -3,6 +3,30 @@ use crate::bend::{Pull, Segment};
 use crate::fanout::Grab;
 
 impl Canvas {
+    pub fn local_view(&mut self, point: Point, detail: bool) -> bool {
+        if self.rename.is_some() || self.dragging() {
+            return false;
+        }
+        if let Some(Action::Tidy(i)) = chrome::hit(self.viewport().w, &self.panes, point) {
+            let rear = &mut self.panes[i].rear;
+            rear.reset(rear.tidy);
+            self.active = i;
+        } else if let Some(i) = self.pane_at(point)
+            && self.panes[i].side == Side::Rear
+            && let Some(Pick::Device(d)) = self.studio.rear.pick(
+                &self.studio.placement,
+                self.panes[i].camera.logical_pixel(point),
+            )
+        {
+            self.panes[i].rear.toggle(d, detail);
+            self.active = i;
+        } else {
+            return false;
+        }
+        self.point_at(Some(point));
+        true
+    }
+
     pub(super) fn cycle_mode(&mut self, index: usize) {
         let mut modes = self.wiring.bay.modes;
         let before = modes[index];
@@ -59,10 +83,13 @@ impl Canvas {
             && let Some(p) = point
             && let Some(i) = self.pane_at(p)
         {
-            if self.panes[i].tidy {
-                relation = self.cords().relation_at(i, p).map(|r| (i, r));
-            } else {
-                hot = self.cords().grip(i, p).map(|g| (i, g.target));
+            hot = self.cords().grip(i, p).map(|g| (i, g.target));
+            if hot.is_none() && self.panes[i].has_groups() {
+                relation = self
+                    .cords()
+                    .relation_at(i, p)
+                    .filter(|_| !self.panes[i].rear.mixed() || self.cords().hit(p).is_none())
+                    .map(|r| (i, r));
             }
         }
         let t = &mut self.wiring.tools;
@@ -114,22 +141,7 @@ impl Canvas {
             }
             return true;
         }
-        if pane.tidy {
-            if let Some(r) = self.cords().relation_at(i, point) {
-                let targets = r.targets();
-                let tools = &mut self.wiring.tools;
-                let remove = ctrl && targets.iter().all(|t| tools.selected.contains(t));
-                if !ctrl {
-                    tools.selected.clear();
-                }
-                for target in targets {
-                    if remove || !tools.selected.contains(&target) {
-                        tools.select(target, true);
-                    }
-                }
-                return true;
-            }
-        } else if let Some(hit) = self.cords().hit(point) {
+        if let Some(hit) = self.cords().hit(point) {
             let t = &mut self.wiring.tools;
             t.select(hit.target, ctrl);
             if !ctrl && let Some(part) = hit.part {
@@ -143,6 +155,22 @@ impl Canvas {
                     scale: pane.camera.scale(),
                     sample: hit.sample,
                 });
+            }
+            return true;
+        }
+        if pane.has_groups()
+            && let Some(r) = self.cords().relation_at(i, point)
+        {
+            let targets = r.targets();
+            let tools = &mut self.wiring.tools;
+            let remove = ctrl && targets.iter().all(|t| tools.selected.contains(t));
+            if !ctrl {
+                tools.selected.clear();
+            }
+            for target in targets {
+                if remove || !tools.selected.contains(&target) {
+                    tools.select(target, true);
+                }
             }
             return true;
         }

@@ -33,10 +33,7 @@ impl Cords<'_> {
     }
 
     pub fn grip(&self, i: usize, point: Point) -> Option<Grip> {
-        if self.panes[i].tidy
-            || self.panes[i].side != Side::Rear
-            || self.wiring.tools.preview.is_some()
-        {
+        if self.panes[i].side != Side::Rear || self.wiring.tools.preview.is_some() {
             return None;
         }
         let mut out = Trace::Grips(Vec::new());
@@ -101,7 +98,7 @@ impl Cords<'_> {
 
     pub fn draw(&self, frame: &mut Bitmap) {
         for (i, pane) in self.panes.iter().enumerate() {
-            if pane.tidy {
+            if pane.has_groups() {
                 self.tidy(i, frame);
             }
         }
@@ -185,7 +182,7 @@ impl Cords<'_> {
             if n == i {
                 self.internal(&mut out, i, a, end, ink);
             } else {
-                self.bridge(&mut out, i, a, end, ink);
+                self.bridge(&mut out, i, a, end, None, ink);
             }
         }
     }
@@ -215,7 +212,7 @@ impl Cords<'_> {
             let ink = self.ink(Target::Cord(d.id), d.color);
             match d.fixed_pane {
                 Some(p) if p == i => self.internal(out, i, d.fixed, tip, ink),
-                Some(p) => self.bridge(out, p, d.fixed, tip, ink),
+                Some(p) => self.bridge(out, p, d.fixed, tip, None, ink),
                 None => self.plug(out, i, self.project(i, tip), ink, None),
             }
         }
@@ -318,20 +315,20 @@ impl Cords<'_> {
                 && self.panes.len() == 2
                 && self.panes.iter().all(|p| p.side == c.a.side())
             {
-                self.bridge(out, i, c.a, self.anchor(c.b), ink);
+                self.bridge(out, i, c.a, self.anchor(c.b), Some(c.b), ink);
             } else {
                 for (i, pane) in self.panes.iter().enumerate() {
-                    if !pane.tidy && pane.side == c.a.side() {
+                    if pane.side == c.a.side() && pane.physical([c.a, c.b]) {
                         self.internal(out, i, c.a, self.anchor(c.b), ink);
                     }
                 }
             }
         } else if self.panes.len() == 2 && self.panes[0].side != self.panes[1].side {
             let i = usize::from(self.panes[0].side != c.a.side());
-            self.bridge(out, i, c.a, self.anchor(c.b), ink);
+            self.bridge(out, i, c.a, self.anchor(c.b), Some(c.b), ink);
         } else {
             for (i, pane) in self.panes.iter().enumerate() {
-                if pane.tidy {
+                if !pane.physical([c.a, c.b]) {
                     continue;
                 }
                 let jack = if c.a.side() == pane.side { c.a } else { c.b };
@@ -353,11 +350,11 @@ impl Cords<'_> {
         (seam, stacked)
     }
 
-    fn bridge(&self, out: &mut Trace, i: usize, a: Jack, b: Point, ink: Ink) {
+    fn bridge(&self, out: &mut Trace, i: usize, a: Jack, b: Point, dest: Option<Jack>, ink: Ink) {
         let (seam, stacked) = self.seam(out, ink, 0.9);
         for (index, p) in [(i, self.anchor(a)), (1 - i, b)] {
             let pane = &self.panes[index];
-            if pane.tidy && !self.wiring.previewing(ink.target.id()) {
+            if dest.is_some_and(|j| !pane.physical([a, j])) {
                 continue;
             }
             let pos = self.project(index, p);
@@ -423,8 +420,14 @@ impl Multipair {
         let cross = from
             .filter(|_| c.rear().count() == 2)
             .map(|p| (p, c.seam(out, ink, 1.55)));
+        let preview = c.wiring.previewing(self.id);
         for (i, pane) in c.rear() {
-            if pane.tidy && !c.wiring.previewing(self.id) {
+            // Keep joint bases independent of the visible subset.
+            let detail = lanes
+                .iter()
+                .filter(|(_, _, ends)| preview || pane.physical(*ends));
+            let count = detail.clone().count();
+            if count == 0 {
                 continue;
             }
             let scale = pane.camera.scale();
@@ -461,7 +464,7 @@ impl Multipair {
                     c.joint(out, i, target(side), mean[side], joint, ink.color);
                     continue;
                 }
-                for &(n, _, ends) in &lanes {
+                for &(n, _, ends) in detail.clone() {
                     let p = c.endpoint(i, ends[side]);
                     c.curve(
                         out,
@@ -473,7 +476,7 @@ impl Multipair {
                     );
                 }
                 c.joint(out, i, target(side), mean[side], joint, ink.color);
-                for &(n, _, ends) in &lanes {
+                for &(n, _, ends) in detail.clone() {
                     c.plug(
                         out,
                         i,
@@ -487,13 +490,7 @@ impl Multipair {
                     );
                 }
             }
-            out.badge(
-                pane.view,
-                path[SAMPLES / 2],
-                self.lanes.len(),
-                ink,
-                std::iter::empty(),
-            );
+            out.badge(pane.view, path[SAMPLES / 2], count, ink, std::iter::empty());
             if let Trace::Pick { hit: Some(h), .. } = out
                 && h.target == ink.target
                 && h.part.is_none()
@@ -519,11 +516,15 @@ impl Distribution {
         let split = c.rear().count() == 2 && panels.iter().any(|&p| p != panels[0]);
         let seam = split.then(|| c.seam(out, ink, 0.92));
         for (i, pane) in c.rear() {
-            if pane.tidy && tip.is_none() && !c.wiring.previewing(self.id) {
+            let preview = tip.is_some() || c.wiring.previewing(self.id);
+            let branch = |n: usize| preview || pane.physical([self.ends[0], self.ends[n]]);
+            let detail = [branch(1) || branch(2), branch(1), branch(2)];
+            let local = |n: usize| !split || panels[n] == i;
+            let visible = |n: usize| local(n) && detail[n];
+            if !(0..3).any(visible) {
                 continue;
             }
             let scale = pane.camera.scale();
-            let visible = |n: usize| !split || panels[n] == i;
             if tip.is_some() && !panels.contains(&i) {
                 continue;
             }
@@ -535,21 +536,23 @@ impl Distribution {
             let base = p[0];
             let manual = c.manual(i, target, base, self.offset);
             let joint = if let Some((seam, stacked)) = seam {
-                let mut local = (0..3).filter(|&n| visible(n));
-                let a = local.next().unwrap();
-                let b = local.next();
+                let mut terminals = (0..3).filter(|&n| local(n));
+                let a = terminals.next().unwrap();
+                let b = terminals.next();
                 let start = b.map_or(p[a], |b| {
                     manual.unwrap_or_else(|| c.clear_sockets(i, fanout::join(p[a], p[b], scale)))
                 });
-                let main = if b.is_some() { !visible(0) } else { a == 0 };
-                c.curve(
-                    out,
-                    i,
-                    &mut cable::span(start, seam, stacked),
-                    scale * if main { 1.1 } else { 0.85 },
-                    ink,
-                    Part::Span(i),
-                );
+                if (1..=2).any(|n| detail[n] && panels[n] != panels[0]) {
+                    let main = if b.is_some() { !local(0) } else { a == 0 };
+                    c.curve(
+                        out,
+                        i,
+                        &mut cable::span(start, seam, stacked),
+                        scale * if main { 1.1 } else { 0.85 },
+                        ink,
+                        Part::Span(i),
+                    );
+                }
                 if b.is_none() {
                     c.plug(out, i, start, ink, None);
                     continue;

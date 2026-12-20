@@ -115,6 +115,9 @@ impl Cords<'_> {
         let other = self.panes.get(1 - i).map(|p| p.side);
         let mut groups: Vec<Relation> = Vec::new();
         let mut add = |mut m: Member, panels: Option<[usize; 2]>| {
+            if self.panes[i].physical(m.ends) {
+                return;
+            }
             let [a, b] = m.ends.map(Jack::side);
             // Orient split relations local end first. A lone face shows only
             // its plug, just as in the detailed view.
@@ -283,6 +286,7 @@ impl Cords<'_> {
         let groups = self.relations(i);
         self.routes(i, &groups, &mut Trace::Paint(frame));
         frame.set_clip(pane.view);
+        let mut commons = Vec::new();
         for g in groups {
             for m in g.members {
                 for jack in m
@@ -290,6 +294,17 @@ impl Cords<'_> {
                     .into_iter()
                     .take(if m.span == Span::Local { 2 } else { 1 })
                 {
+                    if let Target::Assembly(id) = m.target
+                        && let Some(y) = self.wiring.patch.ys.iter().find(|y| y.id == id)
+                        && jack == y.ends[0]
+                    {
+                        if commons.contains(&id)
+                            || y.ends[1..].iter().any(|&b| pane.physical([jack, b]))
+                        {
+                            continue;
+                        }
+                        commons.push(id);
+                    }
                     let (x, y) = layout.anchor(jack);
                     let p = pane.camera.screen((x as f64, y as f64));
                     cable::plug(frame, p, pane.camera.scale(), m.color);

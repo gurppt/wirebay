@@ -44,11 +44,16 @@ fn controls(width: i32, split: bool) -> impl Iterator<Item = (Rect, Action)> {
     .map(move |(n, action)| (Rect::new(width - 104 + n as i32 * 33, 6, 30, 25), action))
 }
 
-pub fn hit(width: i32, count: usize, point: Point) -> Option<Action> {
+pub fn hit(width: i32, panes: &[Pane], point: Point) -> Option<Action> {
+    let count = panes.len();
     let split = count == 2;
     controls(width, split)
         .chain((0..count).flat_map(|i| tabs(i, split).map(|(r, s)| (r, Action::Face(i, s)))))
-        .chain((0..count).map(|i| (tidy(i, split), Action::Tidy(i))))
+        .chain(
+            (0..count)
+                .filter(|&i| panes[i].side == Side::Rear)
+                .map(|i| (tidy(i, split), Action::Tidy(i))),
+        )
         .find(|(r, _)| r.contains(point))
         .map(|(_, a)| a)
 }
@@ -110,9 +115,14 @@ pub fn draw(
         }
         let zoom = format!("{}%", pane.camera.percent());
         frame.text((pair[1].0.right() + 7, 10), &zoom, label, rgb(0xe1eaf4));
-        let rect = tidy(i, split);
-        let ink = button(frame, rect, pane.tidy);
-        frame.text((rect.x + 7, 10), "TIDY", label, rgb(ink));
+        if pane.side == Side::Rear {
+            let rect = tidy(i, split);
+            let ink = button(frame, rect, pane.rear.tidy);
+            frame.text((rect.x + 7, 10), "TIDY", label, rgb(ink));
+            if pane.rear.mixed() {
+                frame.fill(Rect::new(rect.right() - 6, rect.y + 2, 4, 4), rgb(0xffce68));
+            }
+        }
     }
     for (rect, action) in controls(width, split) {
         let ink = rgb(button(
@@ -207,7 +217,11 @@ pub fn draw(
     } else {
         frame.text(
             (x, 10),
-            if split {
+            if panes[active].side == Side::Rear && panes[active].rear.mixed() {
+                "Right TIDY: reset"
+            } else if panes[active].side == Side::Rear && panes[active].rear.tidy {
+                "Right click: detail"
+            } else if split {
                 "Ctrl+M bundle  Y TRS"
             } else {
                 "Ctrl+click  Ctrl+M bundle  Y TRS"
