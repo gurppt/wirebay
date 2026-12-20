@@ -100,8 +100,18 @@ pub fn crossing((x, y): Point, stacked: bool) -> [Coord; 2] {
     [(x - dx, y - dy), (x + dx, y + dy)]
 }
 
+pub const MIXED: usize = JACKETS.len();
+
+pub fn jacket(color: usize) -> [u32; 3] {
+    if color == MIXED {
+        [0x424e66, 0x8296ae, 0xc3d3de]
+    } else {
+        JACKETS[color]
+    }
+}
+
 pub fn stroke(frame: &mut Bitmap, path: &[Coord], scale: f64, color: usize, selected: bool) {
-    let [shade, jacket, light] = JACKETS[color % JACKETS.len()];
+    let [shade, jacket, light] = jacket(color);
     let rim = if selected { 2. } else { 0. };
     let radius = 4. * scale + rim;
     // Only the first segment needs a start cap: all subsequent ones already

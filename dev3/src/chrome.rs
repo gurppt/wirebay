@@ -11,13 +11,14 @@ pub const HEADER: i32 = 38;
 #[derive(Clone, Copy)]
 pub enum Action {
     Face(usize, Side),
+    Tidy(usize),
     Split(Axis),
     Close,
 }
 
 fn tabs(i: usize, split: bool) -> [(Rect, Side); 2] {
     let (x, w) = if split {
-        (64 + i as i32 * 185, 54)
+        (58 + i as i32 * 210, 48)
     } else {
         (122, 66)
     };
@@ -25,6 +26,10 @@ fn tabs(i: usize, split: bool) -> [(Rect, Side); 2] {
         (Rect::new(x, 6, w, 25), Side::Front),
         (Rect::new(x + w + 3, 6, w, 25), Side::Rear),
     ]
+}
+
+fn tidy(i: usize, split: bool) -> Rect {
+    Rect::new(tabs(i, split)[1].0.right() + 43, 6, 46, 25)
 }
 
 fn controls(width: i32, split: bool) -> impl Iterator<Item = (Rect, Action)> {
@@ -43,6 +48,7 @@ pub fn hit(width: i32, count: usize, point: Point) -> Option<Action> {
     let split = count == 2;
     controls(width, split)
         .chain((0..count).flat_map(|i| tabs(i, split).map(|(r, s)| (r, Action::Face(i, s)))))
+        .chain((0..count).map(|i| (tidy(i, split), Action::Tidy(i))))
         .find(|(r, _)| r.contains(point))
         .map(|(_, a)| a)
 }
@@ -104,6 +110,9 @@ pub fn draw(
         }
         let zoom = format!("{}%", pane.camera.percent());
         frame.text((pair[1].0.right() + 7, 10), &zoom, label, rgb(0xe1eaf4));
+        let rect = tidy(i, split);
+        let ink = button(frame, rect, pane.tidy);
+        frame.text((rect.x + 7, 10), "TIDY", label, rgb(ink));
     }
     for (rect, action) in controls(width, split) {
         let ink = rgb(button(
@@ -127,7 +136,7 @@ pub fn draw(
             _ => unreachable!(),
         }
     }
-    let x = if split { 419 } else { 320 };
+    let x = if split { 466 } else { 358 };
     frame.set_clip(Rect::new(x, 0, width - 110 - x, HEADER));
     if let Some((edit, limit)) = edit {
         let prompt = match edit.target {
@@ -154,7 +163,11 @@ pub fn draw(
             );
         }
     } else if let Some(hint) = status.hint {
-        frame.text((x, 10), &hint, label, rgb(0xffce68));
+        if label.width(&hint) > width - 110 - x {
+            frame.text((x, 14), &hint, Font::Point, rgb(0xffce68));
+        } else {
+            frame.text((x, 10), &hint, label, rgb(0xffce68));
+        }
     } else if let Some(port) = status.hover {
         let detail = match port {
             Jack::Bay(_, row, n) => {
@@ -194,7 +207,11 @@ pub fn draw(
     } else {
         frame.text(
             (x, 10),
-            "Ctrl+click  Ctrl+M bundle  Y TRS",
+            if split {
+                "Ctrl+M bundle  Y TRS"
+            } else {
+                "Ctrl+click  Ctrl+M bundle  Y TRS"
+            },
             label,
             rgb(0xb7c7da),
         );

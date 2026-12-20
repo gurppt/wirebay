@@ -1,9 +1,9 @@
 use crate::{
-    assembly::{Lane, Link, Patch},
-    cable::Cable,
+    assembly::{Link, Patch},
+    cable::{Cable, JACKETS},
     draw::Point,
     model::{Device, Jack, Side},
-    tools::Tools,
+    tools::{Target, Tools},
 };
 
 #[derive(Clone, Copy)]
@@ -46,7 +46,7 @@ impl Wiring {
                 let cable = link.cable;
                 let fixed = if cable.a == jack { cable.b } else { cable.a };
                 let from = if let Some(m) = self.patch.bundle(cable.id) {
-                    let lane = m.lanes[m.lane(cable.id).unwrap()].unwrap();
+                    let lane = m.lanes[m.lane(cable.id).unwrap()];
                     m.split_from.map(|i| i ^ usize::from(lane.reversed))
                 } else {
                     link.split_from
@@ -65,7 +65,7 @@ impl Wiring {
                 (
                     jack,
                     Some(pane),
-                    self.patch.links.len(),
+                    self.patch.links.len() % JACKETS.len(),
                     moving.unwrap_or(self.next_id),
                 )
             };
@@ -83,13 +83,24 @@ impl Wiring {
 
     pub fn accepts(&self, jack: Jack) -> bool {
         if let Some(y) = &self.tools.y {
-            return self.free_rear(jack) && !y.iter().any(|&(_, j)| j == jack);
+            return self.free_rear(jack)
+                && !y.iter().any(|&(_, j)| j == jack)
+                && if y.is_empty() {
+                    jack.source()
+                } else {
+                    jack.sink()
+                };
         }
         let Some(drag) = self.drag else {
             return self.tools.refill.is_none() || self.free_rear(jack);
         };
-        if self.patch.ys.iter().any(|y| y.id == drag.id) {
-            return self.free_rear(jack);
+        if let Some(y) = self.patch.ys.iter().find(|y| y.id == drag.id) {
+            return self.free_rear(jack)
+                && if y.ends[0] == drag.origin {
+                    jack.source()
+                } else {
+                    jack.sink()
+                };
         }
         ((self.patch.bundle(drag.id).is_none() && self.tools.refill.is_none())
             || jack.side() == Side::Rear)
@@ -143,7 +154,7 @@ impl Wiring {
                     .find(|m| m.lane(drag.id).is_some())
                 {
                     if drag.dual_rear {
-                        let lane = m.lanes[m.lane(drag.id).unwrap()].unwrap();
+                        let lane = m.lanes[m.lane(drag.id).unwrap()];
                         m.split_from = link.split_from.map(|i| i ^ usize::from(lane.reversed));
                     } else {
                         link.split_from = old.split_from;
@@ -153,17 +164,12 @@ impl Wiring {
             } else {
                 if let Some((id, i)) = self.tools.refill.take() {
                     let m = self.patch.pairs.iter_mut().find(|m| m.id == id).unwrap();
-                    if let Some(lane) = m.lanes[i] {
-                        link.cable.id = lane.id;
-                    }
-                    m.lanes[i] = Some(Lane {
-                        id: link.cable.id,
-                        reversed: false,
-                    });
+                    link.cable.id = m.lanes[i].id;
+                    m.lanes[i].reversed = false;
                     if link.split_from.is_some() {
                         m.split_from = link.split_from;
                     }
-                    self.tools.select(m.id, false);
+                    self.tools.select(Target::Assembly(m.id), false);
                 }
                 if link.cable.id == self.next_id {
                     self.next_id += 1;

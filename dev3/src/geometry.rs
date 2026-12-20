@@ -57,6 +57,7 @@ impl RackGeometry {
 
 pub struct Section {
     pub device: Device,
+    pub row: Row,
     pub rect: Rect,
 }
 
@@ -233,6 +234,7 @@ impl Layout {
                 let x = layout.x(start + 1).min(layout.x(end)) - pitch / 2;
                 layout.sections.push(Section {
                     device: group[0].device,
+                    row,
                     rect: Rect::new(x + 1, y, pitch * group.len() as i32 - 2, 20),
                 });
                 start = end;

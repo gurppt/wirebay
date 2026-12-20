@@ -2,18 +2,21 @@
 use crate::{
     cable::{self, Coord, JACKETS},
     draw::{Bitmap, Font, Point, Rect, rgb},
+    fanout::Grip,
+    tools::Target,
 };
 
 #[derive(Clone, Copy)]
 pub struct Ink {
-    pub id: u64,
+    pub target: Target,
     pub color: usize,
     pub selected: bool,
 }
 
 pub enum Trace<'a> {
     Paint(&'a mut Bitmap),
-    Pick { point: Point, hit: Option<u64> },
+    Pick { point: Point, hit: Option<Target> },
+    Grips(Vec<Grip>),
 }
 
 impl Trace<'_> {
@@ -31,7 +34,7 @@ impl Trace<'_> {
                     let t = ((rx * dx + ry * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0., 1.);
                     (rx - dx * t).powi(2) + (ry - dy * t).powi(2) <= (4. * width + 2.).powi(2)
                 }) {
-                    *hit = Some(ink.id);
+                    *hit = Some(ink.target);
                 }
             }
             _ => {}
@@ -53,38 +56,54 @@ impl Trace<'_> {
         }
     }
 
-    pub fn joint(&mut self, clip: Rect, p: Coord, scale: f64, ink: Ink) {
-        let r = 7.5 * scale;
-        match self {
-            Self::Paint(frame) => {
-                frame.set_clip(clip);
-                cable::disc(frame, p, r, 0x080f1c);
-                cable::disc(frame, p, r * 0.78, 0x526074);
-                cable::disc(frame, p, r * 0.54, JACKETS[ink.color % JACKETS.len()][0]);
-            }
-            Self::Pick { point, hit }
-                if clip.contains(*point)
-                    && (p.0 - point.0 as f64).hypot(p.1 - point.1 as f64) <= r =>
-            {
-                *hit = Some(ink.id)
-            }
-            _ => {}
+    pub fn joint(&mut self, clip: Rect, g: Grip, hot: bool) {
+        if let Self::Grips(grips) = self {
+            grips.push(g);
+        } else if let Self::Paint(frame) = self {
+            frame.set_clip(clip);
+            let r = g.radius();
+            cable::disc(frame, g.center, r, 0x080f1c);
+            cable::disc(
+                frame,
+                g.center,
+                r * 0.82,
+                if hot { 0xffec94 } else { 0xabbccc },
+            );
+            cable::disc(frame, g.center, r * 0.58, JACKETS[g.color][0]);
+            cable::disc(
+                frame,
+                g.center,
+                r * 0.26,
+                if hot { 0xffffff } else { JACKETS[g.color][2] },
+            );
         }
     }
 
+    pub fn badge_rect(p: Coord, n: usize) -> Rect {
+        let w = 16 + 8 * (n.ilog10() as i32 + 1);
+        Rect::new(p.0.round() as i32 - w / 2, p.1.round() as i32 - 9, w, 18)
+    }
+
     pub fn badge(&mut self, clip: Rect, p: Coord, n: usize, ink: Ink) {
-        let w = if n < 10 { 24 } else { 32 };
-        let (x, y) = (p.0.round() as i32 - w / 2, p.1.round() as i32 - 9);
-        let rect = Rect::new(x, y, w, 18);
+        let rect = Self::badge_rect(p, n);
+        let Rect { x, y, w, .. } = rect;
         match self {
             Self::Paint(frame) => {
                 frame.set_clip(clip);
                 let edge = if ink.selected {
                     0xffec94
                 } else {
-                    JACKETS[ink.color % JACKETS.len()][2]
+                    cable::jacket(ink.color)[2]
                 };
                 frame.bevel(rect, rgb(edge), rgb(0x142034), rgb(0x070b12));
+                if ink.color == cable::MIXED {
+                    for (n, color) in [0xff8681, 0xffd96d, 0x68ceff].into_iter().enumerate() {
+                        frame.fill(
+                            Rect::new(x + n as i32 * w / 3, y + 16, w / 3, 2),
+                            rgb(color),
+                        );
+                    }
+                }
                 let fg = rgb(0xfff6df);
                 for i in -3..=3 {
                     for j in [i, -i] {
@@ -94,7 +113,7 @@ impl Trace<'_> {
                 frame.text((x + 12, y + 1), &n.to_string(), Font::Label, fg);
             }
             Self::Pick { point, hit } if rect.contains(*point) && clip.contains(*point) => {
-                *hit = Some(ink.id)
+                *hit = Some(ink.target)
             }
             _ => {}
         }

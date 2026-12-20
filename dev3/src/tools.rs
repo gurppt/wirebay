@@ -1,13 +1,53 @@
 use crate::{
-    assembly::{CAPACITIES, Distribution, Multipair},
+    assembly::{Distribution, Multipair, Patch},
     cable::JACKETS,
+    draw::Point,
+    fanout::Grab,
     interaction::Wiring,
-    model::{Jack, Side},
+    model::{Bay, Jack, Side},
+    tidy::Relation,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    Cord(u64),
+    Lane(u64),
+    Assembly(u64),
+    Trunk(u64),
+    Joint(u64, usize),
+}
+
+impl Target {
+    pub fn id(self) -> u64 {
+        match self {
+            Self::Cord(id)
+            | Self::Lane(id)
+            | Self::Assembly(id)
+            | Self::Trunk(id)
+            | Self::Joint(id, _) => id,
+        }
+    }
+}
+
+impl Patch {
+    pub fn target(&self, id: u64) -> Target {
+        if self.ys.iter().any(|y| y.id == id) {
+            Target::Assembly(id)
+        } else if self.bundle(id).is_some() {
+            Target::Lane(id)
+        } else {
+            Target::Cord(id)
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Tools {
-    pub selected: Vec<u64>,
+    pub selected: Vec<Target>,
+    pub grab: Option<Grab>,
+    pub hot: Option<(usize, Target)>,
+    pub relation: Option<(usize, Relation)>,
+    pub pointer: Option<Point>,
     pub preview: Option<Multipair>,
     pub y: Option<Vec<(usize, Jack)>>,
     pub refill: Option<(u64, usize)>,
@@ -15,7 +55,7 @@ pub struct Tools {
 }
 
 impl Tools {
-    pub fn select(&mut self, id: u64, add: bool) {
+    pub fn select(&mut self, id: Target, add: bool) {
         if !add {
             self.selected.clear();
         }
@@ -28,7 +68,7 @@ impl Tools {
         }
     }
 
-    pub fn single(&self) -> Option<u64> {
+    pub fn single(&self) -> Option<Target> {
         match self.selected.as_slice() {
             &[id] => Some(id),
             _ => None,
@@ -37,17 +77,25 @@ impl Tools {
 }
 
 impl Wiring {
-    pub fn hint(&self) -> Option<String> {
+    pub fn move_joint(&mut self, target: Target, offset: Option<Point>) {
+        if let Some(m) = self.patch.pairs.iter_mut().find(|m| m.id == target.id()) {
+            if let Target::Joint(_, side) = target {
+                m.offsets[side] = offset;
+            } else {
+                m.offsets = [offset; 2];
+            }
+        } else if let Some(y) = self.patch.ys.iter_mut().find(|y| y.id == target.id()) {
+            y.offset = offset;
+        }
+    }
+
+    pub fn hint(&self, bay: &Bay) -> Option<String> {
         let t = &self.tools;
         if let Some(error) = t.error {
             return Some(error.into());
         }
         if let Some(m) = &t.preview {
-            return Some(format!(
-                "M {}/{}  +/- size  C color  Enter",
-                t.selected.len(),
-                m.lanes.len()
-            ));
+            return Some(format!("M x{}  C color  Enter", m.lanes.len()));
         }
         if let Some(y) = &t.y {
             return Some(format!(
@@ -58,12 +106,21 @@ impl Wiring {
         if let Some((_, i)) = t.refill {
             return Some(format!("Lane {}: patch Rear  R next  Esc", i + 1));
         }
-        if let Some(id) = t.single() {
+        if let Some((_, relation)) = &t.relation {
+            return Some(relation.hint(bay));
+        }
+        if t.hot.is_some() || matches!(t.single(), Some(Target::Joint(..))) {
+            return Some("Joint  Drag move  A auto".into());
+        }
+        if let Some(target) = t.single() {
+            let id = target.id();
+            if matches!(target, Target::Trunk(_)) {
+                return Some("Trunk  C color  T whole  A auto".into());
+            }
             if let Some(m) = self.patch.bundle(id) {
                 let count = m
                     .lanes
                     .iter()
-                    .flatten()
                     .filter(|l| self.patch.link(l.id).is_some())
                     .count();
                 let what = m.lane(id).map_or_else(
@@ -73,15 +130,18 @@ impl Wiring {
                 let action = if count < m.lanes.len() {
                     "R fill"
                 } else if id == m.id {
-                    "C color"
+                    "C color T trunk A auto"
                 } else {
-                    "Del"
+                    "C color Del"
                 };
-                return Some(format!("{what}  {action}  Ctrl+Shift+M"));
+                return Some(format!("{what}  {action}"));
             }
             if self.patch.ys.iter().any(|y| y.id == id) {
-                return Some("Y TRS  C color  Del remove".into());
+                return Some("Y TRS  C color A auto Del remove".into());
             }
+        }
+        if t.selected.len() > 1 && t.selected.iter().any(|s| !matches!(s, Target::Cord(_))) {
+            return Some(format!("{} selected  TIDY details  Esc", t.selected.len()));
         }
         (!t.selected.is_empty())
             .then(|| format!("{}  Ctrl+click +  Ctrl+M bundle", t.selected.len()))
@@ -101,9 +161,11 @@ impl Wiring {
                 color: 2,
                 ends: [a.1, b.1, c.1],
                 panels: [a.0, b.0, c.0],
+                offset: None,
             });
             self.tools.y = None;
-            self.tools.select(id, false);
+            self.tools.pointer = None;
+            self.tools.select(Target::Assembly(id), false);
         }
     }
 
@@ -118,23 +180,9 @@ impl Wiring {
             match key {
                 0xff0d | 0xff8d => {
                     let m = t.preview.take().unwrap();
-                    t.select(m.id, false);
+                    t.select(Target::Assembly(m.id), false);
                     self.patch.pairs.push(m);
                     self.next_id += 1;
-                }
-                0x2b | 0x3d | 0xffab => {
-                    if let Some(n) = CAPACITIES.into_iter().find(|&n| n > m.lanes.len()) {
-                        m.lanes.resize(n, None);
-                    }
-                }
-                0x2d | 0xffad => {
-                    if let Some(n) = CAPACITIES
-                        .into_iter()
-                        .rev()
-                        .find(|&n| n < m.lanes.len() && n >= t.selected.len())
-                    {
-                        m.lanes.truncate(n);
-                    }
                 }
                 0x63 => next(&mut m.color),
                 _ => return false,
@@ -154,9 +202,10 @@ impl Wiring {
         t.error = None;
         if key == 0x6d {
             t.refill = None;
-            t.preview = self.patch.propose(&t.selected, self.next_id);
+            let ids: Vec<_> = t.selected.iter().map(|s| s.id()).collect();
+            t.preview = self.patch.propose(&ids, self.next_id);
             if t.preview.is_none() {
-                t.error = Some("Select 2-12 free Rear cords");
+                t.error = Some("Select 2+ free Rear cords");
             }
             return true;
         }
@@ -165,16 +214,39 @@ impl Wiring {
                 .patch
                 .pairs
                 .iter()
-                .position(|m| Some(m.id) == t.single())
+                .position(|m| Some(Target::Assembly(m.id)) == t.single())
                 .map_or(0, |i| i + 1);
-            t.select(self.patch.pairs[i % self.patch.pairs.len()].id, false);
+            t.select(
+                Target::Assembly(self.patch.pairs[i % self.patch.pairs.len()].id),
+                false,
+            );
             return true;
         }
-        let Some(id) = t.single() else {
+        let Some(target) = t.single() else {
             return false;
         };
+        let id = target.id();
         let pair = self.patch.bundle(id);
         match key {
+            0x74 if pair.is_some() => {
+                let mid = pair.unwrap().id;
+                t.select(
+                    if target == Target::Trunk(mid) {
+                        Target::Assembly(mid)
+                    } else {
+                        Target::Trunk(mid)
+                    },
+                    false,
+                );
+            }
+            0x61 if matches!(
+                target,
+                Target::Joint(..) | Target::Assembly(_) | Target::Trunk(_)
+            ) =>
+            {
+                self.move_joint(target, None)
+            }
+            _ if matches!(target, Target::Joint(..)) => return false,
             0x4d => {
                 let Some(m) = pair else {
                     return false;
@@ -191,7 +263,7 @@ impl Wiring {
                 let n = m.lanes.len();
                 t.refill = (start..start + n)
                     .map(|i| i % n)
-                    .find(|&i| m.lanes[i].is_none_or(|l| self.patch.link(l.id).is_none()))
+                    .find(|&i| self.patch.link(m.lanes[i].id).is_none())
                     .map(|i| (m.id, i));
             }
             0x63 => {
@@ -201,7 +273,21 @@ impl Wiring {
                     .iter_mut()
                     .find(|m| m.id == id || m.lane(id).is_some())
                 {
-                    next(&mut m.color);
+                    // Global changes affect inherited colors only. Cycling a
+                    // local color back to the default restores inheritance.
+                    let cycle = |slot: &mut Option<usize>| {
+                        let mut color = slot.unwrap_or(m.color);
+                        next(&mut color);
+                        *slot = (color != m.color).then_some(color);
+                    };
+                    match target {
+                        Target::Trunk(_) => cycle(&mut m.trunk),
+                        Target::Lane(_) => {
+                            let i = m.lane(id).unwrap();
+                            cycle(&mut m.lanes[i].color);
+                        }
+                        _ => next(&mut m.color),
+                    }
                 } else if let Some(y) = self.patch.ys.iter_mut().find(|y| y.id == id) {
                     next(&mut y.color);
                 } else if let Some(l) = self.patch.links.iter_mut().find(|l| l.cable.id == id) {

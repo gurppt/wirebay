@@ -1,9 +1,8 @@
 use crate::{
-    cable::Cable,
+    cable::{Cable, JACKETS},
+    draw::Point,
     model::{Device, Jack, Port, Row, Side},
 };
-
-pub const CAPACITIES: [usize; 4] = [2, 4, 8, 12];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Link {
@@ -16,6 +15,7 @@ pub struct Link {
 pub struct Lane {
     pub id: u64,
     pub reversed: bool,
+    pub color: Option<usize>,
 }
 
 impl Lane {
@@ -32,16 +32,20 @@ impl Lane {
 pub struct Multipair {
     pub id: u64,
     pub color: usize,
-    // None = spare. A lane whose link is absent remains reserved.
-    pub lanes: Vec<Option<Lane>>,
+    pub trunk: Option<usize>,
+    pub offsets: [Option<Point>; 2],
+    // Missing links still reserve their lane, ID, number and override.
+    pub lanes: Vec<Lane>,
     pub split_from: Option<usize>,
 }
 
 impl Multipair {
     pub fn lane(&self, id: u64) -> Option<usize> {
-        self.lanes
-            .iter()
-            .position(|l| l.is_some_and(|l| l.id == id))
+        self.lanes.iter().position(|l| l.id == id)
+    }
+
+    pub fn pigment(&self, n: usize) -> usize {
+        self.lanes[n].color.unwrap_or(self.color)
     }
 }
 
@@ -52,6 +56,7 @@ pub struct Distribution {
     pub color: usize,
     pub ends: [Jack; 3],
     pub panels: [usize; 3],
+    pub offset: Option<Point>,
 }
 
 impl Distribution {
@@ -102,6 +107,7 @@ impl Patch {
                 Jack::Bay(Side::Rear, Row::Bottom, 15),
             ],
             panels: [0; 3],
+            offset: None,
         });
         patch
     }
@@ -130,15 +136,20 @@ impl Patch {
     }
 
     pub fn propose(&self, ids: &[u64], id: u64) -> Option<Multipair> {
-        let capacity = CAPACITIES.into_iter().find(|&n| n >= ids.len())?;
         let first = self.link(*ids.first()?)?.cable;
-        if ids.len() < 2 {
+        if ids.len() < 2
+            || self.link(id).is_some()
+            || self.bundle(id).is_some()
+            || self.ys.iter().any(|y| y.id == id)
+        {
             return None;
         }
         let mut pair = Multipair {
             id,
-            color: first.color,
-            lanes: vec![None; capacity],
+            color: first.color % JACKETS.len(),
+            trunk: None,
+            offsets: [None; 2],
+            lanes: Vec::with_capacity(ids.len()),
             split_from: None,
         };
         for (i, &id) in ids.iter().enumerate() {
@@ -159,7 +170,11 @@ impl Patch {
             let score =
                 |a, b| u8::from(unit(first.a) == unit(a)) + u8::from(unit(first.b) == unit(b));
             let reversed = score(c.b, c.a) > score(c.a, c.b);
-            pair.lanes[i] = Some(Lane { id, reversed });
+            pair.lanes.push(Lane {
+                id,
+                reversed,
+                color: None,
+            });
             if let Some(from) = link.split_from {
                 pair.split_from.get_or_insert(from ^ usize::from(reversed));
             }
@@ -173,9 +188,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ordered_lanes_use_smallest_jacket_and_reject_invalid_selections() {
+    fn exact_ordered_lanes_and_invalid_selections() {
         let mut patch = Patch::default();
-        for n in 1..=13 {
+        for n in 1..=17 {
             patch.links.push(Link {
                 cable: Cable {
                     id: n,
@@ -186,22 +201,20 @@ mod tests {
                 split_from: None,
             });
         }
-        let ids: Vec<_> = (1..=13).rev().collect();
-        for (len, capacity) in [(2, 2), (3, 4), (5, 8), (9, 12), (12, 12)] {
-            let m = patch.propose(&ids[..len], 14).unwrap();
-            assert_eq!(m.lanes.len(), capacity);
-            assert_eq!(
-                m.lanes.iter().flatten().map(|l| l.id).collect::<Vec<_>>(),
-                ids[..len]
-            );
+        let ids: Vec<_> = (1..=17).rev().collect();
+        for len in [2, 3, 5, 9, 12, 17] {
+            let m = patch.propose(&ids[..len], 18).unwrap();
+            assert_eq!(m.lanes.len(), len);
+            assert_eq!(m.lanes.iter().map(|l| l.id).collect::<Vec<_>>(), ids[..len]);
         }
-        for invalid in [&[][..], &[2], &[1, 1], &[1, 99], &ids] {
-            assert!(patch.propose(invalid, 14).is_none());
+        for invalid in [&[][..], &[2], &[1, 1], &[1, 99]] {
+            assert!(patch.propose(invalid, 18).is_none());
         }
-        patch.pairs.push(patch.propose(&[1, 2], 14).unwrap());
-        assert!(patch.propose(&[2, 3], 15).is_none());
+        assert!(patch.propose(&ids, 14).is_none());
+        patch.pairs.push(patch.propose(&[1, 2], 18).unwrap());
+        assert!(patch.propose(&[2, 3], 19).is_none());
         patch.links[2].cable.a = Jack::Bay(Side::Front, Row::Top, 3);
-        assert!(patch.propose(&[3, 4], 15).is_none());
+        assert!(patch.propose(&[3, 4], 19).is_none());
     }
 
     #[test]
@@ -214,6 +227,6 @@ mod tests {
         link.split_from = Some(1);
         let pair = patch.propose(&[0, 1], 6).unwrap();
         assert_eq!(pair.split_from, Some(0));
-        assert_eq!(pair.lanes[1].unwrap().ends(patch.links[1].cable), expected);
+        assert_eq!(pair.lanes[1].ends(patch.links[1].cable), expected);
     }
 }

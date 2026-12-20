@@ -20,6 +20,7 @@ pub struct Pane {
     pub view: Rect,
     pub camera: Camera,
     pub side: Side,
+    pub tidy: bool,
     faces: Vec<Face>,
     titles: [Bitmap; 2],
 }
@@ -29,6 +30,7 @@ impl Pane {
         Self {
             view,
             side,
+            tidy: false,
             camera: Camera::fit(view, bounds),
             faces: Vec::new(),
             titles: std::array::from_fn(|_| Bitmap::new(0, 0)),

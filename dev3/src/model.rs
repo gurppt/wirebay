@@ -153,6 +153,15 @@ pub enum Jack {
 }
 
 impl Jack {
+    // Passive bay points can be used on either end of a distribution.
+    pub fn source(self) -> bool {
+        !matches!(self, Self::Unit(_, port) if port.input())
+    }
+
+    pub fn sink(self) -> bool {
+        !matches!(self, Self::Unit(_, port) if !port.input())
+    }
+
     pub fn side(self) -> Side {
         match self {
             Self::Bay(side, ..) => side,

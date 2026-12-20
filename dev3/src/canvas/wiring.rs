@@ -1,4 +1,5 @@
 use super::*;
+use crate::fanout::Grab;
 
 impl Canvas {
     pub(super) fn edit_patch<T>(&mut self, edit: impl FnOnce(&mut Wiring) -> T) -> T {
@@ -14,6 +15,46 @@ impl Canvas {
         !self.dragging() && self.rename.is_none() && self.edit_patch(|w| w.command(key))
     }
 
+    fn cords(&self) -> Cords<'_> {
+        Cords {
+            studio: &self.studio,
+            panes: &self.panes,
+            split: self.split.as_ref(),
+            view: self.viewport(),
+            wiring: &self.wiring,
+            hover: None,
+        }
+    }
+
+    pub(super) fn wire_motion(&mut self, point: Option<Point>, socket: bool) -> bool {
+        let t = &mut self.wiring.tools;
+        if let Some(g) = &mut t.grab {
+            return point.is_some_and(|p| std::mem::replace(&mut g.tip, p) != p);
+        }
+        if let Some(y) = &t.y {
+            return !y.is_empty() && std::mem::replace(&mut t.pointer, point) != point;
+        }
+        let mut hot = None;
+        let mut relation = None;
+        if !socket
+            && self.wiring.drag.is_none()
+            && t.preview.is_none()
+            && let Some(p) = point
+            && let Some(i) = self.pane_at(p)
+        {
+            if self.panes[i].tidy {
+                relation = self.cords().relation_at(i, p).map(|r| (i, r));
+            } else {
+                hot = self.cords().grip(i, p).map(|g| (i, g.target));
+            }
+        }
+        let t = &mut self.wiring.tools;
+        let changed = t.hot != hot || t.relation != relation;
+        t.hot = hot;
+        t.relation = relation;
+        changed
+    }
+
     pub(super) fn wire_press(&mut self, i: usize, point: Point, ctrl: bool) -> bool {
         if self.wiring.tools.preview.is_some() {
             return true;
@@ -26,6 +67,7 @@ impl Canvas {
         self.hover = jack.map(|j| (i, j));
         if self.wiring.tools.y.is_some() {
             if let Some(j) = jack {
+                self.wiring.tools.pointer = Some(point);
                 self.edit_patch(|w| w.y_click(i, j));
             }
             return true;
@@ -33,7 +75,7 @@ impl Canvas {
         if let Some(j) = jack {
             if ctrl {
                 if let Some(id) = self.wiring.patch.occupied(j) {
-                    self.wiring.tools.select(id, true);
+                    self.wiring.tools.select(self.wiring.patch.target(id), true);
                 }
             } else {
                 if self.wiring.tools.refill.is_none() {
@@ -44,15 +86,33 @@ impl Canvas {
             }
             return true;
         }
-        let cords = Cords {
-            studio: &self.studio,
-            panes: &self.panes,
-            split: self.split.as_ref(),
-            view: self.viewport(),
-            wiring: &self.wiring,
-            hover: None,
-        };
-        if let Some(id) = cords.hit(point) {
+        if let Some(grip) = self.cords().grip(i, point) {
+            self.wiring.tools.select(grip.target, ctrl);
+            if !ctrl {
+                self.wiring.tools.grab = Some(Grab {
+                    grip,
+                    start: point,
+                    tip: point,
+                });
+            }
+            return true;
+        }
+        if pane.tidy {
+            if let Some(r) = self.cords().relation_at(i, point) {
+                let targets = r.targets();
+                let tools = &mut self.wiring.tools;
+                let remove = ctrl && targets.iter().all(|t| tools.selected.contains(t));
+                if !ctrl {
+                    tools.selected.clear();
+                }
+                for target in targets {
+                    if remove || !tools.selected.contains(&target) {
+                        tools.select(target, true);
+                    }
+                }
+                return true;
+            }
+        } else if let Some(id) = self.cords().hit(point) {
             self.wiring.tools.select(id, ctrl);
             return true;
         }

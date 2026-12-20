@@ -19,6 +19,7 @@ mod panel;
 mod placement;
 mod rack;
 mod split;
+mod tidy;
 mod tools;
 mod trace;
 

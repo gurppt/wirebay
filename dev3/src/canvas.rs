@@ -86,12 +86,20 @@ impl Canvas {
 
     fn action(&mut self, action: Action) {
         self.hover = None;
+        self.wiring.tools.hot = None;
+        self.wiring.tools.relation = None;
+        if let Action::Tidy(i) = action {
+            self.active = i;
+            self.panes[i].tidy ^= true;
+            return;
+        }
         if self.wiring.tools.y.is_some()
             && !matches!(action,Action::Split(_) if self.split.is_some())
         {
             self.wiring.tools = Default::default();
         }
         match action {
+            Action::Tidy(_) => unreachable!(),
             Action::Face(i, side) => {
                 self.active = i;
                 let pane = &mut self.panes[i];
@@ -108,8 +116,10 @@ impl Canvas {
                     let split = Split::new(axis);
                     let [a, _, b] = split.areas(self.viewport());
                     let side = self.panes[0].side;
+                    let tidy = self.panes[0].tidy;
                     self.panes.clear();
                     self.add_pane(a, side);
+                    self.panes[0].tidy = tidy;
                     self.add_pane(b, side.opposite());
                     self.split = Some(split);
                 }
@@ -132,7 +142,10 @@ impl Canvas {
     }
 
     pub fn dragging(&self) -> bool {
-        self.wiring.drag.is_some() || self.movement.is_some() || self.dividing()
+        self.wiring.drag.is_some()
+            || self.wiring.tools.grab.is_some()
+            || self.movement.is_some()
+            || self.dividing()
     }
 
     // Return false only for a press that should pan the viewport.
@@ -204,6 +217,12 @@ impl Canvas {
                 self.studio.placement = movement.before;
             }
             self.arrange_studio();
+        } else if let Some(grab) = self.wiring.tools.grab.take() {
+            if self.pane_at(point) == Some(grab.grip.pane)
+                && let Some(offset) = grab.offset()
+            {
+                self.edit_patch(|w| w.move_joint(grab.grip.target, Some(offset)));
+            }
         } else if self.wiring.drag.is_some() {
             if let Some(i) = self.pane_at(point) {
                 let pane = &self.panes[i];
@@ -326,6 +345,7 @@ impl Canvas {
                 .map(|j| (i, j))
         });
         let mut changed = self.hover != hover;
+        changed |= self.wire_motion(point, hover.is_some());
         if let Some(drag) = &mut self.wiring.drag
             && let Some(p) = point
         {
@@ -389,7 +409,7 @@ impl Canvas {
             &self.bay,
             chrome::Status {
                 hover: self.hover.map(|(_, j)| j),
-                hint: self.wiring.hint(),
+                hint: self.wiring.hint(&self.bay),
             },
             edit,
         );
