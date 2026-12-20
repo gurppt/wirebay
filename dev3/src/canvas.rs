@@ -144,12 +144,16 @@ impl Canvas {
     pub fn dragging(&self) -> bool {
         self.wiring.drag.is_some()
             || self.wiring.tools.grab.is_some()
+            || self.wiring.tools.pull.is_some()
             || self.movement.is_some()
             || self.dividing()
     }
 
     // Return false only for a press that should pan the viewport.
     pub fn press_with(&mut self, point: Point, ctrl: bool) -> bool {
+        if self.dragging() {
+            return true;
+        }
         self.rename = None;
         let view = self.viewport();
         if !view.contains(point) {
@@ -217,12 +221,18 @@ impl Canvas {
                 self.studio.placement = movement.before;
             }
             self.arrange_studio();
+        } else if let Some(pull) = self.wiring.tools.pull.take() {
+            if self.pane_at(point) == Some(pull.pane) && pull.moved() {
+                self.edit_patch(|w| w.patch.bend(pull));
+            }
+            return;
         } else if let Some(grab) = self.wiring.tools.grab.take() {
             if self.pane_at(point) == Some(grab.grip.pane)
                 && let Some(offset) = grab.offset()
             {
                 self.edit_patch(|w| w.move_joint(grab.grip.target, Some(offset)));
             }
+            return;
         } else if self.wiring.drag.is_some() {
             if let Some(i) = self.pane_at(point) {
                 let pane = &self.panes[i];
@@ -334,6 +344,9 @@ impl Canvas {
                     .physical(pane.camera.logical_pixel(p));
                 movement.follow(&mut self.studio, at)
             });
+        }
+        if self.wiring.tools.pull.is_some() || self.wiring.tools.grab.is_some() {
+            return self.wire_motion(point, false);
         }
         let hover = point.and_then(|p| {
             let i = self.pane_at(p)?;

@@ -117,8 +117,7 @@ impl Wiring {
         }
         if target.is_none() {
             if background == Some(drag.origin.side()) {
-                self.patch.links.retain(|l| l.cable.id != drag.id);
-                self.patch.ys.retain(|y| y.id != drag.id);
+                self.patch.unplug(drag.id);
             }
             return;
         }

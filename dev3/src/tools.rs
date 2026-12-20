@@ -1,5 +1,6 @@
 use crate::{
     assembly::{Distribution, Multipair, Patch},
+    bend::{Pull, Segment},
     cable::JACKETS,
     draw::Point,
     fanout::Grab,
@@ -43,6 +44,8 @@ impl Patch {
 
 #[derive(Default)]
 pub struct Tools {
+    pub pull: Option<Pull>,
+    pub segment: Option<Segment>,
     pub selected: Vec<Target>,
     pub grab: Option<Grab>,
     pub hot: Option<(usize, Target)>,
@@ -56,6 +59,7 @@ pub struct Tools {
 
 impl Tools {
     pub fn select(&mut self, id: Target, add: bool) {
+        self.segment = None;
         if !add {
             self.selected.clear();
         }
@@ -132,7 +136,7 @@ impl Wiring {
                 } else if id == m.id {
                     "C color T trunk A auto"
                 } else {
-                    "C color Del"
+                    "C color A auto Del"
                 };
                 return Some(format!("{what}  {action}"));
             }
@@ -142,6 +146,9 @@ impl Wiring {
         }
         if t.selected.len() > 1 && t.selected.iter().any(|s| !matches!(s, Target::Cord(_))) {
             return Some(format!("{} selected  TIDY details  Esc", t.selected.len()));
+        }
+        if t.segment.is_some() {
+            return Some("Drag curve  A auto  C color".into());
         }
         (!t.selected.is_empty())
             .then(|| format!("{}  Ctrl+click +  Ctrl+M bundle", t.selected.len()))
@@ -239,12 +246,15 @@ impl Wiring {
                     false,
                 );
             }
-            0x61 if matches!(
-                target,
-                Target::Joint(..) | Target::Assembly(_) | Target::Trunk(_)
-            ) =>
-            {
-                self.move_joint(target, None)
+            0x61 => {
+                if let Some(segment) = t.segment {
+                    self.patch.bends.retain(|s| s.segment != segment);
+                } else if matches!(target, Target::Joint(..)) {
+                    self.move_joint(target, None);
+                } else {
+                    self.patch.bends.retain(|s| s.segment.0 != id);
+                    self.move_joint(target, None);
+                }
             }
             _ if matches!(target, Target::Joint(..)) => return false,
             0x4d => {
@@ -252,7 +262,7 @@ impl Wiring {
                     return false;
                 };
                 let mid = m.id;
-                self.patch.pairs.retain(|p| p.id != mid);
+                self.patch.unbundle(mid);
                 *t = Tools::default();
             }
             0x72 => {
@@ -300,8 +310,7 @@ impl Wiring {
                 {
                     return false;
                 }
-                self.patch.links.retain(|l| l.cable.id != id);
-                self.patch.ys.retain(|y| y.id != id);
+                self.patch.unplug(id);
                 *t = Tools::default();
             }
             _ => return false,

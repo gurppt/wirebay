@@ -75,7 +75,11 @@ fn curve(layout: &Layout, a: Point, b: Point) -> [Coord; SAMPLES] {
 }
 
 pub fn internal(camera: &Camera, layout: &Layout, a: Point, b: Point) -> Path {
-    curve(layout, a, b).map(|p| camera.screen(p))
+    let mut path = curve(layout, a, b).map(|p| camera.screen(p));
+    if (a.1, a.0) > (b.1, b.0) {
+        path.reverse();
+    }
+    path
 }
 
 // Each half terminates at the same divider coordinate. Neither its shape nor

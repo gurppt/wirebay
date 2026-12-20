@@ -1,5 +1,6 @@
 use crate::{
     assembly::{Distribution, Link, Multipair},
+    bend::{Hit, Part, Segment},
     cable::{self, Coord, SAMPLES},
     draw::{Bitmap, Point, Rect},
     fanout::{self, Grip},
@@ -22,7 +23,7 @@ pub struct Cords<'a> {
 }
 
 impl Cords<'_> {
-    pub fn hit(&self, point: Point) -> Option<Target> {
+    pub fn hit(&self, point: Point) -> Option<Hit> {
         let mut trace = Trace::Pick { point, hit: None };
         self.trace(&mut trace);
         match trace {
@@ -276,15 +277,34 @@ impl Cords<'_> {
         out.plug(pane.view, p, pane.camera.scale(), ink, n);
     }
 
+    fn curve(
+        &self,
+        out: &mut Trace,
+        i: usize,
+        path: &mut cable::Path,
+        width: f64,
+        ink: Ink,
+        part: Part,
+    ) {
+        let pane = &self.panes[i];
+        self.wiring.patch.reshape(
+            path,
+            Segment(ink.target.id(), part),
+            pane.camera.scale(),
+            self.wiring.tools.pull,
+        );
+        out.segment(pane.view, path, width, ink, Some(part));
+    }
+
     fn internal(&self, out: &mut Trace, i: usize, a: Jack, b: Point, ink: Ink) {
         let pane = &self.panes[i];
-        let path = cable::internal(
+        let mut path = cable::internal(
             &pane.camera,
             self.studio.layout(pane.side),
             self.anchor(a),
             b,
         );
-        out.path(pane.view, &path, pane.camera.scale(), ink);
+        self.curve(out, i, &mut path, pane.camera.scale(), ink, Part::Cord);
         for p in [path[0], path[SAMPLES - 1]] {
             self.plug(out, i, p, ink, None);
         }
@@ -341,11 +361,13 @@ impl Cords<'_> {
                 continue;
             }
             let pos = self.project(index, p);
-            out.path(
-                pane.view,
-                &cable::span(pos, seam, stacked),
+            self.curve(
+                out,
+                index,
+                &mut cable::span(pos, seam, stacked),
                 pane.camera.scale().clamp(0.75, 1.25),
                 ink,
+                Part::Span(index ^ i),
             );
             self.plug(out, index, pos, ink, None);
         }
@@ -412,7 +434,7 @@ impl Multipair {
             let target = |side| Target::Joint(self.id, side);
             let manual =
                 [0, 1].map(|side| c.manual(i, target(side), mean[side], self.offsets[side]));
-            let (path, sides) = if let Some((p, (seam, stacked))) = cross {
+            let (mut path, sides) = if let Some((p, (seam, stacked))) = cross {
                 let side = p ^ i;
                 let joint = manual[side].unwrap_or_else(|| {
                     c.clear_sockets(
@@ -427,7 +449,8 @@ impl Multipair {
                     0..2,
                 )
             };
-            out.path(pane.view, &path, 1.78 * scale, ink);
+            let part = cross.map_or(Part::Trunk, |(p, _)| Part::Span(p ^ i));
+            c.curve(out, i, &mut path, 1.78 * scale, ink, part);
             for side in sides {
                 let joint = if side == 0 || cross.is_some() {
                     path[0]
@@ -440,11 +463,13 @@ impl Multipair {
                 }
                 for &(n, _, ends) in &lanes {
                     let p = c.endpoint(i, ends[side]);
-                    out.path(
-                        pane.view,
-                        &fanout::branch(p, joint, scale),
+                    c.curve(
+                        out,
+                        i,
+                        &mut fanout::branch(p, joint, scale),
                         scale * 0.81,
                         branch(n),
+                        Part::Fan(side),
                     );
                 }
                 c.joint(out, i, target(side), mean[side], joint, ink.color);
@@ -469,6 +494,13 @@ impl Multipair {
                 ink,
                 std::iter::empty(),
             );
+            if let Trace::Pick { hit: Some(h), .. } = out
+                && h.target == ink.target
+                && h.part.is_none()
+            {
+                h.part = Some(part);
+                h.sample = (SAMPLES / 2) as f64;
+            }
         }
     }
 }
@@ -510,11 +542,13 @@ impl Distribution {
                     manual.unwrap_or_else(|| c.clear_sockets(i, fanout::join(p[a], p[b], scale)))
                 });
                 let main = if b.is_some() { !visible(0) } else { a == 0 };
-                out.path(
-                    pane.view,
-                    &cable::span(start, seam, stacked),
+                c.curve(
+                    out,
+                    i,
+                    &mut cable::span(start, seam, stacked),
                     scale * if main { 1.1 } else { 0.85 },
                     ink,
+                    Part::Span(i),
                 );
                 if b.is_none() {
                     c.plug(out, i, start, ink, None);
@@ -534,11 +568,13 @@ impl Distribution {
                 continue;
             }
             for (n, &point) in p.iter().enumerate().filter(|&(n, _)| visible(n)) {
-                out.path(
-                    pane.view,
-                    &fanout::branch(point, joint, scale),
+                c.curve(
+                    out,
+                    i,
+                    &mut fanout::branch(point, joint, scale),
                     scale * if n == 0 { 1.1 } else { 0.85 },
                     ink,
+                    Part::Y(n),
                 );
             }
             c.joint(out, i, target, base, joint, ink.color);

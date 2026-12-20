@@ -1,4 +1,5 @@
 use super::*;
+use crate::bend::{Pull, Segment};
 use crate::fanout::Grab;
 
 impl Canvas {
@@ -28,6 +29,9 @@ impl Canvas {
 
     pub(super) fn wire_motion(&mut self, point: Option<Point>, socket: bool) -> bool {
         let t = &mut self.wiring.tools;
+        if let Some(g) = &mut t.pull {
+            return point.is_some_and(|p| std::mem::replace(&mut g.tip, p) != p);
+        }
         if let Some(g) = &mut t.grab {
             return point.is_some_and(|p| std::mem::replace(&mut g.tip, p) != p);
         }
@@ -112,8 +116,21 @@ impl Canvas {
                 }
                 return true;
             }
-        } else if let Some(id) = self.cords().hit(point) {
-            self.wiring.tools.select(id, ctrl);
+        } else if let Some(hit) = self.cords().hit(point) {
+            let t = &mut self.wiring.tools;
+            t.select(hit.target, ctrl);
+            if !ctrl && let Some(part) = hit.part {
+                let segment = Segment(hit.target.id(), part);
+                t.segment = Some(segment);
+                t.pull = Some(Pull {
+                    segment,
+                    pane: i,
+                    start: point,
+                    tip: point,
+                    scale: pane.camera.scale(),
+                    sample: hit.sample,
+                });
+            }
             return true;
         }
         if !ctrl {

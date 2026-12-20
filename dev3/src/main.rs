@@ -1,5 +1,6 @@
 mod assembly;
 mod bay;
+mod bend;
 mod cable;
 mod camera;
 mod canvas;

@@ -206,8 +206,10 @@ fn joints_preview_cancel_commit_follow_local_rack_and_reset() {
         assert_eq!(c.wiring.patch.links, initial.links);
         assert_eq!(c.wiring.patch.ys[0].ends, initial.ys[0].ends);
         check_edit(&mut c, &initial);
-        c.press((180, 392));
-        c.release((220, 392));
+        // The moved Y can cover the left side of the rack title.
+        c.press((350, 392));
+        assert!(c.movement.is_some());
+        c.release((390, 392));
         let at = (end.0 + if follows { 40 } else { 0 }, end.1);
         c.press(at);
         assert_eq!(c.wiring.tools.single(), Some(target));
@@ -223,9 +225,11 @@ fn joints_preview_cancel_commit_follow_local_rack_and_reset() {
 fn whole_color_preserves_local_overrides_until_cycled_back_to_inherit() {
     let mut c = Canvas::new(800, 600);
     c.press((535, 271));
+    c.release((535, 271));
     assert_eq!(c.wiring.tools.single(), Some(Target::Lane(1)));
     c.key(0x63);
     c.press((563, 409));
+    c.release((563, 409));
     assert_eq!(c.wiring.tools.single(), Some(Target::Assembly(4)));
     c.key(0x74);
     assert_eq!(c.wiring.tools.single(), Some(Target::Trunk(4)));
@@ -247,6 +251,7 @@ fn whole_color_preserves_local_overrides_until_cycled_back_to_inherit() {
         assert!(c.history(true, None));
     }
     c.press((535, 271));
+    c.release((535, 271));
     for _ in 0..2 {
         c.key(0x63);
     }
@@ -258,6 +263,7 @@ fn multipair_preview_is_temporary_and_dissociation_preserves_every_cord() {
     let mut c = Canvas::new(800, 600);
     let initial = c.wiring.patch.clone();
     c.press((563, 405));
+    c.release((563, 405));
     assert!(c.command(0x4d));
     let loose = c.wiring.patch.clone();
     assert!(loose.pairs.is_empty());
@@ -298,6 +304,7 @@ fn unplug_and_refill_keep_lane_number_and_identity() {
     let initial = c.wiring.patch.clone();
     let lane = initial.links[2].cable;
     c.press((372, 551));
+    c.release((372, 551));
     assert_eq!(c.wiring.tools.single(), Some(Target::Lane(lane.id)));
     c.key(0xffff);
     let reserved = c.wiring.patch.clone();
@@ -411,6 +418,70 @@ fn pixels(c: &mut Canvas, i: usize) -> Vec<Pixel> {
         .take(view.h as usize)
         .flat_map(|row| row[view.x as usize..view.right() as usize].iter().copied())
         .collect()
+}
+
+#[test]
+fn pulls_keep_pins_cancel_and_commit_once_even_over_a_socket() {
+    use crate::bend::Part;
+    for (p, part) in [
+        ((535, 271), Part::Fan(0)),
+        ((563, 409), Part::Trunk),
+        ((203, 277), Part::Y(1)),
+    ] {
+        let mut c = Canvas::new(800, 600);
+        let initial = c.wiring.patch.clone();
+        let q = socket(&c, 0, initial.links[2].cable.a);
+        c.press(p);
+        assert_eq!(c.wiring.tools.pull.unwrap().segment.1, part);
+        c.point_at(Some(q));
+        assert!(c.hover.is_none());
+        c.key(0xff1b);
+        assert!(!c.dragging());
+        assert!(!c.history(false, None));
+        c.press(p);
+        c.release(q);
+        assert!(c.hover.is_none());
+        let bent = c.wiring.patch.clone();
+        assert_eq!(bent.bends.len(), 1);
+        assert_eq!(bent.links, initial.links);
+        assert_eq!(bent.pairs, initial.pairs);
+        assert_eq!(bent.ys, initial.ys);
+        c.key(0x61);
+        assert_eq!(c.wiring.patch, initial);
+        check_edit(&mut c, &bent);
+    }
+}
+
+#[test]
+fn crossing_pull_changes_only_the_grabbed_half() {
+    let mut c = Canvas::new(1024, 600);
+    c.action(Action::Split(Axis::Columns));
+    let a = Jack::Bay(Rear, Row::Top, 12);
+    let b = Jack::Bay(Front, Row::Bottom, 14);
+    let start = socket(&c, 0, a);
+    c.press(start);
+    c.release(socket(&c, 1, b));
+    c.point_at(None);
+    let initial = c.wiring.patch.clone();
+    let before = [0, 1].map(|i| pixels(&mut c, i));
+    let seam = c.split.as_ref().unwrap().seam(c.viewport(), 6);
+    // The local trunk crosses the middle of the span.
+    let (x, y) = crate::cable::span((start.0 as f64, start.1 as f64), seam, false)[48];
+    let p = (x as i32, y as i32);
+    c.press(p);
+    assert_eq!(
+        c.wiring.tools.pull.unwrap().segment.1,
+        crate::bend::Part::Span(0)
+    );
+    c.release((p.0 - 38, p.1 + 41));
+    c.key(0xff1b);
+    assert!(pixels(&mut c, 0) != before[0]);
+    assert!(pixels(&mut c, 1) == before[1]);
+    check_edit(&mut c, &initial);
+    let changed = pixels(&mut c, 0);
+    c.pan(1, (40, 75));
+    c.zoom((700, 300), true);
+    assert!(pixels(&mut c, 0) == changed);
 }
 
 #[test]

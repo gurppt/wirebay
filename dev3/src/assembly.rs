@@ -73,12 +73,32 @@ impl Distribution {
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Patch {
+    pub bends: Vec<crate::bend::Shape>,
     pub links: Vec<Link>,
     pub pairs: Vec<Multipair>,
     pub ys: Vec<Distribution>,
 }
 
 impl Patch {
+    pub fn unbundle(&mut self, mid: u64) {
+        let m = self
+            .pairs
+            .remove(self.pairs.iter().position(|p| p.id == mid).unwrap());
+        self.bends.retain(|s| {
+            s.segment.0 != mid
+                && !(m.lane(s.segment.0).is_some()
+                    && matches!(s.segment.1, crate::bend::Part::Fan(_)))
+        });
+    }
+
+    pub fn unplug(&mut self, id: u64) {
+        if self.bundle(id).is_none() {
+            self.bends.retain(|s| s.segment.0 != id);
+        }
+        self.links.retain(|l| l.cable.id != id);
+        self.ys.retain(|y| y.id != id);
+    }
+
     pub fn reference() -> Self {
         let mut patch = Self::default();
         for (i, n) in [7, 8, 5, 6].into_iter().enumerate() {
