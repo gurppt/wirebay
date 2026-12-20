@@ -462,7 +462,13 @@ impl Multipair {
                     );
                 }
             }
-            out.badge(pane.view, path[SAMPLES / 2], self.lanes.len(), ink);
+            out.badge(
+                pane.view,
+                path[SAMPLES / 2],
+                self.lanes.len(),
+                ink,
+                std::iter::empty(),
+            );
         }
     }
 }

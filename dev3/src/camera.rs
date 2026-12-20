@@ -2,6 +2,7 @@ use crate::draw::{Bitmap, Point, Rect};
 
 const ZOOM: [u16; 12] = [50, 63, 75, 88, 100, 125, 150, 175, 200, 250, 300, 400];
 
+#[derive(Clone, PartialEq)]
 pub struct Camera {
     offset: (f64, f64),
     step: usize,

@@ -153,6 +153,13 @@ pub enum Jack {
 }
 
 impl Jack {
+    pub fn device(self) -> Device {
+        match self {
+            Self::Bay(..) => Samson,
+            Self::Unit(d, _) => d,
+        }
+    }
+
     // Passive bay points can be used on either end of a distribution.
     pub fn source(self) -> bool {
         !matches!(self, Self::Unit(_, port) if port.input())

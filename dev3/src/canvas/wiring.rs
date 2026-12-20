@@ -15,7 +15,7 @@ impl Canvas {
         !self.dragging() && self.rename.is_none() && self.edit_patch(|w| w.command(key))
     }
 
-    fn cords(&self) -> Cords<'_> {
+    pub(super) fn cords(&self) -> Cords<'_> {
         Cords {
             studio: &self.studio,
             panes: &self.panes,

@@ -434,6 +434,41 @@ fn fractional_rack_move_matches_a_fresh_projection_in_both_panes() {
 }
 
 #[test]
+fn tidy_merges_non_adjacent_rows_and_uses_effective_lane_colors() {
+    let mut c = Canvas::new(800, 600);
+    c.action(Action::Tidy(0));
+    let p = &mut c.wiring.patch;
+    p.links[0].cable.a = Jack::Bay(Rear, Row::Top, 22);
+    p.pairs[0].color = 1;
+    p.pairs[0].lanes[1].color = Some(2);
+    p.pairs[0].trunk = Some(3);
+    let groups = c.cords().relations(0);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].hint(&c.bay), "x2  Samson - DL241 B1 Y1");
+    assert_eq!(groups[2].targets(), [Target::Assembly(5)]);
+    c.wiring.patch.links.remove(1);
+    assert_eq!(c.cords().relations(0)[0].hint(&c.bay), "x1  Samson - DL241");
+}
+
+#[test]
+fn tidy_keeps_one_pair_for_local_and_crossing_members_and_a_bay_loop() {
+    let mut c = Canvas::new(1024, 600);
+    c.action(Action::Split(Axis::Columns));
+    c.action(Action::Face(1, Rear));
+    c.wiring.patch.pairs.clear();
+    c.wiring.patch.links[1].split_from = Some(0);
+    c.wiring.patch.links[2].cable.b = Jack::Bay(Rear, Row::Top, 13);
+    for i in [0, 1] {
+        c.action(Action::Tidy(i));
+        let groups = c.cords().relations(i);
+        assert_eq!(groups.len(), 4);
+        assert_eq!(groups[0].targets(), [Target::Cord(0), Target::Cord(1)]);
+        assert_eq!(groups[1].hint(&c.bay), "x1  Samson - Samson");
+        c.render();
+    }
+}
+
+#[test]
 fn tidy_selects_real_lanes_and_preserves_history_including_redo() {
     let mut c = Canvas::new(800, 600);
     let patch = c.wiring.patch.clone();
@@ -443,12 +478,9 @@ fn tidy_selects_real_lanes_and_preserves_history_including_redo() {
     c.action(Action::Tidy(0));
     let tidy = pixels(&mut c, 0);
     assert!(tidy != original);
-    let badge = (471, 326);
+    let badge = (32, 378);
     c.point_at(Some(badge));
-    assert_eq!(
-        c.wiring.hint(&c.bay).as_deref(),
-        Some("x2  Bot:DL241 - DL241")
-    );
+    assert_eq!(c.wiring.hint(&c.bay).as_deref(), Some("x2  Samson - DL241"));
     c.press(badge);
     assert_eq!(c.wiring.tools.selected, [Target::Lane(0), Target::Lane(1)]);
     c.action(Action::Tidy(0));

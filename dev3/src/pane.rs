@@ -21,6 +21,7 @@ pub struct Pane {
     pub camera: Camera,
     pub side: Side,
     pub tidy: bool,
+    pub routes: std::cell::RefCell<Option<crate::tidy::Projection>>,
     faces: Vec<Face>,
     titles: [Bitmap; 2],
 }
@@ -31,6 +32,7 @@ impl Pane {
             view,
             side,
             tidy: false,
+            routes: Default::default(),
             camera: Camera::fit(view, bounds),
             faces: Vec::new(),
             titles: std::array::from_fn(|_| Bitmap::new(0, 0)),

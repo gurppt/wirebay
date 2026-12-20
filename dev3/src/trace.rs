@@ -84,7 +84,14 @@ impl Trace<'_> {
         Rect::new(p.0.round() as i32 - w / 2, p.1.round() as i32 - 9, w, 18)
     }
 
-    pub fn badge(&mut self, clip: Rect, p: Coord, n: usize, ink: Ink) {
+    pub fn badge(
+        &mut self,
+        clip: Rect,
+        p: Coord,
+        n: usize,
+        ink: Ink,
+        colors: impl Iterator<Item = usize>,
+    ) {
         let rect = Self::badge_rect(p, n);
         let Rect { x, y, w, .. } = rect;
         match self {
@@ -97,11 +104,21 @@ impl Trace<'_> {
                 };
                 frame.bevel(rect, rgb(edge), rgb(0x142034), rgb(0x070b12));
                 if ink.color == cable::MIXED {
-                    for (n, color) in [0xff8681, 0xffd96d, 0x68ceff].into_iter().enumerate() {
-                        frame.fill(
-                            Rect::new(x + n as i32 * w / 3, y + 16, w / 3, 2),
-                            rgb(color),
-                        );
+                    let mut counts = [0; JACKETS.len()];
+                    for color in colors {
+                        counts[color] += 1;
+                    }
+                    let extra = w - counts.iter().filter(|&&c| c > 0).count() as i32 * 2;
+                    let (mut left, mut total) = (0, 0);
+                    for (jacket, count) in JACKETS.iter().zip(counts) {
+                        if count == 0 {
+                            continue;
+                        }
+                        let before = total;
+                        total += count;
+                        let size = 2 + extra * total / n as i32 - extra * before / n as i32;
+                        frame.fill(Rect::new(x + left, y + 15, size, 3), rgb(jacket[1]));
+                        left += size;
                     }
                 }
                 let fg = rgb(0xfff6df);

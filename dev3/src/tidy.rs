@@ -1,52 +1,17 @@
 //! A pane-local projection of occupied connections. No synthetic cable IDs.
+mod edges;
 mod route;
 
 use crate::{
     cable::{self, MIXED},
     cords::Cords,
-    draw::{Bitmap, Point, Rect},
-    geometry::Studio,
+    draw::{Bitmap, Point},
     interaction::Wiring,
-    model::{Bay, Device, Jack, Row, Side},
+    model::{Bay, Device, Jack},
     tools::Target,
     trace::{Ink, Trace},
 };
 use route::Route;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Node {
-    Unit(Device),
-    Strip(Side, usize),
-}
-
-impl Node {
-    fn of(studio: &Studio, jack: Jack) -> Self {
-        match jack {
-            Jack::Unit(d, _) => Self::Unit(d),
-            Jack::Bay(side, row, n) => {
-                let l = studio.layout(side);
-                let x = l.x(n);
-                let index = l
-                    .sections
-                    .iter()
-                    .position(|s| s.row == row && (s.rect.x..s.rect.right()).contains(&x))
-                    .unwrap();
-                Self::Strip(side, index)
-            }
-        }
-    }
-
-    fn rect(self, c: &Cords, i: usize) -> Rect {
-        let pane = &c.panes[i];
-        let layout = c.studio.layout(pane.side);
-        pane.camera.project(match self {
-            Self::Unit(d) => layout.rect(d),
-            Self::Strip(_, n) => layout.sections[n]
-                .rect
-                .translated((layout.bay.x, layout.bay.y)),
-        })
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Member {
@@ -54,6 +19,7 @@ struct Member {
     target: Target,
     color: usize,
     seam: u64,
+    span: Span,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,11 +29,22 @@ enum Span {
     HiddenEnd,
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Relation {
-    nodes: [Node; 2],
-    span: Span,
+    nodes: [Device; 2],
     members: Vec<Member>,
+}
+
+// One projection per pane. Selection and hover only change ink.
+pub struct Projection {
+    placement: crate::placement::Placement,
+    camera: crate::camera::Camera,
+    view: crate::draw::Rect,
+    viewport: crate::draw::Rect,
+    side: crate::model::Side,
+    axis: Option<crate::split::Axis>,
+    groups: Vec<Relation>,
+    routes: Vec<Option<Route>>,
 }
 
 impl Relation {
@@ -81,14 +58,19 @@ impl Relation {
     }
 
     pub fn hint(&self, bay: &Bay) -> String {
-        let [a, b] = self.members[0].ends.map(|j| match j {
-            Jack::Unit(d, _) => bay.names[d as usize].clone(),
-            Jack::Bay(_, row, n) => {
-                let d = bay.rows[row as usize][n - 1].device;
-                let row = if row == Row::Top { "Top" } else { "Bot" };
-                format!("{row}:{}", bay.names[d as usize])
-            }
+        let [a, b] = self.nodes.map(|d| match d {
+            Device::Samson => "Samson",
+            _ => &bay.names[d as usize],
         });
+        let mut colors = String::new();
+        if self.color() == MIXED {
+            for (i, label) in ["R", "B", "Y", "G"].iter().enumerate() {
+                let count = self.members.iter().filter(|m| m.color == i).count();
+                if count > 0 {
+                    colors.push_str(&format!(" {label}{count}"));
+                }
+            }
+        }
         let y = if self
             .members
             .iter()
@@ -98,7 +80,7 @@ impl Relation {
         } else {
             ""
         };
-        format!("x{}  {a} - {b}{y}", self.members.len())
+        format!("x{}  {a} - {b}{colors}{y}", self.members.len())
     }
 
     pub fn targets(&self) -> Vec<Target> {
@@ -128,7 +110,7 @@ impl Wiring {
 }
 
 impl Cords<'_> {
-    fn relations(&self, i: usize) -> Vec<Relation> {
+    pub(crate) fn relations(&self, i: usize) -> Vec<Relation> {
         let side = self.panes[i].side;
         let other = self.panes.get(1 - i).map(|p| p.side);
         let mut groups: Vec<Relation> = Vec::new();
@@ -136,7 +118,7 @@ impl Cords<'_> {
             let [a, b] = m.ends.map(Jack::side);
             // Orient split relations local end first. A lone face shows only
             // its plug, just as in the detailed view.
-            let span = if a != b {
+            m.span = if a != b {
                 if a != side {
                     m.ends.swap(0, 1);
                 }
@@ -164,19 +146,15 @@ impl Cords<'_> {
             } else {
                 Span::Local
             };
-            let nodes = m.ends.map(|j| Node::of(self.studio, j));
-            if let Some(g) = groups.iter_mut().find(|g| {
-                g.span == span
-                    && (g.nodes == nodes || span == Span::Local && g.nodes == [nodes[1], nodes[0]])
-            }) {
-                if nodes != g.nodes {
-                    m.ends.swap(0, 1);
-                }
+            let nodes = m.ends.map(Jack::device);
+            if let Some(g) = groups
+                .iter_mut()
+                .find(|g| g.nodes == nodes || g.nodes == [nodes[1], nodes[0]])
+            {
                 g.members.push(m);
             } else {
                 groups.push(Relation {
                     nodes,
-                    span,
                     members: vec![m],
                 });
             }
@@ -199,6 +177,7 @@ impl Cords<'_> {
                         target,
                         color,
                         seam,
+                        span: Span::Local,
                     },
                     from.map(|p| [p, 1 - p]),
                 );
@@ -217,6 +196,7 @@ impl Cords<'_> {
                         target: Target::Assembly(y.id),
                         color: y.color,
                         seam: y.id,
+                        span: Span::Local,
                     },
                     split.then_some([y.panels[0], y.panels[n]]),
                 );
@@ -238,7 +218,29 @@ impl Cords<'_> {
     fn routes(&self, i: usize, groups: &[Relation], out: &mut Trace) -> Option<usize> {
         let pane = &self.panes[i];
         let tools = &self.wiring.tools;
-        let routes = Route::arrange(self, i, groups);
+        let mut cache = pane.routes.borrow_mut();
+        let axis = self.split.map(|s| s.axis);
+        if !cache.as_ref().is_some_and(|p| {
+            p.camera == pane.camera
+                && p.view == pane.view
+                && p.viewport == self.view
+                && p.side == pane.side
+                && p.axis == axis
+                && p.placement == self.studio.placement
+                && p.groups == groups
+        }) {
+            *cache = Some(Projection {
+                camera: pane.camera.clone(),
+                view: pane.view,
+                viewport: self.view,
+                side: pane.side,
+                axis,
+                placement: self.studio.placement.clone(),
+                groups: groups.to_vec(),
+                routes: Route::arrange(self, i, groups),
+            });
+        }
+        let routes = &cache.as_ref().unwrap().routes;
         let mut hit = None;
         // Badges above all curves, including when two Ys share a target.
         for badges in [false, true] {
@@ -255,7 +257,13 @@ impl Cords<'_> {
                         || g.members.iter().all(|m| tools.selected.contains(&m.target)),
                 };
                 if badges {
-                    out.badge(pane.view, route.badge, g.members.len(), ink);
+                    out.badge(
+                        pane.view,
+                        route.badge,
+                        g.members.len(),
+                        ink,
+                        g.members.iter().map(|m| m.color),
+                    );
                 } else {
                     route.trace(out, pane, ink);
                 }
@@ -280,7 +288,7 @@ impl Cords<'_> {
                 for jack in m
                     .ends
                     .into_iter()
-                    .take(if g.span == Span::Local { 2 } else { 1 })
+                    .take(if m.span == Span::Local { 2 } else { 1 })
                 {
                     let (x, y) = layout.anchor(jack);
                     let p = pane.camera.screen((x as f64, y as f64));
@@ -297,7 +305,10 @@ impl Cords<'_> {
         if let Some((i, g)) = &self.wiring.tools.relation {
             for m in &g.members {
                 for (n, jack) in m.ends.into_iter().enumerate() {
-                    let pane = &self.panes[if g.span == Span::Across { i ^ n } else { *i }];
+                    if n == 1 && m.span == Span::HiddenEnd {
+                        continue;
+                    }
+                    let pane = &self.panes[if m.span == Span::Across { i ^ n } else { *i }];
                     frame.set_clip(pane.view);
                     cable::highlight(
                         frame,
