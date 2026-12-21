@@ -1,17 +1,26 @@
 use crate::{
+    catalog::Model,
     draw::{Bitmap, Font, Rect, rgb},
-    geometry::Module,
-    model::{Device, Side},
+    geometry::{CHANNEL_PORTS, Module},
+    model::{Device, Port, Side},
     panel,
 };
 
-pub fn draw(module: &Module, side: Side) -> Bitmap {
+pub fn draw(module: &Module, side: Side, tag: Option<&str>) -> Bitmap {
     let bounds = Rect::new(0, 0, module.rect.w, module.rect.h);
-    let mut face = panel::chassis(bounds, side, module.device.color(), module.title);
-    if module.device == Device::Behringer {
+    if let Some(panel) = &module.panel {
+        return panel.draw(module, side);
+    }
+    let mut face = panel::chassis(bounds, side, module.body, &module.title, tag);
+    let umc = matches!(module.device, Device::Native(_, Model::Umc1820));
+    if umc {
         interface(&mut face, side);
+    } else if module.device.is_pedal() {
+        if side == Side::Front {
+            footpad(&mut face);
+        }
     } else {
-        panel::channel_pair(&mut face, side);
+        panel::channel_pair(&mut face, side, tag.is_none());
         if side == Side::Front {
             for (x, label) in [(22, "CHANNEL 1"), (bounds.w / 2 + 11, "CHANNEL 2")] {
                 let width = bounds.w / 2 - 33;
@@ -25,18 +34,34 @@ pub fn draw(module: &Module, side: Side) -> Bitmap {
             }
         }
     }
-    let (font, y) = if module.device == Device::Behringer && side == Side::Rear {
+    let (font, y) = if umc && side == Side::Rear {
         (Font::Point, 34)
     } else {
         (Font::Label, 32)
     };
-    for (port, jack) in module.ports() {
-        let label = port.label();
+    for (i, (port, jack)) in module.ports().enumerate() {
+        let label = match port {
+            Port::Socket(..) => CHANNEL_PORTS[i].label(),
+            _ => port.label(),
+        };
         let label_x = jack.x + (jack.w - font.width(&label)) / 2;
         face.text((label_x, y), &label, font, rgb(0xf0f6f5));
         panel::socket(&mut face, jack, side);
     }
     face
+}
+
+fn footpad(face: &mut Bitmap) {
+    let x = face.bounds().w / 2 - 25;
+    face.bevel(
+        Rect::new(x, 32, 50, 42),
+        rgb(0x9aafbe),
+        rgb(0x202c40),
+        rgb(0x11192c),
+    );
+    for y in (38..70).step_by(6) {
+        face.fill(Rect::new(x + 5, y, 40, 2), rgb(0x45566b));
+    }
 }
 
 fn interface(face: &mut Bitmap, side: Side) {

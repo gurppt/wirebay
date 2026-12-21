@@ -1,5 +1,6 @@
 use crate::{
     cable::{Cable, JACKETS},
+    catalog::initial::*,
     draw::Point,
     model::{Device, Jack, Port, Row, Side},
 };
@@ -99,18 +100,31 @@ impl Patch {
         self.ys.retain(|y| y.id != id);
     }
 
+    pub fn disconnect(&mut self, device: Device) {
+        let links = self
+            .links
+            .iter()
+            .map(|l| l.cable)
+            .filter(|c| c.a.device() == device || c.b.device() == device)
+            .map(|c| c.id);
+        let ys = self
+            .ys
+            .iter()
+            .filter(|y| y.ends.iter().any(|j| j.device() == device))
+            .map(|y| y.id);
+        for id in links.chain(ys).collect::<Vec<_>>() {
+            self.unplug(id);
+        }
+    }
+
     pub fn reference() -> Self {
         let mut patch = Self::default();
         for (i, n) in [7, 8, 5, 6].into_iter().enumerate() {
-            let unit = if i < 2 {
-                Device::Drawmer
-            } else {
-                Device::Alesis
-            };
+            let unit = if i < 2 { DRAWMER } else { ALESIS };
             patch.links.push(Link {
                 cable: Cable {
                     id: i as u64,
-                    a: Jack::Bay(Side::Rear, Row::Bottom, n),
+                    a: Jack::Bay(SAMSON, Side::Rear, Row::Bottom, n),
                     b: Jack::Unit(unit, Port::In(1 + (i % 2) as u8)),
                     color: i,
                 },
@@ -122,9 +136,9 @@ impl Patch {
             id: 5,
             color: 2,
             ends: [
-                Jack::Unit(Device::Behringer, Port::Out(8)),
-                Jack::Bay(Side::Rear, Row::Bottom, 19),
-                Jack::Bay(Side::Rear, Row::Bottom, 15),
+                Jack::Unit(UMC, Port::Out(8)),
+                Jack::Bay(SAMSON, Side::Rear, Row::Bottom, 19),
+                Jack::Bay(SAMSON, Side::Rear, Row::Bottom, 15),
             ],
             panels: [0; 3],
             offset: None,
@@ -183,10 +197,7 @@ impl Patch {
             }
             // Orient fan-outs by similarity to the first cable, without
             // rewriting any underlying link (including its original color).
-            let unit = |j| match j {
-                Jack::Bay(..) => Device::Samson,
-                Jack::Unit(d, _) => d,
-            };
+            let unit = Jack::device;
             let score =
                 |a, b| u8::from(unit(first.a) == unit(a)) + u8::from(unit(first.b) == unit(b));
             let reversed = score(c.b, c.a) > score(c.a, c.b);
@@ -214,8 +225,8 @@ mod tests {
             patch.links.push(Link {
                 cable: Cable {
                     id: n,
-                    a: Jack::Bay(Side::Rear, Row::Top, n as usize),
-                    b: Jack::Bay(Side::Rear, Row::Bottom, n as usize),
+                    a: Jack::Bay(SAMSON, Side::Rear, Row::Top, n as usize),
+                    b: Jack::Bay(SAMSON, Side::Rear, Row::Bottom, n as usize),
                     color: 0,
                 },
                 split_from: None,
@@ -233,7 +244,7 @@ mod tests {
         assert!(patch.propose(&ids, 14).is_none());
         patch.pairs.push(patch.propose(&[1, 2], 18).unwrap());
         assert!(patch.propose(&[2, 3], 19).is_none());
-        patch.links[2].cable.a = Jack::Bay(Side::Front, Row::Top, 3);
+        patch.links[2].cable.a = Jack::Bay(SAMSON, Side::Front, Row::Top, 3);
         assert!(patch.propose(&[3, 4], 19).is_none());
     }
 

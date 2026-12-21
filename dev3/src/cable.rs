@@ -52,8 +52,12 @@ fn curve(layout: &Layout, a: Point, b: Point) -> [Coord; SAMPLES] {
     // Fan out from the two sockets flanking a strip name. Blend back into
     // the hanging curve beyond the strip, without moving either plug.
     let mut clearance = 0.;
-    let local = layout.bay_local(a);
-    if local.1 == layout.socket(Row::Bottom, 1).center().1
+    if let Some(bay) = layout
+        .modules
+        .iter()
+        .find(|m| m.device.is_bay() && m.rect.contains(a))
+        && let local = (a.0 - bay.rect.x, a.1 - bay.rect.y)
+        && local.1 == layout.socket(Row::Bottom, 1).center().1
         && let Some(section) = layout
             .sections
             .iter()

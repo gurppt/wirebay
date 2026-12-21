@@ -67,7 +67,7 @@ pub struct Pane {
     pub rear: RearView,
     pub routes: std::cell::RefCell<Option<crate::tidy::Projection>>,
     faces: Vec<Face>,
-    titles: [Bitmap; 2],
+    titles: Vec<Bitmap>,
 }
 
 impl Pane {
@@ -79,7 +79,7 @@ impl Pane {
             routes: Default::default(),
             camera: Camera::fit(view, bounds),
             faces: Vec::new(),
-            titles: std::array::from_fn(|_| Bitmap::new(0, 0)),
+            titles: Vec::new(),
         }
     }
 
@@ -107,8 +107,9 @@ impl Pane {
         self.titles[i] = self.camera.rasterize(rack::title(name));
     }
 
-    pub fn update_faces(&mut self, layout: &Layout, bay: &Bay, names: &[String; 2]) {
+    pub fn update_faces(&mut self, layout: &Layout, bay: &Bay, names: &[String]) {
         self.faces.clear();
+        self.titles.resize_with(names.len(), || Bitmap::new(0, 0));
         for (i, name) in names.iter().enumerate() {
             self.update_title(i, name);
         }
@@ -120,15 +121,26 @@ impl Pane {
     pub fn refresh_positions(&mut self, layout: &Layout, bay: &Bay) {
         for module in &layout.modules {
             self.cache_face(module.device, module.rect, || {
-                equipment::draw(module, layout.side)
+                let tag =
+                    matches!(module.device, Device::Native(..)).then(|| bay.tag(module.device));
+                if module.device.is_bay() {
+                    bay::draw(bay, layout, module, tag.as_deref())
+                } else {
+                    equipment::draw(module, layout.side, tag.as_deref())
+                }
             });
         }
-        self.cache_face(Device::Samson, layout.bay, || bay::draw(bay, layout));
     }
 
-    pub fn update_bay(&mut self, layout: &Layout, bay: &Bay) {
-        self.faces.retain(|f| f.device != Device::Samson);
-        self.cache_face(Device::Samson, layout.bay, || bay::draw(bay, layout));
+    pub fn forget(&mut self, device: Device) {
+        self.faces.retain(|f| f.device != device);
+        self.rear.exceptions.retain(|e| e.0 != device);
+        *self.routes.get_mut() = None;
+    }
+
+    pub fn update_face(&mut self, layout: &Layout, bay: &Bay, device: Device) {
+        self.faces.retain(|f| f.device != device);
+        self.refresh_positions(layout, bay);
     }
 
     fn cache_face(&mut self, device: Device, rect: Rect, draw: impl FnOnce() -> Bitmap) {
@@ -164,15 +176,25 @@ impl Pane {
         }
     }
 
-    pub fn draw(&self, frame: &mut Bitmap, studio: &Studio, movement: Option<&Movement>) {
+    pub fn draw(
+        &self,
+        frame: &mut Bitmap,
+        studio: &Studio,
+        movement: Option<&Movement>,
+        selected: Option<Device>,
+    ) {
         self.grid(frame);
         let layout = studio.layout(self.side);
-        let active = movement.filter(|m| m.moved());
+        let placement = studio.placement_for(self.side);
+        let active = movement.filter(|m| m.moved() && (studio.linked() || m.side == self.side));
         let picked = active.map(|m| m.pick);
         let paint = |frame: &mut Bitmap, device| {
             let origin = self.camera.project(layout.rect(device));
             let face = self.faces.iter().find(|f| f.device == device).unwrap();
             frame.blit(&face.image, (origin.x, origin.y));
+            if selected == Some(device) && picked.is_none() {
+                rack::outline(frame, &self.camera, layout.rect(device), 0xffc15d);
+            }
             if self.side == Side::Rear
                 && let Some(mode) = self.rear.exception(device)
             {
@@ -185,17 +207,17 @@ impl Pane {
                 frame.fill(Rect::new(origin.x + 2, origin.y + 2, 3, 10), color);
             }
         };
-        for &layer in &studio.placement.layers {
+        for &layer in &placement.layers {
             match layer {
                 Layer::Rack(i) => {
                     rack::draw(
                         frame,
                         &self.camera,
-                        layout.rack(&studio.placement, i),
+                        layout.rack(placement, i),
                         &self.titles[i],
                         picked == Some(Pick::Rack(i)),
                     );
-                    for &d in &studio.placement.racks[i].devices {
+                    for &d in &placement.racks[i].devices {
                         if picked != Some(Pick::Device(d)) {
                             paint(frame, d);
                         }

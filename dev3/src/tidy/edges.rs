@@ -22,12 +22,11 @@ pub(super) struct Edge {
 impl Borders {
     pub fn new(studio: &Studio, side: Side) -> Self {
         let l = studio.layout(side);
+        let placement = studio.placement_for(side);
         Self {
-            devices: std::iter::once(l.bay)
-                .chain(l.modules.iter().map(|m| m.rect))
-                .collect(),
-            racks: (0..studio.placement.racks.len())
-                .map(|i| l.rack(&studio.placement, i).bounds)
+            devices: l.modules.iter().map(|m| m.rect).collect(),
+            racks: (0..placement.racks.len())
+                .map(|i| l.rack(placement, i).bounds)
                 .collect(),
         }
     }

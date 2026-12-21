@@ -1,28 +1,15 @@
 use crate::{
     draw::{Bitmap, Font, Rect, rgb},
-    geometry::Layout,
-    model::{Bay, Device, Mode, PAIRS, Row},
+    geometry::{Layout, Module},
+    model::{Bay, Mode, PAIRS, Row},
     panel,
 };
 
-pub fn draw(bay: &Bay, layout: &Layout) -> Bitmap {
-    let w = layout.bay.w;
-    let bounds = Rect::new(0, 0, w, layout.bay.h);
-    let mut face = panel::chassis(
-        bounds,
-        layout.side,
-        Device::Samson.color(),
-        "Samson S-Patch Plus",
-    );
-    for (offset, mode, text) in [
-        (264, Mode::Normal, "Normal"),
-        (177, Mode::Half, "Half"),
-        (105, Mode::Thru, "Thru"),
-    ] {
-        let x = w - offset;
-        switch(&mut face, x, 18, mode);
-        face.text((x + 12, 10), text, Font::Label, rgb(0xf1ebda));
-    }
+pub fn draw(bay: &Bay, layout: &Layout, module: &Module, tag: Option<&str>) -> Bitmap {
+    let state = &bay.states[&module.device];
+    let w = module.rect.w;
+    let bounds = Rect::new(0, 0, w, module.rect.h);
+    let mut face = panel::chassis(bounds, layout.side, module.body, &module.title, tag);
 
     face.bevel(
         Rect::new(29, 32, w - 58, 181),
@@ -41,13 +28,25 @@ pub fn draw(bay: &Bay, layout: &Layout) -> Bitmap {
         );
         face.text((12, y - 8), letter, Font::Label, rgb(0x16263a));
     }
+    for (y, mode, text) in [
+        (106, Mode::Normal, "N"),
+        (123, Mode::Half, "HN"),
+        (140, Mode::Thru, "T"),
+    ] {
+        face.text(
+            (16 - Font::Label.width(text) / 2, y),
+            text,
+            Font::Label,
+            rgb(mode_color(mode)),
+        );
+    }
     for section in &layout.sections {
         let rect = section.rect;
-        let name = &bay.names[section.device as usize];
+        let name = &state.names[section.strip as usize];
         face.bevel(
             rect,
             rgb(0x8fa0ab),
-            rgb(section.device.color()),
+            rgb(section.strip.color()),
             rgb(0x0b1421),
         );
         face.text(
@@ -64,7 +63,12 @@ pub fn draw(bay: &Bay, layout: &Layout) -> Bitmap {
     for n in 1..=PAIRS {
         let x = layout.x(n);
         face.text((x - 8, 56), &format!("{n:02}"), Font::Label, rgb(0xe4eaf0));
-        switch(&mut face, x, layout.switch(n).center().1, bay.modes[n - 1]);
+        switch(
+            &mut face,
+            x,
+            layout.switch(n).center().1,
+            state.modes[n - 1],
+        );
         for (row, y) in [(Row::Top, 105), (Row::Bottom, 149)] {
             let point = &bay.rows[row as usize][n - 1].point;
             face.text(
@@ -79,11 +83,19 @@ pub fn draw(bay: &Bay, layout: &Layout) -> Bitmap {
     face
 }
 
+fn mode_color(mode: Mode) -> u32 {
+    match mode {
+        Mode::Normal => 0x70decb,
+        Mode::Half => 0xf0bb65,
+        Mode::Thru => 0xb0becf,
+    }
+}
+
 fn switch(face: &mut Bitmap, x: i32, y: i32, mode: Mode) {
-    let (shift, color) = match mode {
-        Mode::Normal => (-6, 0x70decb),
-        Mode::Half => (0, 0xf0bb65),
-        Mode::Thru => (6, 0xb0becf),
+    let shift = match mode {
+        Mode::Normal => -6,
+        Mode::Half => 0,
+        Mode::Thru => 6,
     };
     face.bevel(
         Rect::new(x - 5, y - 11, 10, 22),
@@ -97,7 +109,7 @@ fn switch(face: &mut Bitmap, x: i32, y: i32, mode: Mode) {
     face.bevel(
         Rect::new(x - 6, y + shift - 3, 12, 7),
         rgb(0xeef1dc),
-        rgb(color),
+        rgb(mode_color(mode)),
         rgb(0x080c15),
     );
     face.fill(Rect::new(x - 4, y + shift, 7, 1), rgb(0x435268));

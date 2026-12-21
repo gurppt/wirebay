@@ -1,6 +1,8 @@
 use crate::draw::{Bitmap, Point, Rect};
 
-const ZOOM: [u16; 12] = [50, 63, 75, 88, 100, 125, 150, 175, 200, 250, 300, 400];
+const ZOOM: [u16; 20] = [
+    10, 13, 16, 20, 25, 30, 33, 40, 50, 63, 75, 88, 100, 125, 150, 175, 200, 250, 300, 400,
+];
 
 #[derive(Clone, PartialEq)]
 pub struct Camera {
@@ -12,7 +14,7 @@ impl Camera {
     pub fn new() -> Self {
         Self {
             offset: (0.0, 0.0),
-            step: 4,
+            step: 12,
         }
     }
 
@@ -28,7 +30,7 @@ impl Camera {
                     && bounds.h * i32::from(z) <= (view.h + 2) * 100
             })
             .unwrap_or(0)
-            .min(4);
+            .min(12);
         let mut camera = Self {
             step,
             ..Self::new()
@@ -152,8 +154,8 @@ impl Camera {
             let rows = coverage(rect.y + y as i32, self.offset.1, scale, source.height);
             for (pixel, cols) in row.iter_mut().zip(&columns) {
                 let mut sum = [0u32; 3];
-                for &(sy, wy) in &rows {
-                    for &(sx, wx) in cols {
+                for (sy, wy) in rows.clone() {
+                    for (sx, wx) in cols.clone() {
                         let color = source.pixels[sy * source.width + sx];
                         for (value, channel) in sum.iter_mut().zip(color) {
                             *value += u32::from(channel) * wx * wy;
@@ -169,14 +171,17 @@ impl Camera {
     }
 }
 
-// A screen pixel covers at most three source pixels per axis at zoom >= 50%.
 // Split its area into weights summing to 256, extending the edge texels.
-fn coverage(screen: i32, offset: f64, scale: f64, size: usize) -> [(usize, u32); 3] {
+fn coverage(
+    screen: i32,
+    offset: f64,
+    scale: f64,
+    size: usize,
+) -> impl Iterator<Item = (usize, u32)> + Clone {
     let start = (f64::from(screen) - offset) / scale;
     let first = start.floor() as i32;
     let mut previous = 0;
-    std::array::from_fn(|i| {
-        let index = first + i as i32;
+    (first..(start + 1. / scale).ceil() as i32).map(move |index| {
         let end = ((f64::from(index + 1) - start) * scale).min(1.0);
         let cumulative = (end * 256.0).round() as u32;
         let weight = cumulative - previous;

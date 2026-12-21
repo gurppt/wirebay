@@ -4,10 +4,21 @@ use crate::fanout::Grab;
 
 impl Canvas {
     pub fn local_view(&mut self, point: Point, detail: bool) -> bool {
-        if self.rename.is_some() || self.dragging() {
+        if self.rename.is_some() || self.dragging() || self.library.is_some() {
             return false;
         }
-        if let Some(Action::Tidy(i)) = chrome::hit(self.viewport().w, &self.panes, point) {
+        if self.split_menu.is_some() {
+            return self.press_with(point, false);
+        }
+        if chrome::SPLIT.contains(point) {
+            self.point_at(None);
+            self.split_menu = Some(SplitMenu::default());
+            return true;
+        }
+        if self.rename_row(point, false) {
+            return true;
+        }
+        if let Some(Action::Tidy(i)) = chrome::hit(&self.panes, self.active, point) {
             let rear = &mut self.panes[i].rear;
             rear.reset(rear.tidy);
             self.active = i;
@@ -27,17 +38,21 @@ impl Canvas {
         true
     }
 
-    pub(super) fn cycle_mode(&mut self, index: usize) {
-        let mut modes = self.wiring.bay.modes;
+    pub(super) fn cycle_mode(&mut self, device: Device, index: usize) {
+        let modes = &mut self.wiring.bay.states.get_mut(&device).unwrap().modes;
         let before = modes[index];
         modes[index] = before.next();
-        if let Err(reason) = self.wiring.patch.check_splits(&modes, None, &[], false) {
+        if let Err(reason) = self
+            .wiring
+            .patch
+            .check_splits(&self.wiring.bay, None, &[], false)
+        {
+            self.wiring.bay.states.get_mut(&device).unwrap().modes[index] = before;
             self.wiring.tools.error = Some(reason);
             return;
         }
-        self.history.record(Edit::Mode(index, before));
-        self.wiring.bay.modes = modes;
-        self.update_bay();
+        self.history.record(Edit::Mode(device, index, before));
+        self.update_face(device);
     }
 
     pub(super) fn edit_patch<T>(&mut self, edit: impl FnOnce(&mut Wiring) -> T) -> T {
@@ -50,7 +65,24 @@ impl Canvas {
     }
 
     pub fn command(&mut self, key: u32) -> bool {
-        !self.dragging() && self.rename.is_none() && self.edit_patch(|w| w.command(key))
+        if self.dragging()
+            || self.rename.is_some()
+            || self.library.is_some()
+            || self.split_menu.is_some()
+        {
+            return false;
+        }
+        if matches!(key, 0xffff | 0xff08)
+            && let Some(d) = self.selected
+        {
+            self.delete_device(d);
+            return true;
+        }
+        if self.edit_patch(|w| w.command(key)) {
+            self.selected = None;
+            return true;
+        }
+        false
     }
 
     pub(super) fn cords(&self) -> Cords<'_> {
@@ -104,10 +136,10 @@ impl Canvas {
             return true;
         }
         let pane = &self.panes[i];
-        let jack = self
-            .studio
-            .layout(pane.side)
-            .hit(&self.studio.placement, pane.camera.logical_pixel(point));
+        let jack = self.studio.layout(pane.side).hit(
+            self.studio.placement_for(pane.side),
+            pane.camera.logical_pixel(point),
+        );
         self.hover = jack.map(|j| (i, j));
         if self.wiring.tools.y.is_some() {
             if let Some(j) = jack {

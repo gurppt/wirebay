@@ -6,7 +6,20 @@ use crate::{
 pub const SOCKET: i32 = 24;
 const TRS: &[u8; 1024] = include_bytes!("../assets/port-trs.rgba");
 
-pub fn chassis(bounds: Rect, side: Side, body: u32, title: &str) -> Bitmap {
+fn tag_font(width: i32, name: &str) -> Font {
+    if (width < 200 && name.len() > 5) || (width < 300 && name.len() > 8) {
+        Font::Point
+    } else {
+        Font::Label
+    }
+}
+
+pub fn tag_rect(bounds: Rect, name: &str) -> Rect {
+    let width = (tag_font(bounds.w, name).width(name) + 10).max(32);
+    Rect::new(bounds.right() - 21 - width, bounds.y + 7, width, 20)
+}
+
+pub fn chassis(bounds: Rect, side: Side, body: u32, title: &str, tag: Option<&str>) -> Bitmap {
     let (w, h) = (bounds.w, bounds.h);
     let mut face = Bitmap::new(w as usize, h as usize);
     let (rim, shade) = match side {
@@ -32,15 +45,36 @@ pub fn chassis(bounds: Rect, side: Side, body: u32, title: &str) -> Bitmap {
         }
     }
 
-    face.text((24, 10), title, Font::Title, rgb(0x112131));
-    face.text((23, 8), title, Font::Title, rgb(0xfff4dc));
+    let mut available = w - 42;
+    if let Some(name) = tag {
+        let rect = tag_rect(bounds, name);
+        available = rect.x - 27;
+        let font = tag_font(w, name);
+        let y = if matches!(font, Font::Point) { 13 } else { 9 };
+        face.bevel(rect, rgb(0x152037), rgb(0x233349), rgb(0x93afbf));
+        face.text(
+            (rect.center().0 - font.width(name) / 2, y),
+            name,
+            font,
+            rgb(0xffda83),
+        );
+    }
+    let font = if Font::Title.width(title) <= available {
+        Font::Title
+    } else if Font::CompactTitle.width(title) <= available {
+        Font::CompactTitle
+    } else {
+        Font::Label
+    };
+    face.text((24, 10), title, font, rgb(0x112131));
+    face.text((23, 8), title, font, rgb(0xfff4dc));
     face
 }
 
-pub fn channel_pair(face: &mut Bitmap, side: Side) {
+pub fn channel_pair(face: &mut Bitmap, side: Side, meter: bool) {
     let Rect { w, h, .. } = face.bounds();
     match side {
-        Side::Front => {
+        Side::Front if meter => {
             // Screen-printed twin scale, not a live meter.
             for (i, color) in [0x73ebc9, 0x73ebc9, 0x73ebc9, 0xffc763, 0xffc763, 0xfa8174]
                 .into_iter()
@@ -51,9 +85,12 @@ pub fn channel_pair(face: &mut Bitmap, side: Side) {
                 }
             }
         }
+        Side::Front => {}
         Side::Rear => {
-            for i in 0..6 {
-                face.fill(Rect::new(w - 47 + i * 4, 13, 2, 10), rgb(0x192132));
+            if meter {
+                for i in 0..6 {
+                    face.fill(Rect::new(w - 47 + i * 4, 13, 2, 10), rgb(0x192132));
+                }
             }
             face.bevel(
                 Rect::new(20, 30, w - 40, h - 36),

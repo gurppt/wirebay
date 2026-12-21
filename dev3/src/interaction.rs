@@ -2,7 +2,7 @@ use crate::{
     assembly::{Link, Patch},
     cable::{Cable, JACKETS},
     draw::Point,
-    model::{Bay, Device, Jack, Side},
+    model::{Bay, Device, Jack, Side, Strip},
     tools::{Target, Tools},
 };
 
@@ -19,6 +19,7 @@ pub struct Drag {
 }
 
 pub struct Wiring {
+    pub session: Option<crate::project::Session>,
     pub bay: Bay,
     pub patch: Patch,
     pub tools: Tools,
@@ -29,6 +30,7 @@ pub struct Wiring {
 impl Wiring {
     pub fn reference() -> Self {
         Self {
+            session: None,
             bay: Bay::reference(),
             patch: Patch::reference(),
             tools: Tools::default(),
@@ -164,7 +166,8 @@ impl Wiring {
 
 #[derive(Clone, Copy)]
 pub enum Name {
-    Section(Device),
+    Device(Device),
+    Section(Device, Strip),
     Rack(usize),
 }
 
@@ -185,7 +188,7 @@ impl Rename {
         } else if let Some(ch) = char::from_u32(sym)
             && (ch.is_ascii_alphanumeric()
                 || "-_+.".contains(ch)
-                || matches!(self.target, Name::Rack(_)) && " /".contains(ch))
+                || matches!(self.target, Name::Rack(_) | Name::Device(_)) && " /#".contains(ch))
         {
             if self.selected {
                 self.text.clear();
@@ -203,18 +206,21 @@ impl Rename {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Device, Port, Row};
+    use crate::{
+        catalog::initial::*,
+        model::{Port, Row},
+    };
 
     #[test]
     fn occupied_and_invalid_drops_preserve_cords_but_background_unplugs() {
         let mut w = Wiring::reference();
         let initial = w.patch.links.len();
         let old = w.patch.links[0].cable;
-        let a = Jack::Unit(Device::Alesis, Port::Out(2));
-        let b = Jack::Unit(Device::Behringer, Port::Line(2));
+        let a = Jack::Unit(ALESIS, Port::Out(2));
+        let b = Jack::Unit(UMC, Port::Line(2));
         w.start(a, (0, 0), 0, None);
         assert!(!w.accepts(old.b));
-        assert!(!w.accepts(Jack::Unit(Device::Drawmer, Port::Out(1))));
+        assert!(!w.accepts(Jack::Unit(DRAWMER, Port::Out(1))));
         w.finish(Some(b), 0, None);
         assert_eq!(w.patch.links.len(), initial + 1);
         for drop in [None, Some(a), Some(b), Some(old.a)] {
@@ -223,7 +229,7 @@ mod tests {
             assert_eq!(w.patch.links[0].cable, old);
         }
         w.start(old.a, (0, 0), 0, None);
-        let new = Jack::Bay(Side::Rear, Row::Top, 12);
+        let new = Jack::Bay(SAMSON, Side::Rear, Row::Top, 12);
         w.finish(Some(new), 0, None);
         assert!(w.patch.links[0].cable.touches(new));
         assert_eq!(w.patch.links[0].cable.color, old.color);
@@ -241,8 +247,8 @@ mod tests {
     fn passive_front_patch_is_independent_from_rear() {
         let mut w = Wiring::reference();
         let initial = w.patch.links.len();
-        let a = Jack::Bay(Side::Front, Row::Bottom, 7);
-        let b = Jack::Bay(Side::Front, Row::Top, 4);
+        let a = Jack::Bay(SAMSON, Side::Front, Row::Bottom, 7);
+        let b = Jack::Bay(SAMSON, Side::Front, Row::Top, 4);
         w.start(a, (0, 0), 0, None);
         assert!(!w.accepts(a));
         assert!(!w.accepts(w.patch.links[0].cable.a));

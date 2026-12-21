@@ -1,4 +1,6 @@
-use Device::*;
+use crate::catalog::{Faceplate, Model, initial};
+use std::collections::BTreeMap;
+use wirebay::{document::Role, instance::UnitId};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
@@ -22,25 +24,25 @@ impl Side {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Device {
-    Mackie,
-    Behringer,
-    Drawmer,
-    Alesis,
-    Bss,
-    Samson,
+    Native(u32, Model),
+    Real(UnitId),
 }
 
 impl Device {
+    pub fn is_pedal(self) -> bool {
+        matches!(self, Self::Native(_, m) if matches!(m.definition().face, Faceplate::Pedal { .. }))
+    }
+
+    pub fn is_bay(self) -> bool {
+        matches!(self, Self::Native(_, Model::Samson))
+    }
+
     pub fn color(self) -> u32 {
         match self {
-            Mackie => 0x35685e,
-            Behringer => 0x625781,
-            Drawmer => 0x385e7c,
-            Alesis => 0x84554b,
-            Bss => 0x766038,
-            Samson => 0x384f65,
+            Self::Native(_, m) => m.definition().color,
+            Self::Real(_) => 0x384f65,
         }
     }
 }
@@ -70,24 +72,92 @@ impl Mode {
 
 pub const PAIRS: usize = 24;
 
+// Printed strip legends do not refer to a particular installed unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Strip {
+    Mackie,
+    Behringer,
+    Drawmer,
+    Alesis,
+    Bss,
+}
+
+impl Strip {
+    pub fn color(self) -> u32 {
+        match self {
+            Self::Mackie => 0x35685e,
+            Self::Behringer => Model::Umc1820.definition().color,
+            Self::Drawmer => Model::Drawmer.definition().color,
+            Self::Alesis => Model::Alesis.definition().color,
+            Self::Bss => 0x766038,
+        }
+    }
+}
+
 pub struct Label {
-    pub device: Device,
+    pub strip: Strip,
     pub point: String,
 }
 
-pub struct Bay {
-    pub rows: [[Label; PAIRS]; 2],
+pub struct BayState {
     pub modes: [Mode; PAIRS],
     pub names: [String; 5],
 }
 
+impl Default for BayState {
+    fn default() -> Self {
+        Self {
+            modes: std::array::from_fn(|i| match i {
+                0..8 => Mode::Thru,
+                8..16 => Mode::Normal,
+                _ => Mode::Half,
+            }),
+            names: ["CR1604", "UMC1820", "DL241", "3630", "DPR404"].map(String::from),
+        }
+    }
+}
+
+pub struct Bay {
+    pub aliases: BTreeMap<Device, String>,
+    pub rows: [[Label; PAIRS]; 2],
+    pub states: BTreeMap<Device, BayState>,
+}
+
 impl Bay {
+    pub fn name(&self, device: Device) -> String {
+        if let Some(name) = self.aliases.get(&device) {
+            return name.clone();
+        }
+        match device {
+            Device::Real(_) => unreachable!("missing project alias"),
+            Device::Native(id, model) => {
+                let name = model.definition().short;
+                if id < initial::NEXT {
+                    name.into()
+                } else {
+                    format!("{name} #{id}")
+                }
+            }
+        }
+    }
+
+    pub fn tag(&self, device: Device) -> String {
+        if let Device::Native(id, _) = device
+            && device.is_pedal()
+            && !self.aliases.contains_key(&device)
+        {
+            return format!("#{id}");
+        }
+        self.name(device)
+    }
+
     pub fn reference() -> Self {
+        use Strip::*;
         // Planned strip labels, independent of temporary patch cords. Index 0 = pair 01.
         let row = |r| {
             std::array::from_fn(|i| {
                 let n = i + 1;
-                let (device, kind, first) = match (r, n) {
+                let (strip, kind, first) = match (r, n) {
                     (Row::Top, 1..=2) => (Alesis, "OUT", 1),
                     (Row::Top, 3..=4) => (Drawmer, "OUT", 3),
                     (Row::Top, 5..=12) => (Behringer, "OUT", 5),
@@ -101,25 +171,22 @@ impl Bay {
                     (Row::Bottom, _) => (Mackie, "IN", 17),
                 };
                 Label {
-                    device,
+                    strip,
                     point: format!("{kind} {}", n + 1 - first),
                 }
             })
         };
         Self {
+            aliases: Default::default(),
             rows: [row(Row::Top), row(Row::Bottom)],
-            modes: std::array::from_fn(|i| match i {
-                0..8 => Mode::Thru,
-                8..16 => Mode::Normal,
-                _ => Mode::Half,
-            }),
-            names: ["CR1604", "UMC1820", "DL241", "3630", "DPR404"].map(String::from),
+            states: BTreeMap::from([(initial::SAMSON, BayState::default())]),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Port {
+    Socket(usize, Side, Role),
     In(u8),
     Line(u8),
     Out(u8),
@@ -129,6 +196,7 @@ pub enum Port {
 impl Port {
     fn parts(self) -> (&'static str, u8) {
         match self {
+            Self::Socket(..) => ("PORT", 0),
             Self::In(n) => ("IN", n),
             Self::Line(n) => ("LINE", n),
             Self::Out(n) => ("OUT", n),
@@ -142,21 +210,23 @@ impl Port {
     }
 
     fn input(self) -> bool {
-        matches!(self, Self::In(_) | Self::Line(_))
+        matches!(
+            self,
+            Self::In(_) | Self::Line(_) | Self::Socket(_, _, Role::Input)
+        )
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Jack {
-    Bay(Side, Row, usize),
+    Bay(Device, Side, Row, usize),
     Unit(Device, Port),
 }
 
 impl Jack {
     pub fn device(self) -> Device {
         match self {
-            Self::Bay(..) => Samson,
-            Self::Unit(d, _) => d,
+            Self::Bay(d, ..) | Self::Unit(d, _) => d,
         }
     }
 
@@ -167,15 +237,19 @@ impl Jack {
 
     pub fn side(self) -> Side {
         match self {
-            Self::Bay(side, ..) => side,
-            Self::Unit(Behringer, Port::In(_) | Port::Phones(_)) => Side::Front,
+            Self::Bay(_, side, ..) => side,
+            Self::Unit(_, Port::Socket(_, side, _)) => side,
+            Self::Unit(Device::Native(_, Model::Umc1820), Port::In(_) | Port::Phones(_)) => {
+                Side::Front
+            }
+            Self::Unit(device, _) if device.is_pedal() => Side::Front,
             Self::Unit(..) => Side::Rear,
         }
     }
 
     pub fn id(self) -> String {
         match self {
-            Self::Bay(side, row, n) => format!("{side:?}-{row:?}-{n}").to_ascii_lowercase(),
+            Self::Bay(_, side, row, n) => format!("{side:?}-{row:?}-{n}").to_ascii_lowercase(),
             Self::Unit(_, port) => {
                 let (kind, n) = port.parts();
                 let prefix = if self.side() == Side::Front {

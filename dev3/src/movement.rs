@@ -1,11 +1,12 @@
 use crate::{
     draw::{Point, Rect},
     geometry::{Layout, Pick, RackGeometry, Studio},
-    model::Device,
+    model::{Device, Side},
     placement::{Layer, Placement},
 };
 
 pub struct Movement {
+    pub side: Side,
     pub before: Placement,
     pub pick: Pick,
     start: Point,
@@ -16,16 +17,19 @@ pub struct Movement {
 }
 
 impl Movement {
-    pub fn start(studio: &Studio, pick: Pick, at: Point) -> Self {
+    pub fn start(studio: &Studio, side: Side, pick: Pick, at: Point) -> Self {
+        let placement = studio.placement_for(side);
         let origin = match pick {
-            Pick::Rack(i) => studio.placement.racks[i].origin,
+            Pick::Rack(i) => placement.racks[i].origin,
             Pick::Device(d) => {
-                let rect = studio.rear.rect(d);
+                let layout = studio.layout(side);
+                let rect = layout.reflect(layout.rect(d));
                 (rect.x, rect.y)
             }
         };
         Self {
-            before: studio.placement.clone(),
+            side,
+            before: placement.clone(),
             pick,
             start: at,
             origin,
@@ -57,14 +61,13 @@ impl Movement {
 
     // Keep the title of a rack below a growing stack accessible. Deliberate
     // overlaps made by dragging a rack are independent of device insertion.
-    fn make_room(&self, studio: &mut Studio, target: usize) {
-        let layout = &studio.rear;
+    fn make_room(&self, layout: &Layout, placement: &mut Placement, target: usize) {
         let old = layout.rack(&self.before, target).bounds;
-        let new = layout.rack(&studio.placement, target).bounds;
+        let new = layout.rack(placement, target).bounds;
         for i in 0..self.before.racks.len() {
-            let other = layout.rack(&studio.placement, i).bounds;
+            let other = layout.rack(placement, i).bounds;
             if other.y >= old.bottom() && new.intersect(other).w > 0 && other.y < new.bottom() {
-                studio.placement.racks[i].origin.1 += new.h - old.h;
+                placement.racks[i].origin.1 += new.h - old.h;
             }
         }
     }
@@ -81,25 +84,28 @@ impl Movement {
             self.origin.1 + at.1 - self.start.1,
         );
         if !self.moved() {
-            studio.placement.clone_from(&self.before);
+            studio.placement_for_mut(self.side).clone_from(&self.before);
             studio.arrange();
         } else {
             match self.pick {
                 Pick::Rack(i) => {
-                    studio.placement.racks[i].origin = origin;
-                    studio.placement.raise(i);
+                    let placement = studio.placement_for_mut(self.side);
+                    placement.racks[i].origin = origin;
+                    placement.raise(i);
                     studio.arrange();
                 }
                 Pick::Device(d) => {
+                    let mut placement = self.before.clone();
                     let target = self.target(&studio.rear, d, at);
-                    studio.placement.clone_from(&self.before);
-                    studio.placement.place(d, target, origin);
+                    placement.place(d, target, origin);
                     if let Some((rack, _)) = target {
-                        self.make_room(studio, rack);
+                        self.make_room(&studio.rear, &mut placement, rack);
                     }
+                    *studio.placement_for_mut(self.side) = placement;
                     studio.arrange();
-                    self.slot = target.map(|_| studio.rear.rect(d));
-                    studio.position(d, origin);
+                    let layout = studio.layout(self.side);
+                    self.slot = target.map(|_| layout.reflect(layout.rect(d)));
+                    studio.preview(self.side, d, origin);
                 }
             }
         }

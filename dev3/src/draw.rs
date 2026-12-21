@@ -119,7 +119,7 @@ impl Bitmap {
     pub fn text(&mut self, (mut x, y): Point, text: &str, font: Font, color: Pixel) {
         let (data, rows): (&[u8], &[i32]) = match font {
             // Stretch the seven ink rows to 18px, retaining whole pixel strokes.
-            Font::Title => (
+            Font::Title | Font::CompactTitle => (
                 include_bytes!("../assets/unscii-8-ascii.bin"),
                 &[3, 2, 3, 2, 3, 2, 3, 2],
             ),
@@ -128,12 +128,13 @@ impl Bitmap {
                 // Cozette ASCII: five metrics then sixteen little-endian scanlines.
                 let glyphs = include_bytes!("../assets/cozette-ascii.bin");
                 for ch in text.bytes() {
-                    let start = usize::from(ch - 32) * 37;
+                    let start = usize::from(ch.clamp(32, 126) - 32) * 37;
                     let glyph = &glyphs[start..start + 37];
-                    for row in 0..8 {
+                    let top = y + 8 - i32::from(glyph[4]) - i32::from(glyph[2] as i8);
+                    for row in 0..usize::from(glyph[4]) {
                         for col in 0..6 {
                             if glyph[5 + row * 2] & (1 << col) != 0 {
-                                self.fill(Rect::new(x + col, y + row as i32, 1, 1), color);
+                                self.fill(Rect::new(x + col, top + row as i32, 1, 1), color);
                             }
                         }
                     }
@@ -142,7 +143,7 @@ impl Bitmap {
                 return;
             }
         };
-        let scale = font.spacing(b'M') / 8;
+        let scale = if matches!(font, Font::Label) { 1 } else { 2 };
         for ch in text.bytes() {
             let first = usize::from(ch.clamp(32, 126) - 32) * rows.len();
             let mut top = y;
@@ -162,6 +163,7 @@ impl Bitmap {
 #[derive(Clone, Copy)]
 pub enum Font {
     Title,
+    CompactTitle,
     Label,
     Point,
 }
@@ -170,6 +172,7 @@ impl Font {
     fn spacing(self, ch: u8) -> i32 {
         match self {
             Self::Title => 16,
+            Self::CompactTitle => 14,
             Self::Label => 8,
             Self::Point if ch == b' ' => 2,
             Self::Point => 6,

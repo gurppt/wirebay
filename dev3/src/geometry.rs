@@ -1,6 +1,7 @@
 use crate::{
+    catalog::Faceplate,
     draw::{Font, Point, Rect},
-    model::{Bay, Device, Jack, PAIRS, Port, Row, Side},
+    model::{Bay, Device, Jack, PAIRS, Port, Row, Side, Strip},
     panel::SOCKET,
     placement::{Layer, Placement, Rack},
 };
@@ -8,7 +9,7 @@ use crate::{
 const RAIL: i32 = 32;
 const MARGIN: i32 = 20;
 const PAIR_GAP: i32 = 12;
-const PORTS: [Port; 4] = [Port::Out(2), Port::In(2), Port::Out(1), Port::In(1)];
+pub const CHANNEL_PORTS: [Port; 4] = [Port::Out(2), Port::In(2), Port::Out(1), Port::In(1)];
 const EDGE: i32 = 6;
 const GAP: i32 = 4;
 pub const TITLE: i32 = 20;
@@ -56,37 +57,74 @@ impl RackGeometry {
 }
 
 pub struct Section {
-    pub device: Device,
+    pub strip: Strip,
     pub rect: Rect,
 }
 
 pub struct Module {
     pub device: Device,
-    pub title: &'static str,
+    pub body: u32,
+    pub title: String,
+    pub panel: Option<crate::project::Panel>,
     pub rect: Rect,
-    ports: Vec<(Port, Rect)>,
+    pub ports: Vec<(Port, Rect)>,
 }
 
 impl Module {
-    fn new(device: Device, title: &'static str, side: Side) -> Self {
+    pub fn channel_pair(device: Device, title: &str, side: Side) -> Self {
         let cell = Font::Label.width("OUT 2").max(SOCKET) + 18;
-        let width = 2 * MARGIN + (4 * cell + PAIR_GAP).max(Font::Title.width(title) + 36);
+        let width = 2 * MARGIN + 4 * cell + PAIR_GAP;
+        let title_limit = (width - 2 * MARGIN - 36) / Font::Title.width("M");
         let mut ports = Vec::new();
         if side == Side::Rear {
-            for (i, port) in PORTS.into_iter().enumerate() {
+            for (i, port) in CHANNEL_PORTS.into_iter().enumerate() {
                 let x = MARGIN + cell * i as i32 + PAIR_GAP * (i / 2) as i32 + cell / 2;
                 ports.push((port, socket(x, 62)));
             }
         }
         Self {
             device,
-            title,
+            body: device.color(),
+            title: title.chars().take(title_limit as usize).collect(),
+            panel: None,
             rect: Rect::new(0, 0, width, 86),
             ports,
         }
     }
 
-    fn interface(side: Side) -> Self {
+    pub fn native(device: Device, layout: &Layout) -> Self {
+        let Device::Native(_, model) = device else {
+            unreachable!()
+        };
+        let def = model.definition();
+        let side = layout.side;
+        let (rect, ports) = match def.face {
+            Faceplate::Stereo => return Self::channel_pair(device, def.title, side),
+            Faceplate::Interface => (Rect::new(0, 0, 784, 86), Self::interface(side)),
+            Faceplate::Patchbay => (layout.bay_size, Vec::new()),
+            Faceplate::Pedal { front } => {
+                let width = 184;
+                let ports = match side {
+                    Side::Front => vec![
+                        (front[0], socket(36, 62)),
+                        (front[1], socket(width - 36, 62)),
+                    ],
+                    Side::Rear => Vec::new(),
+                };
+                (Rect::new(0, 0, width, 86), ports)
+            }
+        };
+        Self {
+            device,
+            body: def.color,
+            title: def.title.into(),
+            panel: None,
+            rect,
+            ports,
+        }
+    }
+
+    fn interface(side: Side) -> Vec<(Port, Rect)> {
         let mut ports = Vec::new();
         match side {
             Side::Rear => {
@@ -104,12 +142,7 @@ impl Module {
                 }
             }
         }
-        Self {
-            device: Device::Behringer,
-            title: "Behringer UMC1820",
-            rect: Rect::new(0, 0, 784, 86),
-            ports,
-        }
+        ports
     }
 
     pub fn ports(&self) -> impl Iterator<Item = (Port, Rect)> + '_ {
@@ -117,29 +150,45 @@ impl Module {
     }
 }
 
-fn socket(x: i32, y: i32) -> Rect {
+pub fn socket(x: i32, y: i32) -> Rect {
     Rect::new(x - SOCKET / 2, y - SOCKET / 2, SOCKET, SOCKET)
 }
 
-// Placement stays in the original Rear coordinates. Both views use the
-// same fixed axis, even while resizing a rack or dragging a free device.
+// Both placements use physical coordinates. Rear is authoritative; Front
+// only needs its own stack and layer order while the views are unlinked.
 pub struct Studio {
     pub placement: Placement,
+    pub independent_front: Option<Placement>,
     pub rear: Layout,
-    front: Layout,
+    pub front: Layout,
 }
 
 impl Studio {
     pub fn new(bay: &Bay) -> Self {
         let mut studio = Self {
             placement: Placement::reference(),
+            independent_front: None,
             rear: Layout::new(bay, Side::Rear),
             front: Layout::new(bay, Side::Front),
         };
+        studio.sync_modules();
         studio.placement.racks[1].origin.1 =
             studio.rear.rack(&studio.placement, 0).bounds.bottom() + 8;
         studio.arrange();
         studio
+    }
+
+    pub fn sync_modules(&mut self) {
+        for layout in [&mut self.front, &mut self.rear] {
+            layout
+                .modules
+                .retain(|m| self.placement.devices().any(|d| d == m.device));
+            for d in self.placement.devices() {
+                if !layout.modules.iter().any(|m| m.device == d) {
+                    layout.modules.push(Module::native(d, layout));
+                }
+            }
+        }
     }
 
     pub fn layout(&self, side: Side) -> &Layout {
@@ -149,12 +198,38 @@ impl Studio {
         }
     }
 
+    pub fn linked(&self) -> bool {
+        self.independent_front.is_none()
+    }
+
+    pub fn placement_for(&self, side: Side) -> &Placement {
+        match side {
+            Side::Front => self.independent_front.as_ref().unwrap_or(&self.placement),
+            Side::Rear => &self.placement,
+        }
+    }
+
+    pub fn placement_for_mut(&mut self, side: Side) -> &mut Placement {
+        match side {
+            Side::Front => self
+                .independent_front
+                .as_mut()
+                .unwrap_or(&mut self.placement),
+            Side::Rear => &mut self.placement,
+        }
+    }
+
     pub fn bounds(&self, side: Side) -> Rect {
         let layout = self.layout(side);
-        let mut area = layout.rack(&self.placement, 0).bounds;
-        for &layer in &self.placement.layers {
+        let placement = self.placement_for(side);
+        let mut area = match placement.layers.first() {
+            Some(&Layer::Rack(i)) => layout.rack(placement, i).bounds,
+            Some(&Layer::Free(d, _)) => layout.rect(d),
+            None => return Rect::new(0, 0, 1, 1),
+        };
+        for &layer in &placement.layers {
             let rect = match layer {
-                Layer::Rack(i) => layout.rack(&self.placement, i).bounds,
+                Layer::Rack(i) => layout.rack(placement, i).bounds,
                 Layer::Free(d, _) => layout.rect(d),
             };
             let x = area.x.min(rect.x);
@@ -170,41 +245,47 @@ impl Studio {
         area
     }
 
-    pub fn position(&mut self, device: Device, at: Point) {
-        self.rear.position(device, at);
-        self.front.position(device, at);
+    pub fn preview(&mut self, side: Side, device: Device, at: Point) {
+        if self.linked() || side == Side::Rear {
+            self.rear.position(device, at);
+        }
+        if self.linked() || side == Side::Front {
+            self.front.position(device, at);
+        }
     }
 
     pub fn arrange(&mut self) {
-        for &layer in &self.placement.layers {
-            match layer {
-                Layer::Free(d, at) => {
-                    self.rear.position(d, at);
-                    self.front.position(d, at);
-                }
-                Layer::Rack(r) => {
-                    let rack = &self.placement.racks[r];
-                    for (d, slot) in RackGeometry::slots(rack, &self.rear) {
-                        self.front.position(d, (slot.x, slot.y));
-                    }
-                    for (d, slot) in RackGeometry::slots(rack, &self.front) {
-                        self.rear.position(d, (slot.x, slot.y));
-                    }
-                }
-            }
-        }
+        self.rear.arrange(&self.placement, &self.front);
+        let front = self.independent_front.as_ref().unwrap_or(&self.placement);
+        self.front.arrange(front, &self.rear);
     }
 }
 
 pub struct Layout {
     pub side: Side,
-    pub bay: Rect,
+    pub bay_size: Rect,
     pub sections: Vec<Section>,
-    pub modules: [Module; 3],
+    pub modules: Vec<Module>,
+    pub axis: i32,
     pub pitch: i32,
 }
 
 impl Layout {
+    // Both faces have identical dimensions. Read sizes from the opposite
+    // face so we can position the stack in place without allocating slots.
+    fn arrange(&mut self, placement: &Placement, sizes: &Layout) {
+        for &layer in &placement.layers {
+            match layer {
+                Layer::Free(d, at) => self.position(d, at),
+                Layer::Rack(r) => {
+                    for (d, slot) in RackGeometry::slots(&placement.racks[r], sizes) {
+                        self.position(d, (slot.x, slot.y));
+                    }
+                }
+            }
+        }
+    }
+
     fn new(bay: &Bay, side: Side) -> Self {
         let pitch = bay
             .rows
@@ -217,22 +298,19 @@ impl Layout {
         let bounds = Rect::new(0, 0, RAIL * 2 + pitch * PAIRS as i32, 216);
         let mut layout = Self {
             side,
-            bay: bounds,
+            bay_size: bounds,
             pitch,
             sections: Vec::new(),
-            modules: [
-                Module::new(Device::Alesis, "Alesis 3630", side),
-                Module::new(Device::Drawmer, "Drawmer DL241", side),
-                Module::interface(side),
-            ],
+            axis: bounds.w + EDGE * 2,
+            modules: Vec::new(),
         };
         for (row, y) in [(Row::Top, 34), (Row::Bottom, 190)] {
             let mut start = 0;
-            for group in bay.rows[row as usize].chunk_by(|a, b| a.device == b.device) {
+            for group in bay.rows[row as usize].chunk_by(|a, b| a.strip == b.strip) {
                 let end = start + group.len();
                 let x = layout.x(start + 1).min(layout.x(end)) - pitch / 2;
                 layout.sections.push(Section {
-                    device: group[0].device,
+                    strip: group[0].strip,
                     rect: Rect::new(x + 1, y, pitch * group.len() as i32 - 2, 20),
                 });
                 start = end;
@@ -243,7 +321,7 @@ impl Layout {
 
     pub fn reflect(&self, mut rect: Rect) -> Rect {
         if self.side == Side::Front {
-            rect.x = self.bay.w + EDGE * 2 - rect.right();
+            rect.x = self.axis - rect.right();
         }
         rect
     }
@@ -261,29 +339,21 @@ impl Layout {
     }
 
     pub fn rect(&self, device: Device) -> Rect {
-        if device == Device::Samson {
-            self.bay
-        } else {
-            self.modules
-                .iter()
-                .find(|m| m.device == device)
-                .unwrap()
-                .rect
-        }
+        self.modules
+            .iter()
+            .find(|m| m.device == device)
+            .unwrap()
+            .rect
     }
 
     fn position(&mut self, device: Device, (x, y): Point) {
         let x = self.reflect(Rect::new(x, y, self.rect(device).w, 1)).x;
-        let rect = if device == Device::Samson {
-            &mut self.bay
-        } else {
-            &mut self
-                .modules
-                .iter_mut()
-                .find(|m| m.device == device)
-                .unwrap()
-                .rect
-        };
+        let rect = &mut self
+            .modules
+            .iter_mut()
+            .find(|m| m.device == device)
+            .unwrap()
+            .rect;
         rect.x = x;
         rect.y = y;
     }
@@ -312,14 +382,10 @@ impl Layout {
         None
     }
 
-    pub fn bay_local(&self, point: Point) -> Point {
-        (point.0 - self.bay.x, point.1 - self.bay.y)
-    }
-
-    pub fn name_limit(&self, device: Device) -> usize {
+    pub fn name_limit(&self, strip: Strip) -> usize {
         self.sections
             .iter()
-            .filter(|s| s.device == device)
+            .filter(|s| s.strip == strip)
             .map(|s| ((s.rect.w - 6) / Font::Label.width("M")) as usize)
             .min()
             .unwrap()
@@ -349,14 +415,20 @@ impl Layout {
     }
 
     pub fn jacks(&self) -> impl Iterator<Item = (Jack, Rect)> + '_ {
-        let bay = [Row::Top, Row::Bottom].into_iter().flat_map(move |row| {
-            (1..=PAIRS).map(move |n| {
-                (
-                    Jack::Bay(self.side, row, n),
-                    self.socket(row, n).translated((self.bay.x, self.bay.y)),
-                )
-            })
-        });
+        let bay = self
+            .modules
+            .iter()
+            .filter(|m| m.device.is_bay())
+            .flat_map(move |m| {
+                [Row::Top, Row::Bottom].into_iter().flat_map(move |row| {
+                    (1..=PAIRS).map(move |n| {
+                        (
+                            Jack::Bay(m.device, self.side, row, n),
+                            self.socket(row, n).translated((m.rect.x, m.rect.y)),
+                        )
+                    })
+                })
+            });
         bay.chain(self.modules.iter().flat_map(|m| {
             m.ports().map(|(port, rect)| {
                 (
@@ -373,12 +445,7 @@ impl Layout {
         };
         self.jacks()
             .find(|(jack, rect)| {
-                if !rect.contains(point)
-                    || match jack {
-                        Jack::Bay(..) => device != Device::Samson,
-                        Jack::Unit(d, _) => device != *d,
-                    }
-                {
+                if !rect.contains(point) || jack.device() != device {
                     return false;
                 }
                 let dx = 2 * (point.0 - rect.x) + 1 - SOCKET;
@@ -401,6 +468,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::initial::*;
 
     #[test]
     fn faces_mirror_pairs_and_expose_only_their_physical_ports() {
@@ -409,10 +477,19 @@ mod tests {
         let rear = &studio.rear;
         let front = studio.layout(Side::Front);
         let placement = &studio.placement;
-        assert_eq!(front.jacks().count(), 52);
+        assert_eq!(front.jacks().count(), 56);
         assert_eq!(rear.jacks().count(), 72);
-        let top = front.anchor(Jack::Bay(Side::Front, Row::Top, 1));
-        let bottom = rear.anchor(Jack::Bay(Side::Rear, Row::Bottom, 1));
+        for device in [DELAY, REVERB] {
+            assert_eq!(front.rect(device), front.reflect(rear.rect(device)));
+            let out = Jack::Unit(device, Port::Out(1));
+            let input = Jack::Unit(device, Port::In(1));
+            assert_eq!(out.id(), "front-OUT01");
+            assert_eq!(input.id(), "front-IN01");
+            assert!(front.anchor(out).0 < front.anchor(input).0);
+            assert!(!rear.jacks().any(|(jack, _)| jack.device() == device));
+        }
+        let top = front.anchor(Jack::Bay(SAMSON, Side::Front, Row::Top, 1));
+        let bottom = rear.anchor(Jack::Bay(SAMSON, Side::Rear, Row::Bottom, 1));
         assert_eq!(rear.hit(placement, top).unwrap().id(), "rear-top-24");
         assert_eq!(
             front.hit(placement, bottom).unwrap().id(),
@@ -425,7 +502,7 @@ mod tests {
                 if layout.side == Side::Front
                     && let Jack::Unit(d, _) = id
                 {
-                    assert_eq!(d, Device::Behringer);
+                    assert!(d == UMC || d.is_pedal());
                 }
             }
         }
@@ -441,7 +518,8 @@ mod tests {
             assert_eq!(layout.sections.len(), 4 + 5);
             for section in &layout.sections {
                 assert!(
-                    bay.names[section.device as usize].len() <= layout.name_limit(section.device)
+                    bay.states[&SAMSON].names[section.strip as usize].len()
+                        <= layout.name_limit(section.strip)
                 );
             }
             for row in [Row::Top, Row::Bottom] {
@@ -453,7 +531,7 @@ mod tests {
                         .iter()
                         .find(|s| s.rect.contains((layout.x(n), y)))
                         .unwrap();
-                    assert_eq!(strip.device, label.device);
+                    assert_eq!(strip.strip, label.strip);
                 }
             }
         }

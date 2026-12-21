@@ -47,6 +47,22 @@ pub struct Projection {
     routes: Vec<Option<Route>>,
 }
 
+#[cfg(test)]
+impl Projection {
+    pub fn badge(&self, target: Target) -> Point {
+        let i = self
+            .groups
+            .iter()
+            .position(|g| g.targets().contains(&target))
+            .unwrap();
+        Trace::badge_rect(
+            self.routes[i].as_ref().unwrap().badge,
+            self.groups[i].members.len(),
+        )
+        .center()
+    }
+}
+
 impl Relation {
     fn color(&self) -> usize {
         let color = self.members[0].color;
@@ -58,10 +74,7 @@ impl Relation {
     }
 
     pub fn hint(&self, bay: &Bay) -> String {
-        let [a, b] = self.nodes.map(|d| match d {
-            Device::Samson => "Samson",
-            _ => &bay.names[d as usize],
-        });
+        let [a, b] = self.nodes.map(|d| bay.name(d));
         let mut colors = String::new();
         if self.color() == MIXED {
             for (i, label) in ["R", "B", "Y", "G"].iter().enumerate() {
@@ -223,13 +236,14 @@ impl Cords<'_> {
         let tools = &self.wiring.tools;
         let mut cache = pane.routes.borrow_mut();
         let axis = self.split.map(|s| s.axis);
+        let placement = self.studio.placement_for(pane.side);
         if !cache.as_ref().is_some_and(|p| {
             p.camera == pane.camera
                 && p.view == pane.view
                 && p.viewport == self.view
                 && p.side == pane.side
                 && p.axis == axis
-                && p.placement == self.studio.placement
+                && &p.placement == placement
                 && p.groups == groups
         }) {
             *cache = Some(Projection {
@@ -238,7 +252,7 @@ impl Cords<'_> {
                 viewport: self.view,
                 side: pane.side,
                 axis,
-                placement: self.studio.placement.clone(),
+                placement: placement.clone(),
                 groups: groups.to_vec(),
                 routes: Route::arrange(self, i, groups),
             });

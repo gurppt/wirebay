@@ -16,8 +16,13 @@ pub struct Ink {
 
 pub enum Trace<'a> {
     Paint(&'a mut Bitmap),
-    Pick { point: Point, hit: Option<Hit> },
+    Pick {
+        point: Point,
+        hit: Option<Hit>,
+    },
     Grips(Vec<Grip>),
+    #[cfg(test)]
+    Samples(Target, Part, Vec<Point>),
 }
 
 impl Trace<'_> {
@@ -34,6 +39,16 @@ impl Trace<'_> {
         part: Option<Part>,
     ) {
         match self {
+            #[cfg(test)]
+            Self::Samples(target, segment, points)
+                if *target == ink.target && Some(*segment) == part =>
+            {
+                points.extend(
+                    path.iter()
+                        .map(|&(x, y)| (x.floor() as i32, y.floor() as i32))
+                        .filter(|&p| clip.contains(p)),
+                );
+            }
             Self::Paint(frame) => {
                 frame.set_clip(clip);
                 cable::stroke(frame, path, width, ink.color, ink.selected);

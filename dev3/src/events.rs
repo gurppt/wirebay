@@ -86,8 +86,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .reply()?;
 
     let mut canvas = Canvas::new(width.into(), height.into());
+    if let Some(path) = std::env::args_os().nth(1) {
+        canvas.open(std::path::Path::new(&path))?;
+    }
     let mut pointer: Option<Point> = None;
     let mut drag: Option<(u8, usize, Point)> = None;
+    let mut last_click: Option<(u32, Point)> = None;
     loop {
         let mut event = conn.wait_for_event()?;
         let mut dirty = false;
@@ -102,10 +106,21 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 Event::ButtonPress(e) => {
-                    let point = (e.event_x.into(), e.event_y.into());
+                    let point = (i32::from(e.event_x), i32::from(e.event_y));
                     pointer = Some(point);
+                    let previous = last_click.take();
                     if drag.is_none() && !canvas.dragging() {
+                        let double = e.detail == 1
+                            && previous.is_some_and(|(time, (x, y))| {
+                                e.time.wrapping_sub(time) <= 350
+                                    && point.0.abs_diff(x) <= 4
+                                    && point.1.abs_diff(y) <= 4
+                            });
+                        if e.detail == 1 && !double {
+                            last_click = Some((e.time, point));
+                        }
                         match e.detail {
+                            1 if double && canvas.rename_row(point, true) => dirty = true,
                             1 if canvas
                                 .press_with(point, e.state.contains(KeyButMask::CONTROL)) =>
                             {
@@ -144,6 +159,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 Event::KeyPress(e) => {
+                    last_click = None;
                     let stride = usize::from(keyboard.keysyms_per_keycode);
                     let index = usize::from(e.detail.saturating_sub(setup.min_keycode)) * stride;
                     if let Some(&base) = keyboard.keysyms.get(index) {
@@ -165,6 +181,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 Event::FocusOut(_) => {
+                    last_click = None;
                     drag = None;
                     dirty |= canvas.key(0xff1b);
                 }

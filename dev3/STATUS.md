@@ -1,8 +1,64 @@
-# DEV3 — étape 6 : câblage et préparation du Lab
+# DEV3 — placements Front/Rear indépendants, en attente de validation
 
-Base `65e977d`. La scène de référence DEV3 reste en mémoire. L’ouverture
-des projets réels est le **prochain jalon** ; l’aller-retour vérifié ci-dessous
-utilise la bibliothèque de Wirebay 1.
+Base `2d13eac`. Lancer `cargo run --release --manifest-path dev3/Cargo.toml`
+sans argument. La scène DEV3 fixe les proportions et les interactions.
+Le travail sur l’import expérimental est suspendu. L’ancien Lab sert
+uniquement à identifier les appareils et leurs connectiques physiques.
+
+- **Devices** : volet gauche de 200 px ouvert au démarrage. Racks et appareils
+  libres en groupes repliables, avec compteurs et défilement à la molette.
+  La sélection est partagée avec le canvas. `<<` replie le volet, l’onglet vertical
+  `devices` du bord gauche le rouvre. Seules les vues en cadrage automatique
+  sont réajustées. Alignement de la petite police corrigé pour les racks longs.
+- **+ Library** : modale de taille fixe (744 × 458), déplaçable par le titre.
+  Filtrer par catégorie ou par nom, sélectionner un modèle pour voir sa façade
+  et ses prises, puis `Add to canvas` ou Entrée. La modale reste ouverte pour
+  les ajouts successifs. La flèche, `Close` ou Échap la ferment sans annuler les ajouts.
+  L’ajout cherche une place libre dans la vue active, privilégie les rangées
+  de même hauteur et montre le nouvel exemplaire sans déplacer les autres.
+- **Nom technique** : double-clic ou clic droit sur la ligne dans Devices, ou
+  clic sur le nom en haut à droite de l’appareil. Saisie dans la barre de statut
+  (8 caractères sur une pédale, 15 ailleurs), Entrée valide, Échap annule.
+  Nom propre à l’exemplaire du canvas, partagé entre les vues, avec Ctrl+Z/Ctrl+Y.
+  Sur la Samson, `N`, `HN`, `T` sont empilés entre les repères T et B.
+- **Vues** : `SPLIT` sépare verticalement au clic gauche. Le clic droit ouvre
+  le choix vertical/horizontal avec surbrillance au survol. Chaque vue indique
+  sa face ; un cadre signale la vue active, ciblée par `FRONT`, `REAR` et `TIDY`.
+  Un second clic sur `SPLIT` conserve la vue active et sa caméra. Son zoom
+  s’affiche à droite de la barre supérieure. L’aide contextuelle est en bas de fenêtre.
+- **UNLINK VIEW / LINK VIEW** : vues liées au démarrage (icône turquoise).
+  `UNLINK VIEW` permet de déplacer et de ranger les appareils et les racks
+  indépendamment sur chaque face (icône jaune). Les exemplaires, leurs noms,
+  prises et câbles restent communs. Un ajout cherche une place libre sur chaque
+  face ; une suppression retire l’exemplaire des deux. `LINK VIEW` recale Front
+  en miroir du dernier placement Rear, même depuis Front. Ctrl+Z restitue le
+  rangement Front indépendant ; Ctrl+Y rétablit la liaison.
+- Glisser le corps pour déplacer ou insérer dans un rack.
+  Un clic sur le corps ou la ligne sélectionne l’exemplaire (contour jaune) ; Suppr ou
+  Retour arrière le retire avec ses connexions. Ctrl+Z restaure le tout,
+  Ctrl+Y rétablit la suppression. Modifications en mémoire pour la session.
+- `src/catalog.rs` : Drawmer DL241, Alesis 3630, Behringer UMC1820,
+  Samson S-Patch Plus, Delay, Reverb, Fuzz et Distortion. Les quatre pédales
+  partagent un gabarit 184 × 86, OUT TS à gauche et IN TS à droite en façade,
+  dos sans prise. Seules Delay et Reverb sont présentes au démarrage.
+- 50 tests release réussis : entre autres, choix de l’axe et focus en Split,
+  ajouts successifs et trois gestes de renommage, filtres et isolation de la modale,
+  cadrage simple et Split, transferts et pointage après défilement, insertion
+  sans chevauchement sur les deux faces, câblage après déplacement, resynchronisation
+  et historique des deux placements après ajout et suppression.
+  Formatage, check, Clippy strict toutes cibles et build release vérifiés dans `dev3/`.
+- Xvfb 800 × 600 et 1024 × 600 : zoom initial volet ouvert à 75 % et 100 %
+  respectivement. Rack `prout tagadastoin ts`, onglet, deux axes de Split, focus
+  et TIDY vérifiés. Deux ajouts Samson sans fermer Library, fermeture par flèche,
+  renommages `pb1`/`pb2`/`pb3`, undo/redo comparés pixel par pixel après
+  resélection. Pas de mesure Atom. Captures : `/tmp/opencode/wirebay-chrome-NzHp2y/{800,1024}/`.
+- Xvfb aux deux résolutions, Split vertical : déplacement du rack Dynamics
+  en mode lié puis séparément sur chaque face. Comparaison pixel par pixel
+  du panneau opposé, du résultat de `LINK VIEW` depuis Front avec le déplacement
+  lié de référence, puis de Ctrl+Z/Ctrl+Y. Captures : `/tmp/opencode/wirebay-link-zCI50l/{800,1024}/`.
+
+**Prochain jalon :** validation graphique des placements, de Devices, Library, Split et des noms
+avant Mackie, DI, générateur et extension progressive du Lab.
 
 ## Utiliser le canvas
 
@@ -17,8 +73,8 @@ utilise la bibliothèque de Wirebay 1.
 
 Un coin jaune signale le détail, un coin turquoise le repli ; un point sur
 TIDY signale les exceptions. On peut en cumuler plusieurs. Le détail explicite
-d’une extrémité l’emporte sur le repli de l’autre. Front reste physique, sans
-bouton TIDY ; le retour Rear restitue le global et les exceptions du panneau.
+d’une extrémité l’emporte sur le repli de l’autre. Front reste physique, avec
+TIDY grisé ; le retour Rear restitue le global et les exceptions du panneau.
 Ces choix de vue ne consomment ni transaction électrique ni redo.
 
 Une relation regroupe les liaisons repliées du même couple d’appareils,
@@ -91,11 +147,10 @@ une normale dangereuse. Deux sorties sur une composante contenant un Y
 bloquent l’opération (`Y blocked: two active outputs`). Modes et câblage
 partagent l’ordre d’annulation.
 
-Limite actuelle : une Samson à 24 paires, modes et rôles connus. Un contact
+Chaque Samson a ses propres légendes, modes et contacts pour 24 paires.
+Deux baies ne partagent un réseau que par le câblage. Un contact
 hors plage bloque le contrôle (`Y blocked: unknown contact`). Aucun mode
-inconnu n’est représentable dans cette scène. Pour un futur import, conserver
-l’inconnu et refuser explicitement une modification de Y dont la continuité
-ne peut être établie. Ce contrôle ne modélise ni impédances, niveaux, phantom
+inconnu n’est représentable dans cette scène. Ce contrôle ne modélise ni impédances, niveaux, phantom
 ou brochages réels, ni la propagation interne d’un appareil actif.
 
 ## Vérifications de l’étape 6
@@ -116,7 +171,8 @@ toutes cibles, 35 tests et build release. Recette Xvfb à 800 × 600 et
 - `y-blocked`, `y-half-front`, `half-bottom-restore-blocked` : sortie unique
   autorisée, conflit, interruptions Front et refus de restauration dangereuse.
 
-## Prochain jalon — ouvrir le Lab complet dans DEV3
+<details>
+<summary>Archive étape 6 — étude de l’import, chantier arrêté</summary>
 
 ### Ce que contient le fichier
 
@@ -193,7 +249,7 @@ câbles, modes et racks identiques ; apparition de valeurs par défaut
 vide. Comparer les projets **après chargement** : les migrations peuvent
 aussi compléter des déclarations d’insert sur un modèle compatible.
 
-Pour valider ensuite **DEV3** :
+Anciens critères envisagés pour DEV3 (abandonnés) :
 
 1. Charger et valider dans un état temporaire, résoudre chaque référence,
    préparer la projection complète, puis seulement remplacer la scène.
@@ -209,4 +265,6 @@ Pour valider ensuite **DEV3** :
 4. Rouvrir la copie. Comparer révision **et** IDs, compteurs, extrémités
    orientées, propriétés, définitions, routage, modes, racks et présentation.
    Vérifier séparément les caméras, exclues de la révision. Tout écart
-   inexpliqué bloque la validation de l’aller-retour.
+    inexpliqué bloque la validation de l’aller-retour.
+
+</details>

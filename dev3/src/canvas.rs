@@ -1,5 +1,5 @@
 use crate::{
-    chrome::{self, Action, HEADER},
+    chrome::{self, Action, FOOTER, HEADER, SplitMenu},
     cords::Cords,
     draw::{Bitmap, Point, Rect, rgb},
     geometry::{Pick, Studio},
@@ -10,7 +10,12 @@ use crate::{
     pane::Pane,
     split::Split,
 };
+mod inventory;
+mod library;
+mod sidebar;
 mod wiring;
+use library::Library;
+use sidebar::Sidebar;
 
 pub struct Canvas {
     frame: Bitmap,
@@ -18,15 +23,39 @@ pub struct Canvas {
     panes: Vec<Pane>,
     active: usize,
     split: Option<Split>,
-    names: [String; 2],
+    split_menu: Option<SplitMenu>,
+    names: Vec<String>,
     movement: Option<Movement>,
     history: History,
     wiring: Wiring,
     hover: Option<(usize, Jack)>,
     rename: Option<Rename>,
+    sidebar: Sidebar,
+    library: Option<Library>,
+    next_device: u32,
+    selected: Option<Device>,
 }
 
 impl Canvas {
+    pub fn open(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let session = crate::project::Session::load(path)?;
+        let (studio, names) = session.studio();
+        let mut wiring = Wiring::reference();
+        wiring.patch = session.patch();
+        wiring.next_id = crate::project::NEW;
+        let doc = &session.project.document;
+        wiring.bay.aliases = doc
+            .units()
+            .map(|id| (Device::Real(id), doc.alias(id).into()))
+            .collect();
+        wiring.session = Some(session);
+        self.studio = studio;
+        self.names = names;
+        self.wiring = wiring;
+        self.panes.clear();
+        self.add_pane(self.viewport(), Side::Rear);
+        Ok(())
+    }
     pub fn new(width: usize, height: usize) -> Self {
         let wiring = Wiring::reference();
         let studio = Studio::new(&wiring.bay);
@@ -36,23 +65,33 @@ impl Canvas {
             panes: Vec::with_capacity(2),
             active: 0,
             split: None,
-            names: ["Patch / Conversion".into(), "Dynamics".into()],
+            split_menu: None,
+            names: vec!["Patch / Conversion".into(), "Dynamics".into()],
             movement: None,
             history: History::default(),
             wiring,
             hover: None,
             rename: None,
+            sidebar: Sidebar::default(),
+            library: None,
+            next_device: crate::catalog::initial::NEXT,
+            selected: None,
         };
         canvas.add_pane(canvas.viewport(), Side::Rear);
         canvas
     }
 
     fn viewport(&self) -> Rect {
+        let left = if self.sidebar.collapsed || self.wiring.session.is_some() {
+            0
+        } else {
+            sidebar::WIDTH.min(self.frame.width as i32)
+        };
         Rect::new(
-            0,
+            left,
             HEADER,
-            self.frame.width as i32,
-            (self.frame.height as i32 - HEADER).max(0),
+            self.frame.width as i32 - left,
+            (self.frame.height as i32 - HEADER - FOOTER).max(0),
         )
     }
 
@@ -78,6 +117,9 @@ impl Canvas {
             return false;
         }
         self.frame = Bitmap::new(width, height);
+        if let Some(library) = &mut self.library {
+            library.constrain(self.frame.bounds());
+        }
         self.arrange_views();
         true
     }
@@ -101,6 +143,18 @@ impl Canvas {
         }
         match action {
             Action::Tidy(_) => unreachable!(),
+            Action::Link => {
+                let before = self.studio.independent_front.take();
+                if before.is_none() {
+                    self.studio.independent_front = Some(self.studio.placement.clone());
+                } else {
+                    self.arrange_studio();
+                    if let Some(device) = self.selected {
+                        self.reveal_row(device);
+                    }
+                }
+                self.history.record(Edit::Link(before));
+            }
             Action::Face(i, side) => {
                 self.active = i;
                 let pane = &mut self.panes[i];
@@ -135,6 +189,9 @@ impl Canvas {
     }
 
     pub fn pane_at(&self, point: Point) -> Option<usize> {
+        if self.library.is_some() || self.split_menu.is_some() || self.on_devices_tab(point) {
+            return None;
+        }
         self.panes.iter().position(|p| p.view.contains(point))
     }
 
@@ -143,7 +200,8 @@ impl Canvas {
     }
 
     pub fn dragging(&self) -> bool {
-        self.wiring.drag.is_some()
+        self.library.as_ref().is_some_and(Library::dragging)
+            || self.wiring.drag.is_some()
             || self.wiring.tools.grab.is_some()
             || self.wiring.tools.pull.is_some()
             || self.movement.is_some()
@@ -155,10 +213,27 @@ impl Canvas {
         if self.dragging() {
             return true;
         }
+        if let Some(library) = &mut self.library {
+            let result = library.press(point, &self.studio);
+            self.library_result(result);
+            return true;
+        }
+        if self.split_menu.take().is_some() {
+            if let Some(axis) = SplitMenu::hit(point) {
+                self.action(Action::Split(axis));
+            }
+            return true;
+        }
         self.rename = None;
         let view = self.viewport();
+        if self.on_devices_tab(point) {
+            self.toggle_sidebar();
+            return true;
+        }
         if !view.contains(point) {
-            if let Some(action) = chrome::hit(view.w, &self.panes, point) {
+            if (HEADER..view.bottom()).contains(&point.1) && view.x > 0 {
+                self.sidebar_press(point);
+            } else if let Some(action) = chrome::hit(&self.panes, self.active, point) {
                 self.action(action);
             }
             return true;
@@ -171,36 +246,53 @@ impl Canvas {
             return true;
         };
         self.active = i;
+        self.selected = None;
         if self.wire_press(i, point, ctrl) {
             return true;
         }
         let pane = &self.panes[i];
         let layout = self.studio.layout(pane.side);
         let at = pane.camera.logical_pixel(point);
-        let pick = layout.pick(&self.studio.placement, at);
-        let local = layout.bay_local(at);
-        let on_bay = pick == Some(Pick::Device(Device::Samson));
-        if on_bay && let Some(section) = layout.sections.iter().find(|s| s.rect.contains(local)) {
-            let device = section.device;
-            self.rename = Some(Rename {
-                target: Name::Section(device),
-                text: self.wiring.bay.names[device as usize].clone(),
-                selected: true,
-            });
-        } else if on_bay && let Some(pair) = (1..=PAIRS).find(|&n| layout.switch(n).contains(local))
-        {
-            self.cycle_mode(pair - 1);
-        } else if let Some(pick) = pick {
-            self.movement = Some(Movement::start(&self.studio, pick, layout.physical(at)));
-        } else {
+        let Some(pick) = layout.pick(self.studio.placement_for(pane.side), at) else {
             return false;
+        };
+        let side = pane.side;
+        let physical = layout.physical(at);
+        if let Pick::Device(device @ Device::Native(..)) = pick {
+            let rect = layout.rect(device);
+            if crate::panel::tag_rect(rect, &self.wiring.bay.tag(device)).contains(at) {
+                self.rename_device(device);
+                self.reveal_row(device);
+                return true;
+            }
+            if device.is_bay() {
+                let local = (at.0 - rect.x, at.1 - rect.y);
+                if let Some(section) = layout.sections.iter().find(|s| s.rect.contains(local)) {
+                    self.rename = Some(Rename {
+                        target: Name::Section(device, section.strip),
+                        text: self.wiring.bay.states[&device].names[section.strip as usize].clone(),
+                        selected: true,
+                    });
+                    return true;
+                }
+                if let Some(pair) = (1..=PAIRS).find(|&n| layout.switch(n).contains(local)) {
+                    self.cycle_mode(device, pair - 1);
+                    return true;
+                }
+            }
+            self.selected = Some(device);
+            self.reveal_row(device);
         }
+        self.movement = Some(Movement::start(&self.studio, side, pick, physical));
         true
     }
 
     pub fn release(&mut self, point: Point) {
         self.point_at(Some(point));
-        if self.dividing() {
+        if let Some(library) = &mut self.library {
+            library.release();
+            return;
+        } else if self.dividing() {
             self.split.as_mut().unwrap().end();
         } else if let Some(movement) = self.movement.take() {
             if self.panes[self.active].view.contains(point) {
@@ -213,11 +305,15 @@ impl Canvas {
                         selected: true,
                     });
                 }
-                if movement.before != self.studio.placement {
-                    self.history.record(Edit::Move(movement.before));
+                if &movement.before != self.studio.placement_for(movement.side) {
+                    self.history
+                        .record(Edit::Move(movement.side, movement.before));
+                    if let Some(device) = self.selected {
+                        self.reveal_row(device);
+                    }
                 }
             } else {
-                self.studio.placement = movement.before;
+                *self.studio.placement_for_mut(movement.side) = movement.before;
             }
             self.arrange_studio();
         } else if let Some(pull) = self.wiring.tools.pull.take() {
@@ -239,7 +335,7 @@ impl Canvas {
                 let background = self
                     .studio
                     .layout(pane.side)
-                    .background(&self.studio.placement, at)
+                    .background(self.studio.placement_for(pane.side), at)
                     .then_some(pane.side);
                 let jack = self.hover.map(|(_, j)| j);
                 self.edit_patch(|w| w.finish(jack, i, background));
@@ -251,20 +347,23 @@ impl Canvas {
     }
 
     pub fn history(&mut self, redo: bool, pointer: Option<Point>) -> bool {
-        let modes = self.wiring.bay.modes;
         if self.dragging()
             || self.rename.is_some()
-            || !self
-                .history
-                .step(&mut self.studio.placement, &mut self.wiring, redo)
+            || self.library.is_some()
+            || self.split_menu.is_some()
         {
             return false;
         }
+        let Some(edit) = self.history.step(&mut self.studio, &mut self.wiring, redo) else {
+            return false;
+        };
         self.wiring.tools = Default::default();
-        if modes != self.wiring.bay.modes {
-            self.update_bay();
-        } else {
-            self.arrange_studio();
+        self.selected = None;
+        match *edit {
+            Edit::Mode(device, ..) | Edit::Rename(device, _) => self.update_face(device),
+            Edit::Inventory { device, .. } => self.sync_inventory(device),
+            Edit::Move(..) | Edit::Link(_) => self.arrange_studio(),
+            Edit::Patch(_) => {}
         }
         self.point_at(pointer);
         true
@@ -279,24 +378,44 @@ impl Canvas {
 
     fn name_limit(&self, name: Name) -> usize {
         match name {
-            Name::Section(d) => self.studio.rear.name_limit(d),
+            Name::Section(_, strip) => self.studio.rear.name_limit(strip),
             Name::Rack(_) => 20,
+            Name::Device(d) => {
+                if d.is_pedal() {
+                    8
+                } else {
+                    15
+                }
+            }
         }
     }
 
     pub fn key(&mut self, sym: u32) -> bool {
+        if self.split_menu.is_some() {
+            if sym == 0xff1b {
+                self.split_menu = None;
+                return true;
+            }
+            return false;
+        }
+        if let Some(library) = &mut self.library {
+            let result = library.key(sym, &self.studio);
+            self.library_result(result);
+            return true;
+        }
         if sym == 0xff1b {
             if self.dividing() {
                 self.split.as_mut().unwrap().end();
                 return true;
             }
             if let Some(movement) = self.movement.take() {
-                self.studio.placement = movement.before;
+                *self.studio.placement_for_mut(movement.side) = movement.before;
                 self.studio.arrange();
                 return true;
             }
             return self.wiring.drag.take().is_some()
                 || self.rename.take().is_some()
+                || self.selected.take().is_some()
                 || self.wiring.command(sym);
         }
         let Some(mut edit) = self.rename.take() else {
@@ -304,9 +423,18 @@ impl Canvas {
         };
         if matches!(sym, 0xff0d | 0xff8d) && !edit.text.trim().is_empty() {
             match edit.target {
-                Name::Section(device) => {
-                    self.wiring.bay.names[device as usize] = edit.text;
-                    self.update_bay();
+                Name::Section(device, strip) => {
+                    self.wiring.bay.states.get_mut(&device).unwrap().names[strip as usize] =
+                        edit.text;
+                    self.update_face(device);
+                }
+                Name::Device(device) => {
+                    let name = edit.text.trim();
+                    if name != self.wiring.bay.tag(device) {
+                        let before = self.wiring.bay.aliases.insert(device, name.into());
+                        self.history.record(Edit::Rename(device, before));
+                        self.update_face(device);
+                    }
                 }
                 Name::Rack(i) => {
                     self.names[i] = edit.text.trim().into();
@@ -322,13 +450,20 @@ impl Canvas {
         true
     }
 
-    fn update_bay(&mut self) {
+    fn update_face(&mut self, device: Device) {
         for pane in &mut self.panes {
-            pane.update_bay(self.studio.layout(pane.side), &self.wiring.bay);
+            pane.update_face(self.studio.layout(pane.side), &self.wiring.bay, device);
         }
     }
 
     pub fn point_at(&mut self, point: Option<Point>) -> bool {
+        if let Some(menu) = &mut self.split_menu {
+            let next = point.and_then(SplitMenu::hit);
+            return std::mem::replace(&mut menu.hovered, next) != next;
+        }
+        if let Some(library) = &mut self.library {
+            return library.motion(point, self.frame.bounds());
+        }
         let view = self.viewport();
         if let Some(split) = &mut self.split
             && split.dragging()
@@ -358,7 +493,7 @@ impl Canvas {
             let at = pane.camera.logical_pixel(p);
             self.studio
                 .layout(pane.side)
-                .hit(&self.studio.placement, at)
+                .hit(self.studio.placement_for(pane.side), at)
                 .map(|j| (i, j))
         });
         let mut changed = self.hover != hover;
@@ -374,12 +509,19 @@ impl Canvas {
     }
 
     pub fn pan(&mut self, i: usize, delta: Point) -> bool {
-        self.active = i;
+        let changed = std::mem::replace(&mut self.active, i) != i;
         self.panes[i].camera.pan(delta);
-        delta != (0, 0)
+        changed || delta != (0, 0)
     }
 
     pub fn zoom(&mut self, point: Point, up: bool) -> bool {
+        if self.library.is_some() || self.split_menu.is_some() {
+            return false;
+        }
+        let view = self.viewport();
+        if point.0 < view.x && (HEADER..view.bottom()).contains(&point.1) {
+            return self.scroll_sidebar(up);
+        }
         let Some(i) = self.pane_at(point) else {
             return false;
         };
@@ -398,7 +540,12 @@ impl Canvas {
         self.frame.pixels.fill(rgb(0x0d1222));
         for pane in &self.panes {
             self.frame.set_clip(pane.view);
-            pane.draw(&mut self.frame, &self.studio, self.movement.as_ref());
+            pane.draw(
+                &mut self.frame,
+                &self.studio,
+                self.movement.as_ref(),
+                self.selected,
+            );
         }
         self.frame.set_clip(view);
         if let Some(split) = &self.split {
@@ -414,6 +561,20 @@ impl Canvas {
         }
         .draw(&mut self.frame);
         self.frame.set_clip(self.frame.bounds());
+        let hint = self
+            .split_menu
+            .as_ref()
+            .map(|m| {
+                match m.hovered {
+                    Some(crate::split::Axis::Columns) => "Vertical split",
+                    Some(crate::split::Axis::Rows) => "Horizontal split",
+                    None => "Choose split orientation  Esc: cancel",
+                }
+                .into()
+            })
+            .or_else(|| self.inventory_hint())
+            .or_else(|| self.wiring.hint())
+            .or_else(|| Some(self.wiring.session.as_ref()?.hint(self.hover?.1)));
         let edit = self
             .rename
             .as_ref()
@@ -422,14 +583,25 @@ impl Canvas {
             &mut self.frame,
             &self.panes,
             self.active,
-            self.split.as_ref().map(|s| s.axis),
+            self.studio.linked(),
+        );
+        chrome::status(
+            &mut self.frame,
+            &self.panes[self.active],
             &self.wiring.bay,
-            chrome::Status {
-                hover: self.hover.map(|(_, j)| j),
-                hint: self.wiring.hint(),
-            },
+            self.hover.map(|(_, j)| j),
+            hint,
             edit,
         );
+        if self.wiring.session.is_none() {
+            self.draw_sidebar();
+        }
+        if let Some(menu) = &self.split_menu {
+            menu.draw(&mut self.frame);
+        }
+        if let Some(library) = &self.library {
+            library.draw(&mut self.frame);
+        }
         &self.frame
     }
 }

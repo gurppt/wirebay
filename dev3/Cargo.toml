@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+wirebay = { path = "..", default-features = false }
 x11rb = { version = "0.13.2", default-features = false }
 
 [profile.release]

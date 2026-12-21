@@ -187,7 +187,7 @@ impl Cords<'_> {
         }
     }
 
-    fn trace(&self, out: &mut Trace) {
+    pub(crate) fn trace(&self, out: &mut Trace) {
         let w = self.wiring;
         let preview = w.tools.preview.as_ref();
         for &link in &w.patch.links {

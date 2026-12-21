@@ -2,7 +2,7 @@
 use crate::{
     assembly::Patch,
     interaction::Wiring,
-    model::{Jack, Mode, PAIRS, Row, Side},
+    model::{Bay, Device, Jack, Mode, PAIRS, Row, Side},
 };
 
 type Check = Result<(), &'static str>;
@@ -12,17 +12,23 @@ const CONTACTS: usize = 2 * PAIRS;
 
 // Front and rear share a row contact. Join components as cords are
 // encountered, then close normals with the *prospective* Front occupancy.
+#[derive(Default)]
+struct Contact {
+    parent: usize,
+    drivers: usize,
+    split: bool,
+    front: bool,
+}
+
 struct Net {
-    parent: [usize; CONTACTS],
-    drivers: [u8; CONTACTS],
-    split: [bool; CONTACTS],
-    front: [bool; CONTACTS],
+    bays: Vec<Device>,
+    contacts: Vec<Contact>,
 }
 
 impl Net {
     fn root(&self, mut i: usize) -> usize {
-        while self.parent[i] != i {
-            i = self.parent[i];
+        while self.contacts[i].parent != i {
+            i = self.contacts[i].parent;
         }
         i
     }
@@ -30,9 +36,9 @@ impl Net {
     fn join(&mut self, a: usize, b: usize) {
         let (a, b) = (self.root(a), self.root(b));
         if a != b {
-            self.parent[b] = a;
-            self.drivers[a] += self.drivers[b];
-            self.split[a] |= self.split[b];
+            self.contacts[b].parent = a;
+            self.contacts[a].drivers += self.contacts[b].drivers;
+            self.contacts[a].split |= self.contacts[b].split;
         }
     }
 
@@ -40,12 +46,13 @@ impl Net {
         let mut contact = None;
         let mut drivers = 0;
         for &jack in ends {
-            if let Jack::Bay(side, row, n) = jack {
+            if let Jack::Bay(device, side, row, n) = jack {
                 if !(1..=PAIRS).contains(&n) {
                     return Err(UNKNOWN);
                 }
-                let i = (n - 1) * 2 + usize::from(row == Row::Bottom);
-                self.front[i] |= side == Side::Front;
+                let bay = self.bays.binary_search(&device).map_err(|_| UNKNOWN)?;
+                let i = bay * CONTACTS + (n - 1) * 2 + usize::from(row == Row::Bottom);
+                self.contacts[i].front |= side == Side::Front;
                 if let Some(first) = contact {
                     self.join(first, i);
                 }
@@ -56,8 +63,8 @@ impl Net {
         }
         if let Some(i) = contact {
             let root = self.root(i);
-            self.drivers[root] += drivers;
-            self.split[root] |= split;
+            self.contacts[root].drivers += drivers;
+            self.contacts[root].split |= split;
         } else if split && drivers > 1 {
             return Err(CONFLICT);
         }
@@ -66,21 +73,18 @@ impl Net {
 }
 
 impl Patch {
-    pub fn check_splits(
-        &self,
-        modes: &[Mode; PAIRS],
-        omit: Option<u64>,
-        ends: &[Jack],
-        split: bool,
-    ) -> Check {
+    pub fn check_splits(&self, bay: &Bay, omit: Option<u64>, ends: &[Jack], split: bool) -> Check {
         if !split && self.ys.is_empty() {
             return Ok(());
         }
         let mut net = Net {
-            parent: std::array::from_fn(|i| i),
-            drivers: [0; CONTACTS],
-            split: [false; CONTACTS],
-            front: [false; CONTACTS],
+            bays: bay.states.keys().copied().collect(),
+            contacts: (0..bay.states.len() * CONTACTS)
+                .map(|parent| Contact {
+                    parent,
+                    ..Default::default()
+                })
+                .collect(),
         };
         for c in self.links.iter().map(|l| l.cable) {
             if Some(c.id) != omit {
@@ -93,19 +97,24 @@ impl Patch {
             }
         }
         net.connect(ends, split)?;
-        for (pair, mode) in modes.iter().enumerate() {
+        for (pair, mode) in bay
+            .states
+            .values()
+            .flat_map(|state| state.modes)
+            .enumerate()
+        {
             let top = pair * 2;
             let bottom = top + 1;
             let closed = match mode {
-                Mode::Normal => !net.front[top] && !net.front[bottom],
-                Mode::Half => !net.front[bottom],
+                Mode::Normal => !net.contacts[top].front && !net.contacts[bottom].front,
+                Mode::Half => !net.contacts[bottom].front,
                 Mode::Thru => false,
             };
             if closed {
                 net.join(top, bottom);
             }
         }
-        if (0..CONTACTS).any(|i| net.split[i] && net.drivers[i] > 1) {
+        if net.contacts.iter().any(|c| c.split && c.drivers > 1) {
             return Err(CONFLICT);
         }
         Ok(())
@@ -114,7 +123,6 @@ impl Patch {
 
 impl Wiring {
     pub fn validate(&self, jack: Jack) -> Check {
-        let modes = &self.bay.modes;
         if let Some(y) = &self.tools.y {
             if !self.free_rear(jack) || y.iter().any(|&(_, j)| j == jack) {
                 return Err("Y: choose a free Rear jack");
@@ -128,7 +136,7 @@ impl Wiring {
             }
             return self
                 .patch
-                .check_splits(modes, None, &ends[..=y.len()], true);
+                .check_splits(&self.bay, None, &ends[..=y.len()], true);
         }
         let Some(d) = self.drag else {
             return if self.tools.refill.is_none() || self.free_rear(jack) {
@@ -145,7 +153,7 @@ impl Wiring {
                 return Err("Y common: output or passive jack");
             }
             let ends = y.ends.map(|j| if j == d.origin { jack } else { j });
-            return self.patch.check_splits(modes, Some(d.id), &ends, true);
+            return self.patch.check_splits(&self.bay, Some(d.id), &ends, true);
         }
         if ((self.patch.bundle(d.id).is_some() || self.tools.refill.is_some())
             && jack.side() != Side::Rear)
@@ -155,14 +163,11 @@ impl Wiring {
             return Err("Incompatible or occupied jack");
         }
         self.patch
-            .check_splits(modes, Some(d.id), &[d.fixed, jack], false)
+            .check_splits(&self.bay, Some(d.id), &[d.fixed, jack], false)
     }
 
     pub fn unplug_checked(&mut self, id: u64) {
-        if let Err(reason) = self
-            .patch
-            .check_splits(&self.bay.modes, Some(id), &[], false)
-        {
+        if let Err(reason) = self.patch.check_splits(&self.bay, Some(id), &[], false) {
             self.tools.error = Some(reason);
         } else {
             self.patch.unplug(id);
@@ -174,10 +179,13 @@ impl Wiring {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Device::Behringer, Port, Row::*, Side::*};
+    use crate::{
+        catalog::initial::*,
+        model::{Port, Row::*, Side::*},
+    };
 
     fn out(n: u8) -> Jack {
-        Jack::Unit(Behringer, Port::Out(n))
+        Jack::Unit(UMC, Port::Out(n))
     }
 
     fn patch(w: &mut Wiring, a: Jack, b: Jack) {
@@ -189,14 +197,18 @@ mod tests {
     fn passive_out_label_can_take_a_driver_but_never_two() {
         let mut w = Wiring::reference();
         w.command(0x79);
-        w.y_click(0, Jack::Bay(Rear, Top, 9));
+        w.y_click(0, Jack::Bay(SAMSON, Rear, Top, 9));
         w.y_click(0, out(2));
         assert_eq!(w.validate(out(3)), Err(CONFLICT));
-        assert_eq!(w.validate(Jack::Bay(Rear, Top, 0)), Err(UNKNOWN));
-        w.y_click(0, Jack::Bay(Rear, Top, 1));
+        assert_eq!(w.validate(Jack::Bay(SAMSON, Rear, Top, 0)), Err(UNKNOWN));
+        w.y_click(0, Jack::Bay(SAMSON, Rear, Top, 1));
         assert_eq!(w.patch.ys.len(), 2);
         let before = w.patch.clone();
-        patch(&mut w, Jack::Bay(Rear, Top, 1), Jack::Bay(Rear, Top, 15));
+        patch(
+            &mut w,
+            Jack::Bay(SAMSON, Rear, Top, 1),
+            Jack::Bay(SAMSON, Rear, Top, 15),
+        );
         assert_eq!(w.tools.error, Some(CONFLICT));
         assert_eq!(w.patch, before);
         patch(&mut w, out(2), out(3));
@@ -213,15 +225,15 @@ mod tests {
             (19, Bottom, true),
         ] {
             let mut w = Wiring::reference();
-            let front = Jack::Bay(Front, row, pair);
-            let top = Jack::Bay(Rear, Top, pair);
-            let spare = Jack::Bay(Front, Top, 1);
+            let front = Jack::Bay(SAMSON, Front, row, pair);
+            let top = Jack::Bay(SAMSON, Rear, Top, pair);
+            let spare = Jack::Bay(SAMSON, Front, Top, 1);
             patch(&mut w, front, spare);
             patch(&mut w, out(1), top);
             assert_eq!(w.patch.occupied(top).is_some(), allowed);
             if allowed {
                 let before = w.patch.clone();
-                patch(&mut w, front, Jack::Bay(Front, Bottom, 2));
+                patch(&mut w, front, Jack::Bay(SAMSON, Front, Bottom, 2));
                 assert_eq!(w.patch, before);
                 w.unplug_checked(w.patch.occupied(front).unwrap());
                 assert_eq!(w.tools.error, Some(CONFLICT));
@@ -233,17 +245,17 @@ mod tests {
     #[test]
     fn thru_is_open_but_a_front_bridge_can_drive_a_split() {
         let mut w = Wiring::reference();
-        patch(&mut w, out(1), Jack::Bay(Rear, Top, 2));
+        patch(&mut w, out(1), Jack::Bay(SAMSON, Rear, Top, 2));
         w.command(0x79);
-        w.y_click(0, Jack::Bay(Rear, Bottom, 2));
+        w.y_click(0, Jack::Bay(SAMSON, Rear, Bottom, 2));
         w.y_click(0, out(2));
-        w.y_click(0, Jack::Bay(Rear, Top, 4));
+        w.y_click(0, Jack::Bay(SAMSON, Rear, Top, 4));
         assert_eq!(w.patch.ys.len(), 2);
         let before = w.patch.clone();
         patch(
             &mut w,
-            Jack::Bay(Front, Top, 2),
-            Jack::Bay(Front, Bottom, 2),
+            Jack::Bay(SAMSON, Front, Top, 2),
+            Jack::Bay(SAMSON, Front, Bottom, 2),
         );
         assert_eq!(w.tools.error, Some(CONFLICT));
         assert_eq!(w.patch, before);

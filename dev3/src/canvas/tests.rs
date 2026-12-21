@@ -1,15 +1,67 @@
 use super::*;
 use crate::{
     assembly::Patch,
+    bend::Part,
+    catalog::{Model, initial::*},
     draw::Pixel,
-    model::{Device::*, Port, Row, Side::*},
+    model::{Port, Row, Side::*},
     split::Axis,
     tools::Target,
+    trace::Trace,
 };
+
+mod inventory;
+mod views;
 
 impl Canvas {
     fn press(&mut self, point: Point) -> bool {
         self.press_with(point, false)
+    }
+
+    fn click(&mut self, point: Point) {
+        assert!(self.press(point));
+        if self.dragging() {
+            self.release(point);
+        }
+    }
+
+    // Sample the drawn path away from plugs, handles and overlapping cords.
+    // The test still sends the actual gesture through the canvas.
+    fn segment_point(&self, target: Target, part: Part) -> Point {
+        let cords = self.cords();
+        let mut trace = Trace::Samples(target, part, Vec::new());
+        cords.trace(&mut trace);
+        let Trace::Samples(_, _, points) = trace else {
+            unreachable!()
+        };
+        let pane = &self.panes[0];
+        let layout = self.studio.layout(pane.side);
+        let mid = points.len() / 2;
+        (0..points.len())
+            .map(|n| points[(mid + n) % points.len()])
+            .find(|&p| {
+                layout
+                    .hit(
+                        self.studio.placement_for(pane.side),
+                        pane.camera.logical_pixel(p),
+                    )
+                    .is_none()
+                    && cords.grip(0, p).is_none()
+                    && cords
+                        .hit(p)
+                        .is_some_and(|h| h.target == target && h.part == Some(part))
+            })
+            .unwrap_or_else(|| panic!("no visible segment for {target:?} {part:?}"))
+    }
+
+    fn grip_point(&self, target: Target) -> Point {
+        let mut trace = Trace::Grips(Vec::new());
+        self.cords().trace(&mut trace);
+        let Trace::Grips(grips) = trace else {
+            unreachable!()
+        };
+        let (x, y) = grips.iter().find(|g| g.target == target).unwrap().center;
+        (x.floor() as i32, y.floor() as i32)
     }
 }
 
@@ -28,13 +80,13 @@ fn socket(c: &Canvas, i: usize, jack: Jack) -> Point {
 #[test]
 fn rack_follows_grab_at_zoom_and_escape_restores_all_anchors() {
     let mut c = Canvas::new(1024, 600);
-    c.zoom((510, 270), true);
-    c.pan(0, (28, 90));
+    let line = Jack::Unit(UMC, Port::Line(1));
+    c.zoom(socket(&c, 0, line), true);
+    c.pan(0, (-28, 90));
     let before = c.studio.placement.clone();
     let title = c.studio.rear.rack(&before, 0).title;
     let grab = screen(&c, 0, title.center());
-    let jack = Jack::Bay(Rear, Row::Bottom, 7);
-    let line = Jack::Unit(Behringer, Port::Line(1));
+    let jack = Jack::Bay(SAMSON, Rear, Row::Bottom, 7);
     let anchors = [jack, line].map(|j| c.studio.rear.anchor(j));
     assert!(c.press(grab));
     assert!(c.point_at(Some((grab.0 - 100, grab.1 + 50))));
@@ -55,26 +107,25 @@ fn transfer_is_one_edit_across_faces_and_preserves_wiring() {
     let mut c = Canvas::new(800, 600);
     let before = c.studio.placement.clone();
     let links = c.wiring.patch.links.clone();
-    let drawmer = c.studio.rear.rect(Drawmer);
+    let drawmer = c.studio.rear.rect(DRAWMER);
     c.press(screen(&c, 0, (drawmer.x + 45, drawmer.y + 12)));
-    let target = c.studio.rear.rect(Behringer);
+    let target = c.studio.rear.rect(UMC);
     let drop = screen(&c, 0, (target.x + 500, target.y + 10));
     c.point_at(Some(drop));
     let slot = c.movement.as_ref().unwrap().slot.unwrap();
-    assert_ne!(slot, c.studio.rear.rect(Drawmer));
+    assert_ne!(slot, c.studio.rear.rect(DRAWMER));
     let rack = |i| c.studio.rear.rack(&c.studio.placement, i);
     assert!(rack(0).bounds.bottom() < rack(1).title.y);
     c.release(drop);
-    assert_eq!(c.studio.rear.rect(Drawmer), slot);
+    assert_eq!(c.studio.rear.rect(DRAWMER), slot);
     let after = c.studio.placement.clone();
-    assert_eq!(after.racks[0].devices, [Samson, Drawmer, Behringer]);
+    assert_eq!(after.racks[0].devices, [SAMSON, DRAWMER, UMC]);
     c.press((140, 16));
     let front = c.studio.layout(Front);
-    assert_eq!(front.rect(Drawmer).x, 796 - slot.right());
-    assert_eq!(front.rect(Drawmer).y, slot.y);
+    assert_eq!(front.rect(DRAWMER), front.reflect(slot));
     assert!(c.history(false, None));
     assert_eq!(c.studio.placement, before);
-    assert_eq!(c.studio.rear.rect(Drawmer), drawmer);
+    assert_eq!(c.studio.rear.rect(DRAWMER), drawmer);
     assert!(!c.history(false, None));
     assert!(c.history(true, None));
     c.press((220, 16));
@@ -91,48 +142,57 @@ fn transfer_is_one_edit_across_faces_and_preserves_wiring() {
 #[test]
 fn free_device_can_rejoin_a_rack_without_duplicating_it() {
     let mut c = Canvas::new(800, 600);
-    let d = c.studio.rear.rect(Drawmer);
-    c.press(screen(&c, 0, (d.x + 40, d.y + 12)));
-    c.release((520, 450));
-    assert_eq!(c.studio.placement.racks[1].devices, [Alesis]);
-    assert_eq!(
-        screen(&c, 0, c.studio.rear.rect(Drawmer).center()),
-        (480 + d.w / 2, 438 + d.h / 2)
-    );
-    c.press((520, 450));
+    let layer_count = c.studio.placement.layers.len();
+    let d = c.studio.rear.rect(DRAWMER);
+    let grab = screen(&c, 0, (d.x + 40, d.y + 12));
+    let drop = screen(&c, 0, (500, 410));
+    c.press(grab);
+    c.release(drop);
+    assert_eq!(c.studio.placement.racks[1].devices, [ALESIS]);
+    let camera = &c.panes[0].camera;
+    let (x, y) = camera.logical_pixel(grab);
+    let (u, v) = camera.logical_pixel(drop);
+    assert_eq!(c.studio.rear.rect(DRAWMER), d.translated((u - x, v - y)));
+    c.press(drop);
     let rack = c.studio.rear.rack(&c.studio.placement, 1).bounds;
     c.release(screen(&c, 0, (rack.x + 32, rack.bottom() - 3)));
-    assert_eq!(c.studio.placement.layers.len(), 2);
-    assert_eq!(c.studio.placement.racks[1].devices, [Alesis, Drawmer]);
+    assert_eq!(c.studio.placement.layers.len(), layer_count);
+    assert_eq!(c.studio.placement.racks[1].devices, [ALESIS, DRAWMER]);
     assert!(c.history(false, None));
-    c.press((520, 450));
-    c.release((550, 418));
+    c.press(drop);
+    c.release((drop.0 + 30, drop.1 - 32));
     assert!(!c.history(true, None));
 }
 
 #[test]
 fn front_moves_rack_and_free_device_in_physical_coordinates() {
     let mut c = Canvas::new(800, 600);
+    c.click(sidebar::COLLAPSE.center());
+    assert_eq!(c.panes[0].camera.percent(), 100);
     c.press((140, 16));
     let title = c.studio.layout(Front).rack(&c.studio.placement, 1).title;
+    let origin = c.studio.placement.racks[1].origin;
     let (x, y) = screen(&c, 0, title.center());
     c.press((x, y));
     c.release((x + 50, y + 8));
-    assert_eq!(c.studio.placement.racks[1].origin, (62, 350));
-    let d = c.studio.layout(Front).rect(Drawmer);
+    assert_eq!(
+        c.studio.placement.racks[1].origin,
+        (origin.0 - 50, origin.1 + 8)
+    );
+    let d = c.studio.layout(Front).rect(DRAWMER);
     c.press(screen(&c, 0, (d.x + 45, d.y + 12)));
     c.release((90, 470));
-    let front = c.studio.layout(Front).rect(Drawmer);
+    let front = c.studio.layout(Front).rect(DRAWMER);
     assert_eq!(screen(&c, 0, (front.x + 45, front.y + 12)), (90, 470));
     let after = c.studio.placement.clone();
     c.press((220, 16));
     assert_eq!(c.studio.placement, after);
-    assert_eq!(after.racks[1].devices, [Alesis]);
-    let rear = c.studio.rear.rect(Drawmer);
+    assert_eq!(after.racks[1].devices, [ALESIS]);
+    let rear = c.studio.rear.rect(DRAWMER);
     assert_eq!(front.x + rear.right(), 796);
     assert_eq!(front.y, rear.y);
     assert!(c.history(false, None));
-    assert_eq!(c.studio.layout(Front).rect(Drawmer), d);
+    assert_eq!(c.studio.layout(Front).rect(DRAWMER), d);
 }
 
 #[test]
@@ -140,9 +200,9 @@ fn cross_face_repatch_preserves_identity_and_cancels_without_an_edit() {
     let mut c = Canvas::new(800, 600);
     c.action(Action::Split(Axis::Columns));
     let initial = c.wiring.patch.clone();
-    let a = Jack::Unit(Behringer, Port::Out(3));
-    let b = Jack::Unit(Behringer, Port::In(1));
-    let other = Jack::Unit(Behringer, Port::In(2));
+    let a = Jack::Unit(UMC, Port::Out(3));
+    let b = Jack::Unit(UMC, Port::In(1));
+    let other = Jack::Unit(UMC, Port::In(2));
     c.press(socket(&c, 0, a));
     let target = socket(&c, 1, b);
     c.point_at(Some(target));
@@ -186,14 +246,52 @@ fn check_edit(c: &mut Canvas, before: &Patch) {
 }
 
 #[test]
+fn pedal_chain_can_be_repatched_across_faces_and_grouped_on_rear() {
+    let mut c = Canvas::new(800, 600);
+    c.action(Action::Face(0, Front));
+    let initial = c.wiring.patch.clone();
+    let out = Jack::Unit(DELAY, Port::Out(1));
+    let input = Jack::Unit(REVERB, Port::In(1));
+    c.press(socket(&c, 0, out));
+    c.release(socket(&c, 0, Jack::Unit(REVERB, Port::Out(1))));
+    assert_eq!(c.wiring.patch, initial);
+    c.press(socket(&c, 0, out));
+    c.release(socket(&c, 0, input));
+    let id = c.wiring.patch.occupied(out).unwrap();
+    assert_eq!(c.wiring.patch.occupied(input), Some(id));
+    check_edit(&mut c, &initial);
+
+    let chain = c.wiring.patch.clone();
+    c.action(Action::Split(Axis::Columns));
+    let rear = Jack::Unit(UMC, Port::Line(1));
+    c.press(socket(&c, 0, input));
+    c.release(socket(&c, 1, rear));
+    assert_eq!(c.wiring.patch.occupied(input), None);
+    assert_eq!(c.wiring.patch.occupied(out), Some(id));
+    assert_eq!(c.wiring.patch.occupied(rear), Some(id));
+    check_edit(&mut c, &chain);
+    c.action(Action::Tidy(1));
+    c.render();
+    let groups = c.cords().relations(1);
+    let group = groups
+        .iter()
+        .find(|g| g.targets() == [Target::Cord(id)])
+        .unwrap();
+    assert_eq!(group.hint(&c.wiring.bay), "x1  UMC1820 - Delay");
+    assert!(c.cords().relations(0).is_empty());
+}
+
+#[test]
 fn joints_preview_cancel_commit_follow_local_rack_and_reset() {
-    for (start, end, target, follows) in [
-        ((562, 373), (599, 407), Target::Joint(4, 0), false),
-        ((435, 503), (476, 462), Target::Joint(4, 1), true),
-        ((200, 310), (243, 378), Target::Joint(5, 0), false),
+    for (delta, target, follows) in [
+        ((37, 34), Target::Joint(4, 0), false),
+        ((41, -41), Target::Joint(4, 1), true),
+        ((43, 68), Target::Joint(5, 0), false),
     ] {
         let mut c = Canvas::new(800, 600);
         let initial = c.wiring.patch.clone();
+        let start = c.grip_point(target);
+        let end = (start.0 + delta.0, start.1 + delta.1);
         c.point_at(Some(start));
         assert_eq!(c.wiring.tools.hot, Some((0, target)));
         c.press(start);
@@ -207,9 +305,11 @@ fn joints_preview_cancel_commit_follow_local_rack_and_reset() {
         assert_eq!(c.wiring.patch.ys[0].ends, initial.ys[0].ends);
         check_edit(&mut c, &initial);
         // The moved Y can cover the left side of the rack title.
-        c.press((350, 392));
+        let title = c.studio.rear.rack(&c.studio.placement, 1).title;
+        let (x, y) = screen(&c, 0, (title.x + title.w * 4 / 5, title.center().1));
+        c.press((x, y));
         assert!(c.movement.is_some());
-        c.release((390, 392));
+        c.release((x + 40, y));
         let at = (end.0 + if follows { 40 } else { 0 }, end.1);
         c.press(at);
         assert_eq!(c.wiring.tools.single(), Some(target));
@@ -224,12 +324,11 @@ fn joints_preview_cancel_commit_follow_local_rack_and_reset() {
 #[test]
 fn whole_color_preserves_local_overrides_until_cycled_back_to_inherit() {
     let mut c = Canvas::new(800, 600);
-    c.press((535, 271));
-    c.release((535, 271));
+    let fan = c.segment_point(Target::Lane(1), Part::Fan(0));
+    c.click(fan);
     assert_eq!(c.wiring.tools.single(), Some(Target::Lane(1)));
     c.key(0x63);
-    c.press((563, 409));
-    c.release((563, 409));
+    c.click(c.segment_point(Target::Assembly(4), Part::Trunk));
     assert_eq!(c.wiring.tools.single(), Some(Target::Assembly(4)));
     c.key(0x74);
     assert_eq!(c.wiring.tools.single(), Some(Target::Trunk(4)));
@@ -250,8 +349,7 @@ fn whole_color_preserves_local_overrides_until_cycled_back_to_inherit() {
     for _ in 0..3 {
         assert!(c.history(true, None));
     }
-    c.press((535, 271));
-    c.release((535, 271));
+    c.click(fan);
     for _ in 0..2 {
         c.key(0x63);
     }
@@ -262,8 +360,7 @@ fn whole_color_preserves_local_overrides_until_cycled_back_to_inherit() {
 fn multipair_preview_is_temporary_and_dissociation_preserves_every_cord() {
     let mut c = Canvas::new(800, 600);
     let initial = c.wiring.patch.clone();
-    c.press((563, 405));
-    c.release((563, 405));
+    c.click(c.segment_point(Target::Assembly(4), Part::Trunk));
     assert!(c.command(0x4d));
     let loose = c.wiring.patch.clone();
     assert!(loose.pairs.is_empty());
@@ -303,8 +400,7 @@ fn unplug_and_refill_keep_lane_number_and_identity() {
     let mut c = Canvas::new(800, 600);
     let initial = c.wiring.patch.clone();
     let lane = initial.links[2].cable;
-    c.press((372, 551));
-    c.release((372, 551));
+    c.click(c.segment_point(Target::Lane(lane.id), Part::Fan(1)));
     assert_eq!(c.wiring.tools.single(), Some(Target::Lane(lane.id)));
     c.key(0xffff);
     let reserved = c.wiring.patch.clone();
@@ -315,7 +411,7 @@ fn unplug_and_refill_keep_lane_number_and_identity() {
     c.key(0xff09);
     c.key(0x72);
     assert_eq!(c.wiring.tools.refill, Some((initial.pairs[0].id, 2)));
-    let new = Jack::Bay(Rear, Row::Bottom, 4);
+    let new = Jack::Bay(SAMSON, Rear, Row::Bottom, 4);
     c.press(socket(&c, 0, new));
     c.release(socket(&c, 0, initial.links[0].cable.b));
     assert_eq!(c.wiring.patch, reserved);
@@ -333,22 +429,22 @@ fn modes_and_patch_share_safe_undo_order() {
     let mut c = Canvas::new(800, 600);
     let pair = 15;
     let index = pair - 1;
-    c.cycle_mode(index);
-    c.cycle_mode(index);
-    assert_eq!(c.wiring.bay.modes[index], Thru);
-    let top = Jack::Bay(Rear, Row::Top, pair);
-    c.press(socket(&c, 0, Jack::Unit(Behringer, Port::Out(1))));
+    c.cycle_mode(SAMSON, index);
+    c.cycle_mode(SAMSON, index);
+    assert_eq!(c.wiring.bay.states[&SAMSON].modes[index], Thru);
+    let top = Jack::Bay(SAMSON, Rear, Row::Top, pair);
+    c.press(socket(&c, 0, Jack::Unit(UMC, Port::Out(1))));
     c.release(socket(&c, 0, top));
-    c.cycle_mode(index);
-    assert_eq!(c.wiring.bay.modes[index], Thru);
+    c.cycle_mode(SAMSON, index);
+    assert_eq!(c.wiring.bay.states[&SAMSON].modes[index], Thru);
     assert!(c.wiring.tools.error.is_some());
     assert!(c.history(false, None));
     assert!(c.wiring.patch.occupied(top).is_none());
     assert!(c.history(false, None));
-    assert_eq!(c.wiring.bay.modes[index], Half);
+    assert_eq!(c.wiring.bay.states[&SAMSON].modes[index], Half);
     assert!(c.history(true, None));
     assert!(c.history(true, None));
-    assert_eq!(c.wiring.bay.modes[index], Thru);
+    assert_eq!(c.wiring.bay.states[&SAMSON].modes[index], Thru);
     assert!(c.wiring.patch.occupied(top).is_some());
 }
 
@@ -357,14 +453,14 @@ fn distribution_requires_three_distinct_free_rear_jacks_and_deletes_as_one() {
     let mut c = Canvas::new(800, 600);
     c.action(Action::Split(Axis::Columns));
     let initial = c.wiring.patch.clone();
-    let common = Jack::Unit(Behringer, Port::Out(3));
-    let [a, b] = [11, 12].map(|n| Jack::Bay(Rear, Row::Bottom, n));
+    let common = Jack::Unit(UMC, Port::Out(3));
+    let [a, b] = [11, 12].map(|n| Jack::Bay(SAMSON, Rear, Row::Bottom, n));
     c.key(0x79);
-    assert!(!c.wiring.accepts(Jack::Unit(Behringer, Port::Line(2))));
+    assert!(!c.wiring.accepts(Jack::Unit(UMC, Port::Line(2))));
     c.press(socket(&c, 0, common));
-    assert!(!c.wiring.accepts(Jack::Unit(Behringer, Port::Out(4))));
+    assert!(!c.wiring.accepts(Jack::Unit(UMC, Port::Out(4))));
     c.press(socket(&c, 0, common));
-    c.press(socket(&c, 1, Jack::Bay(Front, Row::Top, 11)));
+    c.press(socket(&c, 1, Jack::Bay(SAMSON, Front, Row::Top, 11)));
     c.press(socket(&c, 0, initial.ys[0].ends[1]));
     c.press(socket(&c, 0, initial.links[0].cable.a));
     c.press(socket(&c, 0, a));
@@ -391,12 +487,12 @@ fn distribution_requires_three_distinct_free_rear_jacks_and_deletes_as_one() {
 fn bridge_assemblies(c: &mut Canvas) {
     let lane = c.wiring.patch.links[0].cable;
     let y = c.wiring.patch.ys[0];
-    let new = Jack::Bay(Rear, Row::Bottom, 9);
+    let new = Jack::Bay(SAMSON, Rear, Row::Bottom, 9);
     c.press(socket(c, 1, lane.a));
     c.release(socket(c, 0, new));
     assert_eq!(c.wiring.patch.occupied(new), Some(lane.id));
     assert_eq!(c.wiring.patch.pairs[0].split_from, Some(0));
-    let out = Jack::Unit(Behringer, Port::Out(7));
+    let out = Jack::Unit(UMC, Port::Out(7));
     c.press(socket(c, 0, y.ends[0]));
     c.release(socket(c, 1, out));
     assert_eq!(c.wiring.patch.occupied(out), Some(y.id));
@@ -420,7 +516,7 @@ fn repatch_from_one_rear_view_preserves_split_routing() {
             (c.wiring.patch.ys[0].ends[1], n + 2),
         ] {
             let before = c.wiring.patch.clone();
-            let target = Jack::Bay(Rear, Row::Top, port);
+            let target = Jack::Bay(SAMSON, Rear, Row::Top, port);
             let id = before.occupied(origin).unwrap();
             c.press(socket(&c, 0, origin));
             c.release(socket(&c, 0, target));
@@ -435,6 +531,14 @@ fn repatch_from_one_rear_view_preserves_split_routing() {
 
 fn pixels(c: &mut Canvas, i: usize) -> Vec<Pixel> {
     let view = c.panes[i].view;
+    // The focus outline changes on click, independently of pane content.
+    let inset = i32::from(c.split.is_some());
+    let view = Rect::new(
+        view.x + inset,
+        view.y + inset,
+        view.w - 2 * inset,
+        view.h - 2 * inset,
+    );
     let frame = c.render();
     frame
         .pixels
@@ -446,16 +550,55 @@ fn pixels(c: &mut Canvas, i: usize) -> Vec<Pixel> {
 }
 
 #[test]
+fn split_menu_and_fixed_buttons_follow_the_focused_pane() {
+    let mut c = Canvas::new(800, 600);
+    c.click(chrome::SPLIT.center());
+    assert!(c.split.as_ref().unwrap().axis == Axis::Columns);
+    assert!(c.local_view(chrome::SPLIT.center(), false));
+    for (dy, axis) in [(14, Axis::Columns), (43, Axis::Rows)] {
+        let p = (chrome::SPLIT.center().0, HEADER + dy);
+        assert!(c.point_at(Some(p)));
+        assert!(c.split_menu.as_ref().unwrap().hovered == Some(axis));
+        assert!(!c.zoom(p, true));
+    }
+    c.click((chrome::SPLIT.center().0, HEADER + 43));
+    assert!(c.split_menu.is_none());
+    assert!(c.split.as_ref().unwrap().axis == Axis::Rows);
+    let corner = |c: &mut Canvas, i: usize| {
+        let view = c.panes[i].view;
+        let frame = c.render();
+        frame.pixels[view.y as usize * frame.width + view.x as usize]
+    };
+    let focus = corner(&mut c, 0);
+    assert_ne!(corner(&mut c, 1), focus);
+    let view = c.panes[1].view;
+    c.press((view.right() - 3, view.bottom() - 3));
+    assert_eq!(c.active, 1);
+    assert_eq!(corner(&mut c, 1), focus);
+    assert_ne!(corner(&mut c, 0), focus);
+    assert_eq!(c.panes[1].side, Front);
+    c.click(chrome::TIDY.center());
+    assert!(!c.panes[1].rear.tidy);
+    c.click((220, 16));
+    c.click(chrome::TIDY.center());
+    assert!(c.panes[1].rear.tidy);
+    assert!(!c.panes[0].rear.tidy);
+    c.click(chrome::SPLIT.center());
+    assert!(c.split.is_none());
+    assert!(c.panes[0].rear.tidy);
+}
+
+#[test]
 fn pulls_keep_pins_cancel_and_commit_once_even_over_a_socket() {
-    use crate::bend::Part;
-    for (p, part) in [
-        ((535, 271), Part::Fan(0)),
-        ((563, 409), Part::Trunk),
-        ((203, 277), Part::Y(1)),
+    for (target, part) in [
+        (Target::Lane(1), Part::Fan(0)),
+        (Target::Assembly(4), Part::Trunk),
+        (Target::Assembly(5), Part::Y(1)),
     ] {
         let mut c = Canvas::new(800, 600);
         let initial = c.wiring.patch.clone();
         let q = socket(&c, 0, initial.links[2].cable.a);
+        let p = c.segment_point(target, part);
         c.press(p);
         assert_eq!(c.wiring.tools.pull.unwrap().segment.1, part);
         c.point_at(Some(q));
@@ -481,8 +624,8 @@ fn pulls_keep_pins_cancel_and_commit_once_even_over_a_socket() {
 fn crossing_pull_changes_only_the_grabbed_half() {
     let mut c = Canvas::new(1024, 600);
     c.action(Action::Split(Axis::Columns));
-    let a = Jack::Bay(Rear, Row::Top, 12);
-    let b = Jack::Bay(Front, Row::Bottom, 14);
+    let a = Jack::Bay(SAMSON, Rear, Row::Top, 12);
+    let b = Jack::Bay(SAMSON, Front, Row::Bottom, 14);
     let start = socket(&c, 0, a);
     c.press(start);
     c.release(socket(&c, 1, b));
@@ -534,7 +677,7 @@ fn tidy_merges_non_adjacent_rows_and_uses_effective_lane_colors() {
     let mut c = Canvas::new(800, 600);
     c.action(Action::Tidy(0));
     let p = &mut c.wiring.patch;
-    p.links[0].cable.a = Jack::Bay(Rear, Row::Top, 22);
+    p.links[0].cable.a = Jack::Bay(SAMSON, Rear, Row::Top, 22);
     p.pairs[0].color = 1;
     p.pairs[0].lanes[1].color = Some(2);
     p.pairs[0].trunk = Some(3);
@@ -556,7 +699,7 @@ fn tidy_keeps_one_pair_for_local_and_crossing_members_and_a_bay_loop() {
     c.action(Action::Face(1, Rear));
     c.wiring.patch.pairs.clear();
     c.wiring.patch.links[1].split_from = Some(0);
-    c.wiring.patch.links[2].cable.b = Jack::Bay(Rear, Row::Top, 13);
+    c.wiring.patch.links[2].cable.b = Jack::Bay(SAMSON, Rear, Row::Top, 13);
     for i in [0, 1] {
         c.action(Action::Tidy(i));
         let groups = c.cords().relations(i);
@@ -577,7 +720,12 @@ fn tidy_selects_real_lanes_and_preserves_history_including_redo() {
     c.action(Action::Tidy(0));
     let tidy = pixels(&mut c, 0);
     assert!(tidy != original);
-    let badge = (32, 378);
+    let badge = c.panes[0]
+        .routes
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .badge(Target::Lane(0));
     c.point_at(Some(badge));
     assert_eq!(c.wiring.hint().as_deref(), Some("x2  Samson - DL241"));
     c.press(badge);
@@ -595,6 +743,13 @@ fn tidy_selects_real_lanes_and_preserves_history_including_redo() {
     c.key(0xffff);
     let reserved = c.wiring.patch.clone();
     c.action(Action::Tidy(0));
+    c.render();
+    let badge = c.panes[0]
+        .routes
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .badge(Target::Lane(0));
     c.press(badge);
     assert_eq!(c.wiring.tools.single(), Some(Target::Lane(0)));
     c.key(0x63);
@@ -611,8 +766,9 @@ fn tidy_selects_real_lanes_and_preserves_history_including_redo() {
 #[test]
 fn rear_exceptions_keep_bends_reservations_and_shared_joints() {
     let mut c = Canvas::new(800, 600);
-    c.press((563, 409));
-    c.release((620, 422));
+    let p = c.segment_point(Target::Assembly(4), Part::Trunk);
+    c.press(p);
+    c.release((p.0 + 57, p.1 + 13));
     c.key(0xff1b);
     let input = c.wiring.patch.links[1].cable.b;
     c.press_with(socket(&c, 0, input), true);
@@ -627,17 +783,10 @@ fn rear_exceptions_keep_bends_reservations_and_shared_joints() {
     let physical = pixels(&mut c, 0);
     // Unplugging a lane moves the mean, so sample the reshaped trunk
     // after that edit, before filtering the remaining lanes.
-    let trunk = (580..690)
-        .map(|x| (x, 422))
-        .find(|&p| {
-            c.cords()
-                .hit(p)
-                .is_some_and(|h| h.target == Target::Assembly(4))
-        })
-        .unwrap();
+    let trunk = c.segment_point(Target::Assembly(4), Part::Trunk);
     c.action(Action::Tidy(0));
-    let drawmer = (150, 423);
-    let alesis = (200, 515);
+    let [drawmer, alesis] =
+        [DRAWMER, ALESIS].map(|d| screen(&c, 0, c.studio.rear.rect(d).center()));
     assert!(c.local_view(drawmer, false));
     let groups = c.cords().relations(0);
     assert_eq!(groups.len(), 2);
@@ -652,12 +801,12 @@ fn rear_exceptions_keep_bends_reservations_and_shared_joints() {
     let mixed = pixels(&mut c, 0);
     c.action(Action::Face(0, Front));
     assert!(!c.panes[0].has_groups());
-    assert!(chrome::hit(800, &c.panes, (323, 18)).is_none());
+    assert!(chrome::hit(&c.panes, c.active, chrome::TIDY.center()).is_none());
     assert!(!c.local_view(drawmer, false));
     assert!(c.cords().relations(0).is_empty());
     c.action(Action::Face(0, Rear));
     assert!(mixed == pixels(&mut c, 0));
-    assert!(c.local_view((323, 18), false));
+    assert!(c.local_view(chrome::TIDY.center(), false));
     assert_eq!(c.cords().relations(0).len(), 4);
     c.action(Action::Tidy(0));
     assert!(physical == pixels(&mut c, 0));
@@ -674,8 +823,8 @@ fn detail_beats_opposite_fold_only_in_its_own_pane() {
     bridge_assemblies(&mut c);
     c.action(Action::Tidy(1));
     let other = pixels(&mut c, 1);
-    let bay = screen(&c, 0, c.studio.rear.bay.center());
-    let drawmer = screen(&c, 0, c.studio.rear.rect(Drawmer).center());
+    let bay = screen(&c, 0, c.studio.rear.rect(SAMSON).center());
+    let drawmer = screen(&c, 0, c.studio.rear.rect(DRAWMER).center());
     assert!(c.local_view(bay, false));
     assert_eq!(c.cords().relations(0).len(), 3);
     assert!(c.local_view(drawmer, true));
@@ -685,7 +834,7 @@ fn detail_beats_opposite_fold_only_in_its_own_pane() {
     assert!(other == pixels(&mut c, 1));
     assert!(c.local_view(drawmer, false));
     assert_eq!(c.cords().relations(0).len(), 3);
-    assert!(c.local_view((223, 18), false));
+    assert!(c.local_view(chrome::TIDY.center(), false));
     assert!(c.cords().relations(0).is_empty());
     assert!(other == pixels(&mut c, 1));
 }
@@ -697,8 +846,8 @@ fn cables_and_clipping_keep_other_pane_pixel_identical() {
             let mut c = Canvas::new(1024, 600);
             c.action(Action::Split(axis));
             c.action(Action::Face(1, side));
-            let a = Jack::Bay(Rear, Row::Top, 12);
-            let b = Jack::Bay(side, Row::Bottom, 14);
+            let a = Jack::Bay(SAMSON, Rear, Row::Top, 12);
+            let b = Jack::Bay(SAMSON, side, Row::Bottom, 14);
             c.press(socket(&c, 0, a));
             c.release(socket(&c, 1, b));
             c.point_at(None);
